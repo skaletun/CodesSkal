@@ -1,0 +1,13 @@
+node_modules/
+dist/
+release/
+.vite/
+coverage/
+*.log
+.env
+.DS_Store
+Thumbs.db
+.codeskal/runtime/
+test-results/
+playwright-report/
+desktop/resources/icon.ico

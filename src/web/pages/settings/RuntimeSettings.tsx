@@ -1,0 +1,303 @@
+import { useEffect, useState } from 'react';
+import { AudioLines, Check, Eye, FileImage, Film, Gauge, Loader2, Monitor, Save, Volume2 } from 'lucide-react';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../lib/i18n';
+import { getJson, putJson, type Capabilities, type ConfigResponse } from '../../lib/api';
+import { Segmented, SettingRow } from './controls';
+
+export function SkalDeepSettings() {
+  const { t, locale } = useI18n();
+  const config = useAppStore((s) => s.config);
+  const capabilities = useAppStore((s) => s.capabilities);
+  const session = useAppStore((s) => s.session);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const applyConfig = useAppStore((s) => s.applyConfig);
+  const toast = useAppStore((s) => s.toast);
+  const cwd = session?.cwd || workspaces?.current || '';
+  const profile = config?.profiles[config?.provider || ''];
+  const state = capabilities?.profiles.find((p) => p.id === config?.provider);
+  const [form, setForm] = useState({
+    maxSteps: config?.computer.maxSteps ?? 30,
+    mouseSpeed: config?.computer.mouseSpeed ?? 'normal',
+    stepDelayMs: config?.computer.stepDelayMs ?? 180,
+    instructions: config?.computer.instructions || '',
+    voiceAutoSpeak: config?.computer.voiceAutoSpeak ?? true,
+  });
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!config || dirty) return;
+    setForm({
+      maxSteps: config.computer.maxSteps,
+      mouseSpeed: config.computer.mouseSpeed,
+      stepDelayMs: config.computer.stepDelayMs,
+      instructions: config.computer.instructions || '',
+      voiceAutoSpeak: config.computer.voiceAutoSpeak,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config]);
+  if (!config) return null;
+  const update = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => { setForm((p) => ({ ...p, [key]: value })); setDirty(true); };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const res = await putJson<ConfigResponse>('/api/config', {
+        computer: {
+          maxSteps: Math.min(80, Math.max(1, Math.trunc(Number(form.maxSteps) || 30))),
+          mouseSpeed: form.mouseSpeed,
+          stepDelayMs: Math.min(5000, Math.max(0, Math.trunc(Number(form.stepDelayMs) || 0))),
+          instructions: form.instructions,
+          voiceAutoSpeak: form.voiceAutoSpeak,
+        },
+      });
+      applyConfig(res.config, res.capabilities);
+      setDirty(false);
+      toast(t('settings.skaldeep.saved'), 'success');
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const test = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await getJson<{ computer: { ok: boolean; screen?: { width: number; height: number }; captureBytes?: number; error?: string } }>(`/api/doctor?cwd=${encodeURIComponent(cwd)}`);
+      if (res.computer.ok) {
+        setTestResult({ ok: true, message: t('settings.skaldeep.testOk', { width: res.computer.screen?.width ?? '—', height: res.computer.screen?.height ?? '—', kb: Math.round((res.computer.captureBytes ?? 0) / 1024) }) });
+      } else {
+        setTestResult({ ok: false, message: t('settings.skaldeep.testFail', { error: res.computer.error || 'unknown' }) });
+      }
+    } catch (error) {
+      setTestResult({ ok: false, message: t('settings.skaldeep.testFail', { error: (error as Error).message }) });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="settings-stack">
+      <section className="settings-section">
+        <div className="settings-section-head">
+          <div>
+            <h2>{t('settings.skaldeep.title')}</h2>
+            <p>{t('settings.skaldeep.desc')}</p>
+          </div>
+          <span className="settings-section-icon"><Monitor size={20} /></span>
+        </div>
+        <div className="settings-section-body">
+          <div className={`vision-note ${state?.ready === false ? 'is-warn' : ''}`}>
+            <Eye size={16} />
+            <span>{t('settings.skaldeep.visionNote', { model: profile?.visionModel || profile?.model || '—', profile: profile?.name || '—' })}</span>
+          </div>
+          <div className="form-section-title">{t('settings.skaldeep.screenTitle')}</div>
+          <SettingRow title={t('settings.skaldeep.mouseSpeed')} desc={t('settings.skaldeep.permissionsNote')}>
+            <Segmented
+              value={form.mouseSpeed}
+              options={[
+                { value: 'slow', label: t('settings.skaldeep.mouseSlow') },
+                { value: 'normal', label: t('settings.skaldeep.mouseNormal') },
+                { value: 'fast', label: t('settings.skaldeep.mouseFast') },
+              ]}
+              onChange={(mouseSpeed) => update('mouseSpeed', mouseSpeed)}
+              ariaLabel={t('settings.skaldeep.mouseSpeed')}
+            />
+          </SettingRow>
+          <SettingRow title={t('settings.skaldeep.test')} desc={testResult?.message || (locale === 'en' ? 'Captures a single screenshot and checks the automation backend. No mouse or keyboard input is sent.' : 'Делает один скриншот и проверяет драйвер управления. Мышь и клавиатура не затрагиваются.')}>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={testing} onClick={() => void test()}>
+              {testing ? <Loader2 size={14} className="spin" /> : <Monitor size={14} />} {testing ? t('settings.skaldeep.testing') : t('settings.skaldeep.test')}
+            </button>
+          </SettingRow>
+          {testResult && (
+            <div className={`inline-result ${testResult.ok ? 'is-ok' : 'is-fail'}`}>
+              {testResult.ok ? <Check size={15} /> : <Eye size={15} />}<span>{testResult.message}</span>
+            </div>
+          )}
+          <div className="form-section-rule" />
+          <div className="form-section-title">{t('settings.skaldeep.behaviorTitle')}</div>
+          <SettingRow title={t('settings.skaldeep.maxSteps')} desc={t('settings.skaldeep.maxStepsHint')}>
+            <input type="number" className="input input-number" min={1} max={80} value={form.maxSteps} onChange={(e) => update('maxSteps', Number(e.target.value))} aria-label={t('settings.skaldeep.maxSteps')} />
+          </SettingRow>
+          <SettingRow title={t('settings.skaldeep.stepDelay')} desc={t('settings.skaldeep.stepDelayHint')}>
+            <input type="number" className="input input-number" min={0} max={5000} step={20} value={form.stepDelayMs} onChange={(e) => update('stepDelayMs', Number(e.target.value))} aria-label={t('settings.skaldeep.stepDelay')} />
+          </SettingRow>
+          <SettingRow title={t('settings.skaldeep.autoSpeak')} desc={t('settings.skaldeep.autoSpeakHint')}>
+            <button type="button" role="switch" aria-checked={form.voiceAutoSpeak} aria-label={t('settings.skaldeep.autoSpeak')} className={`toggle ${form.voiceAutoSpeak ? 'is-on' : ''}`} onClick={() => update('voiceAutoSpeak', !form.voiceAutoSpeak)}>
+              <span className="toggle-knob" />
+            </button>
+          </SettingRow>
+          <div className="form-field settings-top-gap">
+            <label className="field-label" htmlFor="deep-instructions">{t('settings.skaldeep.instructions')}</label>
+            <textarea id="deep-instructions" className="input textarea-large" rows={4} value={form.instructions} onChange={(e) => update('instructions', e.target.value)} placeholder={t('settings.skaldeep.instructionsHint')} />
+            <span className="field-help">{t('settings.skaldeep.instructionsHint')}</span>
+          </div>
+          <div className="settings-inline-save">
+            <span className={`settings-dirty-hint ${dirty ? 'is-dirty' : ''}`}>{dirty ? (locale === 'en' ? 'Unsaved changes' : 'Есть несохранённые изменения') : t('common.saved')}</span>
+            <button type="button" className="btn btn-primary" disabled={saving || !dirty} onClick={() => void save()}>
+              <Save size={15} /> {saving ? t('common.saving') : t('settings.skaldeep.save')}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function MediaSettings() {
+  const { t, locale } = useI18n();
+  const config = useAppStore((s) => s.config);
+  const capabilities = useAppStore((s) => s.capabilities);
+  const applyConfig = useAppStore((s) => s.applyConfig);
+  const refreshConfig = useAppStore((s) => s.refreshConfig);
+  const toast = useAppStore((s) => s.toast);
+  const [form, setForm] = useState({
+    ffmpegPath: config?.media.ffmpegPath || '',
+    ffprobePath: config?.media.ffprobePath || '',
+    videoFrames: config?.media.videoFrames ?? 6,
+    sttBaseUrl: config?.media.stt.baseUrl || '',
+    sttKey: config?.media.stt.apiKey || '',
+    sttModel: config?.media.stt.model || 'whisper-1',
+    sttLanguage: config?.media.stt.language || '',
+  });
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!config || dirty) return;
+    setForm({
+      ffmpegPath: config.media.ffmpegPath || '',
+      ffprobePath: config.media.ffprobePath || '',
+      videoFrames: config.media.videoFrames ?? 6,
+      sttBaseUrl: config.media.stt.baseUrl || '',
+      sttKey: config.media.stt.apiKey || '',
+      sttModel: config.media.stt.model || 'whisper-1',
+      sttLanguage: config.media.stt.language || '',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config]);
+  if (!config) return null;
+  const update = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => { setForm((p) => ({ ...p, [key]: value })); setDirty(true); };
+  const media = capabilities?.media;
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const res = await putJson<ConfigResponse>('/api/config', {
+        media: {
+          ffmpegPath: form.ffmpegPath.trim(),
+          ffprobePath: form.ffprobePath.trim(),
+          videoFrames: Math.min(12, Math.max(1, Math.trunc(Number(form.videoFrames) || 6))),
+          stt: {
+            baseUrl: form.sttBaseUrl.trim(),
+            apiKey: form.sttKey,
+            model: form.sttModel.trim() || 'whisper-1',
+            language: form.sttLanguage.trim(),
+          },
+        },
+      });
+      applyConfig(res.config, res.capabilities);
+      await refreshConfig();
+      setDirty(false);
+      toast(t('settings.media.saved'), 'success');
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="settings-stack">
+      <section className="settings-section">
+        <div className="settings-section-head">
+          <div>
+            <h2>{t('settings.media.title')}</h2>
+            <p>{t('settings.media.desc')}</p>
+          </div>
+          <span className="settings-section-icon"><Eye size={20} /></span>
+        </div>
+        <div className="settings-section-body">
+          <div className="sense-grid">
+            <div className="sense-item"><span className="sense-icon"><FileImage size={17} /></span><div><strong>{locale === 'en' ? 'Images' : 'Изображения'}</strong><p>{t('settings.media.senseImage')}</p></div></div>
+            <div className="sense-item"><span className="sense-icon"><Film size={17} /></span><div><strong>{locale === 'en' ? 'Video' : 'Видео'}</strong><p>{t('settings.media.senseVideo')}</p></div></div>
+            <div className="sense-item"><span className="sense-icon"><AudioLines size={17} /></span><div><strong>{locale === 'en' ? 'Audio & music' : 'Аудио и музыка'}</strong><p>{t('settings.media.senseAudio')}</p></div></div>
+            <div className="sense-item"><span className="sense-icon"><Volume2 size={17} /></span><div><strong>{locale === 'en' ? 'Attachments' : 'Вложения'}</strong><p>{t('settings.media.senseAttach')}</p></div></div>
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-section">
+        <div className="settings-section-head">
+          <div>
+            <h2>{t('settings.media.ffmpegTitle')}</h2>
+            <p>{t('settings.media.ffmpegHint')}</p>
+          </div>
+          <Gauge size={19} className="settings-section-ornament" />
+        </div>
+        <div className="settings-section-body">
+          <div className={`inline-result ${media?.available ? 'is-ok' : 'is-fail'}`}>
+            {media?.available ? <Check size={15} /> : <Eye size={15} />}
+            <span>{media?.available ? t('settings.media.ffmpegAvailable', { version: media.version || 'ffmpeg' }) : t('settings.media.ffmpegMissing', { error: media?.error || 'ffmpeg not found' })}</span>
+          </div>
+          <div className="form-grid">
+            <div className="form-field">
+              <label className="field-label" htmlFor="ffmpeg-path">{t('settings.media.ffmpeg')}</label>
+              <input id="ffmpeg-path" className="input input-mono" value={form.ffmpegPath} onChange={(e) => update('ffmpegPath', e.target.value)} placeholder="ffmpeg" spellCheck={false} />
+            </div>
+            <div className="form-field">
+              <label className="field-label" htmlFor="ffprobe-path">{t('settings.media.ffprobe')}</label>
+              <input id="ffprobe-path" className="input input-mono" value={form.ffprobePath} onChange={(e) => update('ffprobePath', e.target.value)} placeholder="ffprobe" spellCheck={false} />
+            </div>
+          </div>
+          <SettingRow title={t('settings.media.videoFrames')} desc={t('settings.media.videoFramesHint')}>
+            <input type="number" className="input input-number" min={1} max={12} value={form.videoFrames} onChange={(e) => update('videoFrames', Number(e.target.value))} aria-label={t('settings.media.videoFrames')} />
+          </SettingRow>
+        </div>
+      </section>
+
+      <section className="settings-section">
+        <div className="settings-section-head">
+          <div>
+            <h2>{t('settings.media.sttTitle')}</h2>
+            <p>{t('settings.media.sttDesc')}</p>
+          </div>
+          <span className="settings-section-icon"><AudioLines size={19} /></span>
+        </div>
+        <div className="settings-section-body">
+          <div className="form-field">
+            <label className="field-label" htmlFor="stt-baseurl">{t('settings.media.sttBaseUrl')}</label>
+            <input id="stt-baseurl" className="input input-mono" value={form.sttBaseUrl} onChange={(e) => update('sttBaseUrl', e.target.value)} placeholder={t('settings.media.sttBaseUrlHint')} spellCheck={false} autoComplete="off" />
+            <span className="field-help">{t('settings.media.sttHint')}</span>
+          </div>
+          <div className="form-grid">
+            <div className="form-field">
+              <label className="field-label" htmlFor="stt-key">{t('settings.media.sttKey')}</label>
+              <input id="stt-key" className="input input-mono" type="password" value={form.sttKey} onChange={(e) => update('sttKey', e.target.value)} placeholder="sk-…" spellCheck={false} autoComplete="off" />
+            </div>
+            <div className="form-field">
+              <label className="field-label" htmlFor="stt-model">{t('settings.media.sttModel')}</label>
+              <input id="stt-model" className="input input-mono" value={form.sttModel} onChange={(e) => update('sttModel', e.target.value)} placeholder="whisper-1" spellCheck={false} />
+            </div>
+          </div>
+          <div className="form-field">
+            <label className="field-label" htmlFor="stt-lang">{t('settings.media.sttLanguage')} <span className="field-optional">{t('common.optional')}</span></label>
+            <input id="stt-lang" className="input input-mono input-short" value={form.sttLanguage} onChange={(e) => update('sttLanguage', e.target.value)} placeholder="ru / en / auto" spellCheck={false} />
+            <span className="field-help">{t('settings.media.sttLanguageHint')}</span>
+          </div>
+          <div className="settings-inline-save">
+            <span className={`settings-dirty-hint ${dirty ? 'is-dirty' : ''}`}>{dirty ? (locale === 'en' ? 'Unsaved changes' : 'Есть несохранённые изменения') : t('common.saved')}</span>
+            <button type="button" className="btn btn-primary" disabled={saving || !dirty} onClick={() => void save()}>
+              <Save size={15} /> {saving ? t('common.saving') : t('settings.media.save')}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,341 @@
+#!/usr/bin/env node
+// End-to-end UI verification with a real CodesSkal server, built web app, mock LLM
+// (OpenAI-compatible HTTP) and a simulated desktop for SkalDeep. Saves screenshots to docs/screenshots.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { chromium } from 'playwright';
+import sharp from 'sharp';
+import { startServer } from '../dist/server.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, '..');
+const shotsDir = path.join(repoRoot, 'docs', 'screenshots');
+fs.mkdirSync(shotsDir, { recursive: true });
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codeskal-ui-'));
+const home = path.join(tmp, 'home');
+const workspace = path.join(tmp, 'aurora-notes');
+fs.mkdirSync(home, { recursive: true });
+fs.cpSync(path.join(repoRoot, 'examples', 'demo-project'), workspace, { recursive: true });
+
+function git(args) {
+  const res = spawnSync('git', args, { cwd: workspace, encoding: 'utf8', windowsHide: true });
+  if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
+}
+git(['init']);
+git(['config', 'user.email', 'demo@codeskal.local']);
+git(['config', 'user.name', 'CodesSkal Demo']);
+git(['add', '-A']);
+git(['commit', '-m', 'Aurora Notes 0.4.0']);
+
+function mockDesktopSvg() {
+  const width = 1280;
+  const height = 720;
+  const notes = [
+    ['Сегодня', 'Собрать заметки по релизу 0.4.0'],
+    ['Идеи', 'Добавить экспорт в Markdown'],
+    ['Покупки', 'Хлеб, кофе, зелёный чай'],
+    ['Встреча', 'Обсудить парсер аргументов'],
+  ];
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1c3b34"/><stop offset="0.55" stop-color="#305b4c"/><stop offset="1" stop-color="#15232b"/></linearGradient>
+    <linearGradient id="win" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b211b"/><stop offset="1" stop-color="#121712"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity="0.38"/></filter>
+  </defs>
+  <rect width="${width}" height="${height}" fill="url(#sky)"/>
+  <circle cx="1080" cy="110" r="190" fill="#c8f060" opacity="0.08"/>
+  <circle cx="1080" cy="110" r="140" fill="#c8f060" opacity="0.09"/>
+  <rect x="0" y="0" width="${width}" height="36" fill="#0b0f0c" opacity="0.9"/>
+  <text x="20" y="24" fill="#d7ddcf" font-family="Segoe UI, sans-serif" font-size="13">Рабочий стол</text>
+  <text x="1070" y="24" fill="#c8f060" font-family="Consolas, monospace" font-size="12">SkalDeep demo · 14:32</text>
+  <g filter="url(#shadow)">
+    <rect x="168" y="76" width="944" height="560" rx="14" fill="url(#win)" stroke="#beccb3" stroke-opacity="0.16"/>
+    <rect x="168" y="76" width="944" height="42" rx="14" fill="#222a21"/>
+    <circle cx="192" cy="97" r="6" fill="#ff8263"/><circle cx="212" cy="97" r="6" fill="#f2b84b"/><circle cx="232" cy="97" r="6" fill="#79d99b"/>
+    <text x="256" y="102" fill="#bfc7b6" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Aurora Notes</text>
+    <rect x="190" y="118" width="212" height="498" rx="8" fill="#121711" stroke="#beccb3" stroke-opacity="0.08"/>
+    <text x="208" y="148" fill="#8b9784" font-family="Consolas, monospace" font-size="11" letter-spacing="1.4">ЗАМЕТКИ</text>
+    <rect x="200" y="160" width="192" height="36" rx="7" fill="#c8f060"/>
+    <text x="260" y="184" fill="#111609" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">+ Новая заметка</text>
+    ${notes.map(([title, body], i) => `<g><rect x="200" y="${222 + i * 82}" width="192" height="70" rx="7" fill="${i === 0 ? '#232d20' : '#181e17'}" stroke="${i === 0 ? '#c8f060' : '#b9c7ae'}" stroke-opacity="${i === 0 ? '0.35' : '0.08'}"/>
+      <text x="213" y="${246 + i * 82}" fill="#edf0e5" font-family="Segoe UI, sans-serif" font-size="14" font-weight="650">${title}</text>
+      <text x="213" y="${267 + i * 82}" fill="#9ba793" font-family="Segoe UI, sans-serif" font-size="12">${body}</text></g>`).join('')}
+    <rect x="426" y="118" width="662" height="498" rx="8" fill="#10150f" stroke="#beccb3" stroke-opacity="0.08"/>
+    <text x="458" y="164" fill="#f1f2e8" font-family="Georgia, serif" font-size="32" font-style="italic">Заметки дня</text>
+    <text x="458" y="190" fill="#899681" font-family="Consolas, monospace" font-size="11">4 заметки · обновлено только что</text>
+    <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
+    <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
+    <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.4.0</text>
+    <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
+    <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
+    <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
+    <text x="476" y="418" fill="#e7ebe0" font-family="Segoe UI, sans-serif" font-size="16" font-weight="600">Добавить экспорт в Markdown</text>
+    <text x="476" y="441" fill="#8f9c87" font-family="Segoe UI, sans-serif" font-size="13">Позже: шаблоны и теги</text>
+    <rect x="766" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
+    <text x="784" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ВСТРЕЧА</text>
+    <text x="784" y="418" fill="#e7ebe0" font-family="Segoe UI, sans-serif" font-size="16" font-weight="600">Обсудить парсер аргументов</text>
+    <text x="784" y="441" fill="#8f9c87" font-family="Segoe UI, sans-serif" font-size="13">Четверг, 11:00</text>
+    <rect x="458" y="480" width="598" height="110" rx="10" fill="#151b14" stroke="#beccb3" stroke-opacity="0.08"/>
+    <text x="478" y="506" fill="#c8f060" font-family="Consolas, monospace" font-size="11">SkalDeep</text>
+    <text x="478" y="532" fill="#d3dacb" font-family="Segoe UI, sans-serif" font-size="15">Вижу экран и готов помочь с заметками.</text>
+    <text x="478" y="556" fill="#899681" font-family="Consolas, monospace" font-size="11">курсор → кнопка «Новая заметка»</text>
+  </g>
+  <g>
+    <rect x="0" y="660" width="${width}" height="60" fill="#0a0e0b" opacity="0.94"/>
+    <rect x="470" y="676" width="340" height="32" rx="16" fill="#1a2119" stroke="#beccb3" stroke-opacity="0.13"/>
+    <circle cx="494" cy="692" r="6" fill="#c8f060"/><rect x="516" y="684" width="52" height="16" rx="4" fill="#2a3426"/>
+    <rect x="584" y="676" width="46" height="32" rx="4" fill="#c8f060" opacity="0.16"/>
+    <text x="604" y="698" fill="#c8f060" font-family="Consolas, monospace" font-size="13">Aurora</text>
+    <text x="1050" y="698" fill="#b7c1ae" font-family="Consolas, monospace" font-size="12">14:32</text>
+  </g>
+  </svg>`;
+}
+const desktopBase64 = (await sharp(Buffer.from(mockDesktopSvg())).jpeg({ quality: 82 }).toBuffer()).toString('base64');
+const desktopDataUrl = `data:image/jpeg;base64,${desktopBase64}`;
+const fakeComputer = {
+  configure() {},
+  async screenInfo() { return { width: 1280, height: 720 }; },
+  async capture() {
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    const jpeg = Buffer.from(desktopBase64, 'base64');
+    return { dataUrl: desktopDataUrl, base64: desktopBase64, jpeg, screenWidth: 1280, screenHeight: 720, width: 1280, height: 720, capturedAt: new Date().toISOString() };
+  },
+  async execute(action) {
+    await new Promise((resolve) => setTimeout(resolve, action.type === 'wait' ? 160 : 360));
+  },
+};
+
+// 1. Mock OpenAI-compatible provider over real HTTP.
+const mock = spawn(process.execPath, [path.join(repoRoot, 'scripts', 'mock-provider.mjs'), '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+let mockStderr = '';
+mock.stderr.on('data', (d) => { mockStderr += d.toString(); });
+const mockPort = await new Promise((resolve, reject) => {
+  let buf = '';
+  const timer = setTimeout(() => reject(new Error(`Mock provider did not start. ${mockStderr}`)), 10000);
+  mock.stdout.on('data', (chunk) => {
+    buf += chunk.toString();
+    const match = /MOCK_PORT=(\d+)/.exec(buf);
+    if (match) { clearTimeout(timer); resolve(Number(match[1])); }
+  });
+  mock.on('exit', (code) => { clearTimeout(timer); reject(new Error(`Mock provider exited early (${code}). ${mockStderr}`)); });
+});
+
+process.env.CODESKAL_HOME = home;
+delete process.env.DEEPSEEK_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENROUTER_API_KEY;
+delete process.env.CODESKAL_API_KEY;
+// The server advertises process.cwd() as the default workspace; run it from the demo copy.
+process.chdir(workspace);
+const running = await startServer({ port: 0, host: '127.0.0.1', serveWeb: true, quiet: true, runtimeOptions: { computer: fakeComputer } });
+const base = running.url;
+const api = async (pathname, method = 'GET', body) => {
+  const res = await fetch(`${base}${pathname}`, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json();
+  if (!res.ok) throw new Error(`${method} ${pathname}: ${data.error || res.status}`);
+  return data;
+};
+await api('/api/config', 'PUT', {
+  profiles: { deepseek: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'mock-key', model: 'mock-coder', models: ['mock-coder', 'mock-coder-pro'], builtin: true } },
+  agent: { defaultMode: 'agent', maxSteps: 24 },
+  computer: { stepDelayMs: 40, voiceAutoSpeak: false, mouseSpeed: 'normal' },
+  ui: { locale: 'ru' },
+});
+
+const browser = await chromium.launch({ headless: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 920 }, deviceScaleFactor: 1 });
+const page = await context.newPage();
+const consoleErrors = [];
+const pageErrors = [];
+page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+page.on('pageerror', (error) => pageErrors.push(error.message));
+const shot = async (name) => { await page.screenshot({ path: path.join(shotsDir, `${name}.png`), fullPage: false }); };
+const results = [];
+const check = (name, condition, detail = '') => { results.push({ name, ok: !!condition, detail }); console.log(`${condition ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`); };
+
+try {
+  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector('.empty-hero', { timeout: 15000 });
+  await page.waitForTimeout(350);
+  await shot('01-hero');
+  check('hero rendered', await page.locator('.hero-title').isVisible());
+  check('no setup warning after mock provider config', (await page.locator('.setup-banner').count()) === 0);
+  check('Russian UI by default', (await page.locator('.new-session-btn').innerText()).includes('Новая сессия'));
+  check('no horizontal overflow on desktop', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+
+  // Chat run with real tool calls and human approvals.
+  await page.locator('.composer-input').fill('Проверь проект и подготовь заметки о релизе');
+  await page.locator('.composer-input').press('Enter');
+  let approvalsClicked = 0;
+  const deadline = Date.now() + 45000;
+  let sawApproval = false;
+  let sawApprovalShot = false;
+  while (Date.now() < deadline) {
+    const finalVisible = await page.locator('.msg-row-assistant .assistant-markdown').filter({ hasText: 'Релиз готов к проверке' }).count();
+    const approval = page.locator('.approval-card');
+    if (await approval.count()) {
+      sawApproval = true;
+      if (!sawApprovalShot) {
+        sawApprovalShot = true;
+        await page.waitForTimeout(260);
+        await shot('02-approval');
+        check('approval card shows a concrete diff', (await approval.locator('.approval-detail').innerText()).includes('RELEASE_NOTES.md'));
+        check('approval offers allow / always / reject actions', (await approval.locator('.approval-actions .btn').count()) === 3);
+      }
+      const title = await approval.locator('.approval-title').innerText();
+      const button = approvalsClicked === 0 ? approval.locator('.approval-actions .btn-secondary') : approval.locator('.approval-actions .btn-primary');
+      if (await button.count()) {
+        await button.click();
+        approvalsClicked++;
+        console.log(`  approved: ${title}`);
+        await page.waitForTimeout(260);
+      }
+    }
+    if (finalVisible && approvalsClicked >= 2 && (await page.locator('.composer .stop-btn').count()) === 0) break;
+    await page.waitForTimeout(120);
+  }
+  await page.waitForFunction(() => !document.querySelector('.composer .stop-btn') && !document.querySelector('.chat-loading'), null, { timeout: 20000 });
+  await page.waitForTimeout(600);
+  const finalText = await page.locator('.msg-row-assistant .assistant-markdown').last().innerText();
+  check('assistant completed release task', finalText.includes('Релиз готов к проверке'), `approvals clicked: ${approvalsClicked}`);
+  check('two approvals were requested in Agent mode', approvalsClicked === 2 && sawApproval, `count=${approvalsClicked}`);
+  check('tool cards were rendered', (await page.locator('.tool-card').count()) >= 6, `cards=${await page.locator('.tool-card').count()}`);
+  check('plan is shown in inspector', (await page.locator('.plan-item.status-done').count()) === 3);
+  await shot('03-chat');
+
+  // Git tab and diff.
+  await page.locator('.right-tab', { hasText: 'Git' }).click();
+  await page.waitForSelector('.git-file-row', { timeout: 8000 });
+  await page.locator('.git-file-row', { hasText: 'RELEASE_NOTES.md' }).click();
+  await page.waitForSelector('.git-diff .diff-view', { timeout: 8000 });
+  await page.waitForTimeout(200);
+  await shot('04-git-diff');
+  check('git panel shows the new untracked file diff', (await page.locator('.git-diff').innerText()).includes('+'));
+
+  // File explorer + preview modal.
+  await page.locator('.right-tab', { hasText: 'Файлы' }).click();
+  await page.waitForSelector('.ft-row', { timeout: 8000 });
+  await page.locator('.ft-row', { hasText: 'README.md' }).click();
+  await page.waitForSelector('.file-preview-modal .file-preview-code', { timeout: 8000 });
+  await page.waitForTimeout(200);
+  await shot('05-file-preview');
+  check('file preview modal shows numbered content', (await page.locator('.file-preview-code .fp-ln').count()) > 5);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.file-preview-modal', { state: 'detached', timeout: 4000 });
+
+  // Console tab.
+  await page.locator('.right-tab', { hasText: 'Консоль' }).click();
+  await page.locator('.console-input').fill('node -e "console.log(\'UI console works: 6*7=\' + 6*7)"');
+  await page.locator('.console-input').press('Enter');
+  await page.waitForSelector('.console-exit', { timeout: 8000 });
+  check('console runs commands', (await page.locator('.console-output').innerText()).includes('UI console works: 6*7=42'));
+
+  // Command palette.
+  await page.keyboard.press('Control+k');
+  await page.waitForSelector('.palette-card');
+  await page.locator('.palette-input').fill('SkalDeep');
+  await page.waitForTimeout(160);
+  await shot('06-palette');
+  check('command palette finds SkalDeep', (await page.locator('.palette-list').innerText()).includes('SkalDeep'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.palette-card', { state: 'detached' });
+
+  // Settings: appearance, paper theme, providers, data.
+  await page.goto(`${base}/settings`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('.theme-grid');
+  await page.waitForTimeout(280);
+  await shot('07-settings-appearance');
+  await page.locator('.theme-card', { hasText: 'Бумага' }).click();
+  await page.waitForTimeout(700);
+  await page.locator('.settings-page').evaluate((el) => { el.scrollTop = 0; });
+  await page.waitForTimeout(220);
+  check('Paper theme applied', (await page.evaluate(() => document.documentElement.dataset.theme)) === 'paper');
+  await shot('08-settings-paper');
+  await page.locator('.theme-card', { hasText: 'Обсидиан' }).click();
+  await page.waitForTimeout(180);
+  await page.locator('.settings-nav-item', { hasText: 'Модель и провайдеры' }).click();
+  await page.waitForSelector('.providers-layout');
+  await page.waitForTimeout(280);
+  await shot('09-settings-providers');
+  check('provider editor shows mock deepseek profile', (await page.locator('.provider-editor').innerText()).includes('mock-coder'));
+  await page.locator('.settings-nav-item', { hasText: 'Агент и режимы' }).click();
+  await page.waitForSelector('.modes-grid');
+  await page.waitForTimeout(220);
+  await shot('10-settings-agent');
+  await page.locator('.settings-nav-item', { hasText: 'Система и данные' }).click();
+  await page.waitForSelector('.data-facts');
+  await page.locator('.settings-section-head .btn', { hasText: 'Проверить окружение' }).click();
+  await page.waitForSelector('.doctor-list', { timeout: 25000 });
+  await page.waitForTimeout(260);
+  await shot('11-diagnostics');
+  check('diagnostics runs', (await page.locator('.doctor-row').count()) >= 4);
+
+  // English locale switch then back to Russian for SkalDeep.
+  await page.locator('.data-language .segment', { hasText: 'EN' }).click();
+  await page.waitForTimeout(320);
+  check('English locale applied', (await page.locator('.settings-nav-item').first().innerText()).includes('Appearance'));
+  await shot('12-settings-english');
+  await page.locator('.data-language .segment', { hasText: 'RU' }).click();
+  await page.waitForTimeout(250);
+
+  // SkalDeep cockpit with simulated desktop.
+  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.waitForSelector('.empty-hero');
+  await page.locator('.deep-trigger').click();
+  await page.waitForSelector('.deep-page');
+  await page.waitForTimeout(300);
+  await shot('13-skaldeep-idle');
+  await page.locator('#deep-goal').fill('Открой окно новой заметки в Aurora Notes');
+  await page.locator('.deep-start').click();
+  await page.waitForSelector('.deep-action-chip', { timeout: 12000 });
+  await page.waitForTimeout(190);
+  await shot('14-skaldeep-running');
+  await page.waitForSelector('.deep-done-note', { timeout: 20000 });
+  await page.waitForTimeout(260);
+  await shot('15-skaldeep-done');
+  const deepText = await page.locator('.deep-page').innerText();
+  check('SkalDeep finishes with a summary', deepText.includes('Открыто окно создания заметки'));
+  check('SkalDeep shows timeline steps', (await page.locator('.deep-step').count()) === 3, `steps=${await page.locator('.deep-step').count()}`);
+
+  // Mobile layout sanity.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.waitForSelector('.empty-hero');
+  await page.waitForTimeout(350);
+  await shot('16-mobile-hero');
+  check('mobile page has no horizontal overflow', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), await page.evaluate(() => `${document.documentElement.scrollWidth}/${window.innerWidth}`));
+  check('mobile sidebar is off-canvas by default', await page.evaluate(() => getComputedStyle(document.querySelector('.sidebar')).transform !== 'none'));
+  await page.locator('.topbar-sidebar-toggle').click();
+  await page.waitForTimeout(340);
+  await shot('17-mobile-sidebar');
+  check('mobile sidebar opens as a drawer', await page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().left >= -2 && el.getBoundingClientRect().width > 250));
+  await page.locator('.sidebar-scrim').click({ position: { x: 360, y: 200 } });
+  await page.waitForTimeout(300);
+  await page.locator('.composer-input').fill('Проверь мобильный ввод');
+  check('mobile composer accepts typing', (await page.locator('.composer-input').inputValue()).includes('мобильный'));
+
+  console.log('\nBrowser console errors:', consoleErrors.length ? consoleErrors : 'none');
+  console.log('Page errors:', pageErrors.length ? pageErrors : 'none');
+  check('no browser page errors', pageErrors.length === 0, pageErrors.join(' | '));
+  const seriousConsoleErrors = consoleErrors.filter((e) => !/favicon|Failed to load resource.*(401|404)/i.test(e));
+  check('no unexpected browser console errors', seriousConsoleErrors.length === 0, seriousConsoleErrors.join(' | '));
+} catch (error) {
+  console.error('UI check failed:', error);
+  try { await shot('zz-failure'); } catch { /* ignore */ }
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  await running.close();
+  mock.kill();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} UI checks passed. Screenshots: ${shotsDir}`);
+if (failed.length) process.exitCode = 1;

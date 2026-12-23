@@ -1,0 +1,746 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  ArrowRight,
+  AudioLines,
+  Brain,
+  Check,
+  ChevronDown,
+  Circle,
+  Eye,
+  Gauge,
+  Loader2,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
+  RotateCcw,
+  SendHorizontal,
+  Settings2,
+  Square,
+  Volume2,
+  VolumeX,
+  Waves,
+  type LucideIcon,
+} from 'lucide-react';
+import type { SkalDeepAction, SkalDeepState, SkalDeepStatus, SkalDeepStep } from '../../core/types';
+import { useAppStore } from '../store/useAppStore';
+import { useI18n } from '../lib/i18n';
+import { getJson, postJson, putJson, type ConfigResponse } from '../lib/api';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start(): void;
+  stop(): void;
+  abort(): void;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+const STATUS_ICONS: Record<SkalDeepStatus, LucideIcon> = {
+  idle: Circle,
+  running: Loader2,
+  paused: Pause,
+  done: Check,
+  stopped: Square,
+  error: Eye,
+};
+
+const ACTION_ICONS: Record<string, string> = {
+  click: '↖', double_click: '↖↖', right_click: '↖', middle_click: '↖', move: '→', drag: '⇢', scroll: '↕',
+  type: '⌨', key: '⌨', hotkey: '⌘', wait: '◷', say: '◆', finish: '✓',
+};
+
+function actionLabel(action: SkalDeepAction): string {
+  const icon = ACTION_ICONS[action.type] ?? '·';
+  if (action.type === 'type') return `${icon} ${action.text ? `«${action.text.length > 48 ? `${action.text.slice(0, 47)}…` : action.text}»` : ''}`;
+  if (action.type === 'key') return `${icon} ${action.key ?? ''}`;
+  if (action.type === 'hotkey') return `${icon} ${(action.keys ?? []).join(' + ')}`;
+  if (action.type === 'scroll') return `${icon} ${action.direction ?? 'down'} × ${action.amount ?? 3}`;
+  if (action.type === 'wait') return `${icon} ${action.amount ?? 500} мс`;
+  if (action.type === 'finish') return `${icon} ${action.summary || 'finish'}`;
+  if (action.type === 'say') return `${icon} ${action.text ?? ''}`;
+  if (action.x !== undefined && action.y !== undefined) {
+    if (action.type === 'drag') return `${icon} ${action.x},${action.y} → ${action.toX ?? 0},${action.toY ?? 0}`;
+    return `${icon} ${action.x}, ${action.y}`;
+  }
+  return `${icon} ${action.type}`;
+}
+
+const SPEED_OPTIONS = ['slow', 'normal', 'fast'] as const;
+
+export function SkalDeepPage() {
+  const navigate = useNavigate();
+  const { t, locale, list } = useI18n();
+  const config = useAppStore((s) => s.config);
+  const capabilities = useAppStore((s) => s.capabilities);
+  const applyConfig = useAppStore((s) => s.applyConfig);
+  const toast = useAppStore((s) => s.toast);
+  const [state, setState] = useState<SkalDeepState | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [goal, setGoal] = useState('');
+  const [steerText, setSteerText] = useState('');
+  const [starting, setStarting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [listening, setListening] = useState(false);
+  const [interim, setInterim] = useState('');
+  const [voiceSupported, setVoiceSupported] = useState(true);
+  const [localSpeak, setLocalSpeak] = useState<boolean | null>(null);
+  const [lastAnimationKey, setLastAnimationKey] = useState(0);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const listeningRef = useRef(false);
+  const stateRef = useRef<SkalDeepState | null>(null);
+  const speakRef = useRef(true);
+  const ttsToggleRef = useRef(false);
+  const transcriptCursorRef = useRef(-1);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const voiceHandlerRef = useRef<(text: string) => void>(() => {});
+  const goalInputRef = useRef<HTMLTextAreaElement>(null);
+
+  const profile = config?.profiles[config?.provider || ''];
+  const model = profile?.visionModel || profile?.model || t('skaldeep.noModel');
+  const readiness = capabilities?.profiles.find((p) => p.id === config?.provider);
+  const speakEnabled = localSpeak ?? config?.computer.voiceAutoSpeak ?? true;
+  speakRef.current = speakEnabled;
+  const status: SkalDeepStatus = state?.status || 'idle';
+  const isActive = status === 'running' || status === 'paused';
+  const steps = state?.steps ?? [];
+  const transcript = state?.transcript ?? [];
+  const lastAssistant = [...transcript].reverse().find((entry) => entry.role === 'assistant');
+  const caption = state?.status === 'error' ? state.error : lastAssistant?.text || (state?.status === 'done' ? state.summary : '');
+  const currentStep = steps[steps.length - 1];
+  const suggestions = list('quickSkalDeep');
+
+  // Persisted live state stream.
+  useEffect(() => {
+    const source = new EventSource('/api/skaldeep/events');
+    source.onopen = () => setConnected(true);
+    source.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data) as { type?: string; state?: SkalDeepState };
+        if (payload.type === 'state' && payload.state) {
+          setState(payload.state);
+          setConnected(true);
+        }
+      } catch {
+        // ignore malformed keep-alive data
+      }
+    };
+    source.onerror = () => setConnected(false);
+    return () => source.close();
+  }, []);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    if (state?.pointer) setLastAnimationKey((n) => n + 1);
+  }, [state?.pointer?.x, state?.pointer?.y, state?.steps.length]);
+
+  useEffect(() => {
+    setErrorMsg('');
+  }, [state?.id]);
+
+  // Keep the activity feed scrolled to the newest step when it grows.
+  useEffect(() => {
+    const el = timelineRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [steps.length]);
+
+  const speak = useCallback((text: string) => {
+    if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      const utterance = new SpeechSynthesisUtterance(text.replace(/[*`_#>]/g, '').slice(0, 600));
+      utterance.lang = locale === 'en' ? 'en-US' : 'ru-RU';
+      utterance.rate = 1.04;
+      utterance.pitch = 1;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // speech synthesis is optional
+    }
+  }, [locale]);
+
+  // Speak new assistant narration as it arrives, without replaying history after reconnect.
+  useEffect(() => {
+    const entries = state?.transcript ?? [];
+    if (transcriptCursorRef.current === -1) {
+      transcriptCursorRef.current = entries.length;
+      return;
+    }
+    if (entries.length < transcriptCursorRef.current) {
+      transcriptCursorRef.current = entries.length;
+      return;
+    }
+    if (entries.length > transcriptCursorRef.current) {
+      const fresh = entries.slice(transcriptCursorRef.current);
+      transcriptCursorRef.current = entries.length;
+      if (speakRef.current) {
+        for (const entry of fresh) {
+          if (entry.role === 'assistant') speak(entry.text);
+        }
+      }
+    }
+  }, [state?.transcript, speak]);
+
+  const stopListening = useCallback(() => {
+    listeningRef.current = false;
+    setListening(false);
+    setInterim('');
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const startListening = useCallback(() => {
+    const w = window as unknown as { SpeechRecognition?: SpeechRecognitionCtor; webkitSpeechRecognition?: SpeechRecognitionCtor };
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor) {
+      setVoiceSupported(false);
+      toast(t('skaldeep.voiceUnsupported'), 'warn');
+      return;
+    }
+    if (listeningRef.current) return;
+    setVoiceSupported(true);
+    const recognition = new Ctor();
+    recognition.lang = locale === 'en' ? 'en-US' : 'ru-RU';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.onresult = (event) => {
+      let finalText = '';
+      let interimText = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (result.isFinal) finalText += result[0].transcript;
+        else interimText += result[0].transcript;
+      }
+      if (interimText) setInterim(interimText.trim());
+      if (finalText.trim()) {
+        setInterim('');
+        voiceHandlerRef.current(finalText.trim());
+      }
+    };
+    recognition.onerror = (event) => {
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        toast(t('skaldeep.micDenied'), 'error');
+        listeningRef.current = false;
+        setListening(false);
+      }
+    };
+    recognition.onend = () => {
+      if (listeningRef.current) {
+        // Browsers stop continuous recognition after a pause; keep the mic session alive.
+        window.setTimeout(() => {
+          if (!listeningRef.current) return;
+          try {
+            recognition.start();
+          } catch {
+            // ignore InvalidStateError if already running
+          }
+        }, 220);
+      } else {
+        setInterim('');
+      }
+    };
+    recognitionRef.current = recognition;
+    listeningRef.current = true;
+    setListening(true);
+    try {
+      recognition.start();
+    } catch (error) {
+      listeningRef.current = false;
+      setListening(false);
+      toast(`${t('skaldeep.voiceUnsupported')} ${(error as Error).message}`, 'warn');
+    }
+  }, [locale, t, toast]);
+
+  const toggleListening = () => {
+    if (listeningRef.current) stopListening();
+    else startListening();
+  };
+
+  useEffect(() => () => {
+    listeningRef.current = false;
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const start = useCallback(async (goalOverride?: string, voiceOverride?: boolean) => {
+    const clean = (goalOverride ?? goal).trim();
+    if (!clean) {
+      setErrorMsg(t('skaldeep.needGoal'));
+      goalInputRef.current?.focus();
+      return;
+    }
+    if (starting) return;
+    setStarting(true);
+    setErrorMsg('');
+    try {
+      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/start', { goal: clean, voice: voiceOverride ?? (listeningRef.current || speakEnabled) });
+      setState(res.state);
+      transcriptCursorRef.current = 0;
+    } catch (error) {
+      setErrorMsg((error as Error).message);
+      toast((error as Error).message, 'error');
+    } finally {
+      setStarting(false);
+    }
+  }, [goal, starting, t, toast, speakEnabled]);
+
+  const steer = useCallback(async (textOverride?: string) => {
+    const clean = (textOverride ?? steerText).trim();
+    if (!clean) return;
+    const current = stateRef.current;
+    if (current && (current.status === 'running' || current.status === 'paused')) {
+      try {
+        const res = await postJson<{ ok: boolean; state: SkalDeepState }>('/api/skaldeep/steer', { text: clean });
+        setState(res.state);
+        if (!textOverride) setSteerText('');
+      } catch (error) {
+        toast((error as Error).message, 'error');
+      }
+    } else {
+      if (!textOverride) setSteerText('');
+      setGoal(clean);
+      await start(clean);
+    }
+  }, [steerText, start, toast]);
+
+  // Bridge the speech callback to the latest start/steer closures.
+  useEffect(() => {
+    voiceHandlerRef.current = (text: string) => {
+      const current = stateRef.current;
+      if (current && (current.status === 'running' || current.status === 'paused')) {
+        void steer(text);
+      } else {
+        setGoal(text);
+        void start(text, true);
+      }
+    };
+  }, [start, steer]);
+
+  const pause = async () => {
+    try {
+      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/pause', {});
+      setState(res.state);
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+  const resume = async () => {
+    try {
+      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/resume', {});
+      setState(res.state);
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+  const stop = async () => {
+    try {
+      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/stop', {});
+      setState(res.state);
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // ignore
+      }
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+  const reset = async () => {
+    try {
+      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/reset', {});
+      setState(res.state);
+      setErrorMsg('');
+      transcriptCursorRef.current = -1;
+      setSteerText('');
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+
+  // Esc twice within one second stops the run, mirroring Skydive's abort gesture.
+  const lastEscRef = useRef(0);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (event.target instanceof HTMLElement && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA')) return;
+      const now = Date.now();
+      if (now - lastEscRef.current < 1000 && stateRef.current && (stateRef.current.status === 'running' || stateRef.current.status === 'paused')) {
+        lastEscRef.current = 0;
+        void stop();
+      } else {
+        lastEscRef.current = now;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const updateComputer = async (patch: Record<string, unknown>) => {
+    try {
+      const res = await putJson<ConfigResponse>('/api/config', { computer: patch });
+      applyConfig(res.config, res.capabilities);
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+
+  const toggleSpeak = () => {
+    const next = !speakEnabled;
+    setLocalSpeak(next);
+    if (!next) {
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    void updateComputer({ voiceAutoSpeak: next }).then(() => setLocalSpeak(null));
+    toast(next ? t('skaldeep.speakOn') : t('skaldeep.speakOff'), 'info');
+  };
+
+  const modelReady = readiness?.ready !== false && !!model;
+  const showCaption = !!caption && (status === 'running' || status === 'paused' || status === 'done' || status === 'error') && !!state?.latestScreenshot;
+  const connectedModel = useMemo(() => `${profile?.name || '—'} · ${model}`, [profile?.name, model]);
+  transcriptCursorRef.current = transcriptCursorRef.current === -1 && transcript.length > 0 ? transcript.length : transcriptCursorRef.current;
+
+  return (
+    <div className="deep-page">
+      <header className="deep-hero">
+        <div className="deep-hero-main">
+          <div className="hero-kicker"><span className="hero-kicker-line" aria-hidden="true" /><span>{t('skaldeep.kicker')}</span></div>
+          <h1 className="deep-title">{t('skaldeep.title1')} <em>{t('skaldeep.titleEm')}</em></h1>
+        </div>
+        <div className="deep-hero-side">
+          <p>{t('skaldeep.subtitle')}</p>
+          <div className="deep-senses">
+            <span><Eye size={13} /> Screen</span>
+            <span><Waves size={13} /> Audio</span>
+            <span><AudioLines size={13} /> Voice</span>
+          </div>
+        </div>
+      </header>
+
+      {!modelReady && (
+        <div className="setup-banner deep-setup">
+          <span className="setup-icon"><Brain size={17} /></span>
+          <div className="setup-text">
+            <strong>{t('chat.setupTitle')}</strong>
+            <span>{readiness?.reason ? t('skaldeep.setupWarn', { reason: readiness.reason }) : t('settings.skaldeep.visionNote', { model, profile: profile?.name || '—' })}</span>
+          </div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/settings/providers')}>
+            {t('chat.setupBtn')} <ArrowRight size={14} />
+          </button>
+        </div>
+      )}
+
+      <div className="deep-grid">
+        <aside className="deep-console">
+          <div className="deep-goal-card">
+            <label htmlFor="deep-goal" className="deep-field-label">{t('skaldeep.goalLabel')}</label>
+            <textarea
+              id="deep-goal"
+              ref={goalInputRef}
+              className="deep-goal-input"
+              value={goal}
+              onChange={(event) => { setGoal(event.target.value); setErrorMsg(''); }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !isActive) {
+                  event.preventDefault();
+                  void start();
+                }
+              }}
+              placeholder={t('skaldeep.goalPlaceholder')}
+              rows={3}
+              disabled={isActive}
+              spellCheck={false}
+            />
+            {interim && <div className="deep-interim"><Mic size={13} /> <span>{interim}</span></div>}
+            {errorMsg && <div className="deep-inline-error" role="alert">{errorMsg}</div>}
+            <div className="deep-controls">
+              {!isActive ? (
+                <button type="button" className="btn btn-primary deep-start" onClick={() => void start()} disabled={starting || !goal.trim()}>
+                  {starting ? <Loader2 size={16} className="spin" /> : <Play size={16} fill="currentColor" />}
+                  <span>{starting ? t('skaldeep.starting') : t('skaldeep.start')}</span>
+                </button>
+              ) : (
+                <>
+                  {status === 'running' ? (
+                    <button type="button" className="btn btn-secondary deep-ctrl" onClick={() => void pause()}><Pause size={15} /> {t('skaldeep.pause')}</button>
+                  ) : (
+                    <button type="button" className="btn btn-primary deep-ctrl" onClick={() => void resume()}><Play size={15} /> {t('skaldeep.resume')}</button>
+                  )}
+                  <button type="button" className="btn btn-secondary deep-ctrl deep-stop" onClick={() => void stop()}><Square size={13} fill="currentColor" /> {t('skaldeep.stop')}</button>
+                </>
+              )}
+              <button
+                type="button"
+                className={`mic-btn ${listening ? 'is-listening' : ''}`}
+                onClick={toggleListening}
+                aria-pressed={listening}
+                title={listening ? t('skaldeep.voiceStop') : t('skaldeep.voiceStart')}
+              >
+                {listening ? <Mic size={16} /> : voiceSupported ? <Mic size={16} /> : <MicOff size={16} />}
+                <span>{listening ? t('skaldeep.voiceStop') : t('skaldeep.voiceStart')}</span>
+                <span className={`mic-bars ${listening ? 'is-on' : ''}`} aria-hidden="true"><i /><i /><i /><i /></span>
+              </button>
+            </div>
+            <div className="deep-voice-note">
+              {listening ? t('skaldeep.voiceHint') : voiceSupported ? t('skaldeep.voiceHintOff') : t('skaldeep.voiceUnsupported')}
+            </div>
+            <p className="deep-local-note">{t('skaldeep.localNote')}</p>
+          </div>
+
+          <div className="deep-quick">
+            <div className="deep-section-label">{t('skaldeep.quickTitle')}</div>
+            <div className="deep-quick-list">
+              {suggestions.map((suggestion, index) => (
+                <button type="button" key={suggestion} className="deep-quick-item" disabled={isActive} onClick={() => { setGoal(suggestion); setErrorMsg(''); goalInputRef.current?.focus(); }}>
+                  <span className="deep-quick-index">0{index + 1}</span>
+                  <span>{suggestion}</span>
+                  <ArrowRight size={14} />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="deep-status-card">
+            <div className="deep-status-row">
+              <span className={`deep-status-pill status-${status}`}>
+                {status === 'running' ? <Loader2 size={13} className="spin" /> : status === 'paused' ? <Pause size={13} /> : status === 'done' ? <Check size={13} /> : status === 'error' ? <Eye size={13} /> : status === 'stopped' ? <Square size={11} /> : <Circle size={12} />}
+                {t(`skaldeep.status.${status}`)}
+              </span>
+              <span className="deep-model-chip" title={connectedModel}><Gauge size={13} /> {model}</span>
+            </div>
+            <div className="deep-prefs-row">
+              <label className="deep-speed">
+                <span>{t('settings.skaldeep.mouseSpeed').replace(/,.*/, '')}</span>
+                <select
+                  value={config?.computer.mouseSpeed || 'normal'}
+                  onChange={(event) => void updateComputer({ mouseSpeed: event.target.value })}
+                  aria-label={t('settings.skaldeep.mouseSpeed')}
+                >
+                  {SPEED_OPTIONS.map((speed) => (
+                    <option key={speed} value={speed}>{speed === 'slow' ? t('settings.skaldeep.mouseSlow').split('—')[0].trim() : speed === 'fast' ? t('settings.skaldeep.mouseFast') : t('settings.skaldeep.mouseNormal')}</option>
+                  ))}
+                </select>
+                <ChevronDown size={12} className="select-chevron" />
+              </label>
+              <button type="button" className={`deep-pref-toggle ${speakEnabled ? 'is-on' : ''}`} onClick={toggleSpeak} title={speakEnabled ? t('skaldeep.speakOn') : t('skaldeep.speakOff')}>
+                {speakEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                <span>{locale === 'en' ? 'Voice' : 'Озвучка'}</span>
+              </button>
+              <button type="button" className="icon-btn icon-btn-sm" onClick={() => navigate('/settings/skaldeep')} title={t('common.settings')} aria-label={t('common.settings')}>
+                <Settings2 size={15} />
+              </button>
+            </div>
+            {state && state.steps.length > 0 && (
+              <div className="deep-progress-line">
+                <span>{TranscriptStepCount(state)} {t('skaldeep.steps')}</span>
+                <span className="deep-esc-hint">{t('skaldeep.escHint')}</span>
+              </div>
+            )}
+            {state?.status === 'done' && state.summary && (
+              <div className="deep-done-note">
+                <Check size={14} /><span>{state.summary}</span>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        <main className="deep-stage-col">
+          <div className="deep-stage-wrap">
+            <div className="deep-stage-top">
+              <span className={`deep-live-tag ${status === 'running' ? 'is-live' : ''} ${isActive ? 'is-active' : ''}`}>
+                <span className="deep-live-dot" aria-hidden="true" />
+                {status === 'running' ? t('skaldeep.live') : t(`skaldeep.status.${status}`)}
+              </span>
+              <div className="deep-stage-meta">
+                <span>{model}</span>
+                <span className="deep-meta-dot">·</span>
+                <span>{connected ? t('skaldeep.connected') : t('skaldeep.connecting')}</span>
+                {isActive && <><span className="deep-meta-dot">·</span><span className="deep-running-label"><span className="stream-pulse" /> {t('skaldeep.runningNote')}</span></>}
+              </div>
+            </div>
+
+            <div className={`deep-screen ${isActive ? 'is-active' : ''} ${state?.latestScreenshot ? 'has-image' : 'is-empty'}`}>
+              <span className="deep-corner tl" aria-hidden="true" /><span className="deep-corner tr" aria-hidden="true" /><span className="deep-corner bl" aria-hidden="true" /><span className="deep-corner br" aria-hidden="true" />
+              {state?.latestScreenshot ? (
+                <>
+                  <img src={state.latestScreenshot} alt={t('skaldeep.screenshotAlt')} className="deep-screen-img" draggable={false} />
+                  <div className="deep-screen-scan" aria-hidden="true" />
+                  {state.pointer && (
+                    <div
+                      key={`${state.pointer.x}_${state.pointer.y}_${lastAnimationKey}`}
+                      className="deep-pointer"
+                      style={{ left: `${Math.min(99.5, Math.max(0.5, state.pointer.x / 10))}%`, top: `${Math.min(99.5, Math.max(0.5, state.pointer.y / 10))}%` }}
+                      aria-hidden="true"
+                    >
+                      <span className="deep-pointer-ripple" />
+                      <span className="deep-pointer-core" />
+                    </div>
+                  )}
+                  {currentStep?.say && status === 'running' && (
+                    <div className="deep-annotation" key={currentStep.index}>
+                      <span className="deep-annotation-mark">◆</span>
+                      <span>{currentStep.say}</span>
+                    </div>
+                  )}
+                  {status === 'paused' && (
+                    <div className="deep-paused-overlay"><Pause size={26} /><span>{t('skaldeep.status.paused')}</span></div>
+                  )}
+                </>
+              ) : (
+                <div className="deep-screen-empty">
+                  <div className="deep-screen-glyph"><Waves size={32} /></div>
+                  <h3>{t('skaldeep.idleTitle')}</h3>
+                  <p>{t('skaldeep.idleDesc')}</p>
+                </div>
+              )}
+              <div className="deep-screen-foot">
+                <span className="deep-screen-foot-text">
+                  {status === 'running'
+                    ? (steps.length === 0 ? t('skaldeep.awaiting') : `${t('skaldeep.stepsCount', { n: steps.length })} · ${t('skaldeep.stageHint')}`)
+                    : state?.latestScreenshot ? t('skaldeep.stageHint') : t('skaldeep.connecting')}
+                </span>
+                <span className="deep-screen-dims">{state?.screen ? `${state.screen.width}×${state.screen.height}` : '—'} · jpeg</span>
+              </div>
+            </div>
+
+            <div className="deep-steer-row">
+              <div className="deep-steer-input-wrap">
+                <AudioLines size={15} className="deep-steer-icon" />
+                <input
+                  className="deep-steer-input"
+                  value={steerText}
+                  onChange={(event) => setSteerText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void steer();
+                    }
+                  }}
+                  placeholder={t('skaldeep.steerPlaceholder')}
+                  aria-label={t('skaldeep.steerPlaceholder')}
+                  spellCheck={false}
+                />
+                <button type="button" className="deep-steer-btn" disabled={!steerText.trim()} onClick={() => void steer()}>
+                  <SendHorizontal size={14} /><span>{t('skaldeep.steer')}</span>
+                </button>
+              </div>
+              {isActive ? (
+                <button type="button" className="deep-reset-btn" onClick={() => void stop()} title={t('skaldeep.stop')}>
+                  <Square size={13} fill="currentColor" /> {t('skaldeep.stop')}
+                </button>
+              ) : (
+                <button type="button" className="deep-reset-btn" onClick={() => void reset()} title={t('skaldeep.reset')}>
+                  <RotateCcw size={14} /> {t('skaldeep.reset')}
+                </button>
+              )}
+            </div>
+
+            {state?.error && (
+              <div className="deep-error-banner" role="alert">
+                <Eye size={16} /><span><strong>{t('skaldeep.errorPrefix')}:</strong> {state.error}</span>
+              </div>
+            )}
+          </div>
+
+          <section className="deep-timeline">
+            <div className="deep-timeline-head">
+              <h3><Brain size={15} /> {t('skaldeep.timeline')}</h3>
+              <span>{state?.steps.length ? `${state.steps.length} ${t('skaldeep.steps')}` : t('skaldeep.status.idle')}</span>
+            </div>
+            <div className="deep-timeline-scroll" ref={timelineRef}>
+              {steps.length === 0 ? (
+                <div className="deep-timeline-empty">
+                  <span className="deep-timeline-empty-mark"><Waves size={18} /></span>
+                  <p>{t('skaldeep.timelineEmpty')}</p>
+                </div>
+              ) : (
+                steps.map((step) => <StepCard key={`${state?.id}_${step.index}`} step={step} />)
+              )}
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function TranscriptStepCount(state: SkalDeepState): number {
+  return state.steps.length;
+}
+
+function StepCard({ step }: { step: SkalDeepStep }) {
+  const { locale, t } = useI18n();
+  const [showThought, setShowThought] = useState(false);
+  const time = new Date(step.at).toLocaleTimeString(locale === 'en' ? 'en-US' : 'ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const finished = step.actions.some((a) => a.type === 'finish');
+  return (
+    <article className={`deep-step ${step.error ? 'has-error' : ''} ${finished ? 'is-finish' : ''}`}>
+      <div className="deep-step-rail">
+        <span className="deep-step-num">{String(step.index).padStart(2, '0')}</span>
+        <span className="deep-step-line" aria-hidden="true" />
+      </div>
+      <div className="deep-step-body">
+        <div className="deep-step-head">
+          <span className="deep-step-time">{time}</span>
+          {step.say && <span className="deep-step-say"><span className="deep-say-mark">◆</span> {step.say}</span>}
+          {!step.say && step.thought && <span className="deep-step-say is-thought">{step.thought}</span>}
+          {step.durationMs !== undefined && <span className="deep-step-dur">{(step.durationMs / 1000).toFixed(1)} с</span>}
+        </div>
+        {step.say && step.thought && (
+          <div className="deep-step-thought-wrap">
+            <button type="button" className="deep-thought-toggle" onClick={() => setShowThought((v) => !v)} aria-expanded={showThought}>
+              <Brain size={12} /> {t('skaldeep.thought')} <ChevronDown size={12} className={showThought ? 'is-open' : ''} />
+            </button>
+            {showThought && <p className="deep-thought-text">{step.thought}</p>}
+          </div>
+        )}
+        {step.actions.length > 0 && (
+          <div className="deep-action-chips">
+            {step.actions.map((action, index) => {
+              const executed = index < step.executed.length;
+              return (
+                <span key={index} className={`deep-action-chip type-${action.type} ${executed ? 'is-done' : ''} ${finished && action.type === 'finish' ? 'is-finish' : ''}`} title={JSON.stringify(action)}>
+                  <span className="deep-action-icon">{ACTION_ICONS[action.type] ?? '·'}</span>
+                  <span className="deep-action-text">{actionLabel(action).replace(/^\S+\s*/, '')}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
+        {step.error && <div className="deep-step-error">{step.error}</div>}
+      </div>
+    </article>
+  );
+}

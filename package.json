@@ -1,0 +1,110 @@
+{
+  "name": "codeskal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "description": "CodesSkal — локальный ИИ-агент для разработки: CLI, веб-студия, SkalDeep и мультимодальные инструменты.",
+  "bin": {
+    "codeskal": "dist/cli.js",
+    "skal": "dist/cli.js"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB -c green,cyan \"tsx watch src/server/index.ts\" \"vite\"",
+    "dev:server": "tsx watch src/server/index.ts",
+    "dev:web": "vite",
+    "build": "npm run build:web && npm run build:node",
+    "build:web": "vite build",
+    "build:node": "tsup",
+    "start": "node dist/server.js",
+    "cli": "node dist/cli.js",
+    "desktop": "electron desktop/main.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "cli:check": "node scripts/cli-check.mjs",
+    "ui:check": "npm run build && node scripts/ui-check.mjs",
+    "check": "npm run typecheck && npm run build && npm test && npm run cli:check && node scripts/ui-check.mjs",
+    "package:win": "npm run build && electron-builder --win portable"
+  },
+  "build": {
+    "appId": "dev.codeskal.app",
+    "productName": "CodesSkal",
+    "asar": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "desktop/**/*",
+      "examples/**/*",
+      "index.html",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "artifactName": "CodesSkal-${version}-${os}-${arch}.${ext}",
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "desktop/icon.png"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.developer-tools",
+      "icon": "desktop/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Development",
+      "icon": "desktop/icon.png"
+    }
+  },
+  "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@fontsource/instrument-serif": "^5.3.1",
+    "@nut-tree-fork/nut-js": "^4.2.6",
+    "diff": "^9.0.0",
+    "express": "^5.3.0",
+    "highlight.js": "^11.13.0",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "react-router-dom": "^7.18.8",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1",
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@types/diff": "^7.0.2",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/supertest": "^7.2.1",
+    "@vitejs/plugin-react": "^6.4.0",
+    "concurrently": "^10.1.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.66.1",
+    "supertest": "^7.3.2",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}

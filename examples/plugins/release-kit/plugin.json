@@ -1,0 +1,11 @@
+{
+  "id": "release-kit",
+  "name": "Release Kit",
+  "version": "1.0.0",
+  "description": "Набор для подготовки релиза: навык changelog, команда /release, режим аудитора и контекстный хук.",
+  "author": "CodesSkal",
+  "instructions": "INSTRUCTIONS.md",
+  "hooks": {
+    "user.prompt": "node hooks/context.js"
+  }
+}

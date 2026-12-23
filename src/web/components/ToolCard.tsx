@@ -1,0 +1,187 @@
+import { useState } from 'react';
+import {
+  AudioLines,
+  BookOpenCheck,
+  Check,
+  ChevronDown,
+  CircleSlash,
+  FilePenLine,
+  FilePlus2,
+  FileSearch,
+  FileText,
+  GitBranch,
+  GitCommitHorizontal,
+  Globe2,
+  Image as ImageIcon,
+  ListChecks,
+  Plug,
+  Search,
+  Terminal,
+  Trash2,
+  Users,
+  Video,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import type { ChatMessage, ToolCall, ToolResult } from '../../core/types';
+import { useAppStore } from '../store/useAppStore';
+import { useI18n } from '../lib/i18n';
+import { truncateText } from '../lib/text';
+import { DiffView } from './DiffView';
+
+export type ToolStatus = 'running' | 'done' | 'rejected';
+
+const TOOL_ICONS: Record<string, LucideIcon> = {
+  read_file: FileText,
+  write_file: FilePlus2,
+  edit_file: FilePenLine,
+  delete_file: Trash2,
+  list_files: FileSearch,
+  grep: Search,
+  run_command: Terminal,
+  git: GitBranch,
+  git_commit: GitCommitHorizontal,
+  fetch_url: Globe2,
+  view_image: ImageIcon,
+  listen_audio: AudioLines,
+  watch_video: Video,
+  update_plan: ListChecks,
+  load_skill: BookOpenCheck,
+  spawn_agent: Users,
+};
+
+const TOOL_LABELS: Record<string, [string, string]> = {
+  read_file: ['Чтение файла', 'Read file'],
+  write_file: ['Запись файла', 'Write file'],
+  edit_file: ['Точечная правка', 'Edit file'],
+  delete_file: ['Удаление файла', 'Delete file'],
+  list_files: ['Просмотр файлов', 'List files'],
+  grep: ['Поиск по коду', 'Search code'],
+  run_command: ['Команда в терминале', 'Run command'],
+  git: ['Git', 'Git'],
+  git_commit: ['Коммит', 'Commit'],
+  fetch_url: ['Веб-страница', 'Fetch URL'],
+  view_image: ['Просмотр изображения', 'View image'],
+  listen_audio: ['Прослушивание аудио', 'Listen to audio'],
+  watch_video: ['Просмотр видео', 'Watch video'],
+  update_plan: ['План работы', 'Update plan'],
+  load_skill: ['Навык', 'Load skill'],
+  spawn_agent: ['Субагент', 'Subagent'],
+};
+
+export function toolTitle(name: string, locale: 'ru' | 'en'): string {
+  if (TOOL_LABELS[name]) return TOOL_LABELS[name][locale === 'en' ? 1 : 0];
+  if (name.startsWith('mcp__')) {
+    const parts = name.split('__');
+    return `MCP · ${parts.slice(2).join('__') || parts[1] || name}`;
+  }
+  return name;
+}
+
+export function toolIcon(name: string): LucideIcon {
+  if (TOOL_ICONS[name]) return TOOL_ICONS[name];
+  if (name.startsWith('mcp__')) return Plug;
+  return Terminal;
+}
+
+export function toolArgHint(name: string, args: Record<string, unknown> | undefined, locale: 'ru' | 'en'): string {
+  if (!args) return '';
+  const s = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : '');
+  if (name === 'run_command') return truncateText(s('command').replace(/\s+/g, ' '), 120, '…');
+  if (name === 'read_file' || name === 'write_file' || name === 'edit_file' || name === 'delete_file' || name === 'view_image' || name === 'listen_audio' || name === 'watch_video') {
+    return s('path') || '—';
+  }
+  if (name === 'list_files') return s('path') || '.';
+  if (name === 'grep') return `/${s('pattern')}/${s('include') ? ` · ${s('include')}` : ''}`;
+  if (name === 'git' || name === 'git_commit') return [s('action'), s('file'), s('message')].filter(Boolean).join(' · ');
+  if (name === 'fetch_url') return truncateText(s('url'), 100, '…');
+  if (name === 'load_skill') return s('name');
+  if (name === 'spawn_agent') return truncateText((s('title') || s('task')).split('\n')[0], 100, '…');
+  if (name === 'update_plan') return `${Array.isArray(args.items) ? args.items.length : 0} ${locale === 'en' ? 'steps' : 'шагов'}`;
+  return truncateText(JSON.stringify(args), 110, '…');
+}
+
+interface ToolCardProps {
+  toolName: string;
+  args?: Record<string, unknown>;
+  result?: ToolResult;
+  status: ToolStatus;
+  message?: ChatMessage;
+  live?: boolean;
+}
+
+export function ToolCard({ toolName, args, result, status, live = false }: ToolCardProps) {
+  const { t, locale } = useI18n();
+  const prefs = useAppStore((s) => s.prefs);
+  const failed = result ? !result.ok && status !== 'rejected' : false;
+  const rejected = status === 'rejected' || (!!result?.summary && /отклонено пользователем/i.test(result.summary));
+  const running = status === 'running';
+  const [open, setOpen] = useState<boolean>(false);
+  const Icon = toolIcon(toolName);
+  const title = toolTitle(toolName, locale);
+  const hint = toolArgHint(toolName, args, locale);
+  const summary = result?.summary || (running ? t('chat.toolRunning') : failed ? t('chat.toolFailed') : rejected ? t('chat.toolRejected') : t('chat.toolDone'));
+  const duration = result?.durationMs ? `${result.durationMs < 1000 ? `${Math.round(result.durationMs)} мс` : `${(result.durationMs / 1000).toFixed(result.durationMs < 10_000 ? 1 : 0)} с`}` : '';
+  const hasDetails = !!(args || result);
+
+  const outputText = result?.output || '';
+  const hasDiff = !!result?.diff;
+
+  return (
+    <div className={`tool-card ${running ? 'is-running' : ''} ${failed ? 'is-failed' : ''} ${rejected ? 'is-rejected' : ''} ${open ? 'is-open' : ''}`} data-tool={toolName}>
+      <button
+        type="button"
+        className="tool-head"
+        onClick={() => hasDetails && setOpen((v) => !v)}
+        aria-expanded={hasDetails ? open : undefined}
+      >
+        <span className="tool-icon"><Icon size={15} /></span>
+        <span className="tool-main">
+          <span className="tool-title-row">
+            <span className="tool-title">{title}</span>
+            {hint && <code className="tool-hint" title={hint}>{hint}</code>}
+          </span>
+          <span className="tool-sub">
+            {running ? (
+              <><span className="tool-spinner" aria-hidden="true" /><span>{summary}</span></>
+            ) : failed ? (
+              <><X size={12} /> <span>{summary}</span></>
+            ) : rejected ? (
+              <><CircleSlash size={12} /> <span>{summary}</span></>
+            ) : (
+              <><Check size={12} /> <span>{summary}</span></>
+            )}
+            {duration && <span className="tool-duration">· {duration}</span>}
+            {live && <span className="tool-live-note">· live</span>}
+          </span>
+        </span>
+        {hasDetails && <ChevronDown size={15} className="tool-chevron" aria-hidden="true" />}
+      </button>
+      {open && hasDetails && (
+        <div className="tool-body">
+          {prefs.showToolArgs && args && (
+            <div className="tool-section">
+              <div className="tool-section-label">{t('chat.args')}</div>
+              <pre className="tool-args">{JSON.stringify(args, null, 2)}</pre>
+            </div>
+          )}
+          {running && <div className="tool-running-line"><span className="tool-spinner" /> {t('chat.toolRunning')}…</div>}
+          {!running && hasDiff && (
+            <div className="tool-section">
+              <DiffView diff={result!.diff!} maxLines={180} compact />
+            </div>
+          )}
+          {!running && outputText && (!hasDiff || failed || rejected) && (
+            <div className="tool-section">
+              {hasDiff && <div className="tool-section-label">{t('chat.result')}</div>}
+              <pre className="tool-output">{truncateText(outputText, 9000, '\n… [вывод сокращён в карточке]')}</pre>
+            </div>
+          )}
+          {!running && !outputText && !hasDiff && (
+            <div className="tool-empty">{rejected ? t('chat.toolRejected') : t('chat.noResult')}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

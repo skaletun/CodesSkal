@@ -1,0 +1,86 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AppConfig, ApprovalDecision, ApprovalRequest } from '../core/types.js';
+import type { ProviderAdapter, ProviderProfile } from '../core/types.js';
+import { ensureHome, getHomeDir, loadConfig } from '../core/config.js';
+import { CodesSkalStore } from '../core/store.js';
+import { McpManager } from '../core/mcp.js';
+import { SkalDeepEngine } from '../core/skaldeep.js';
+
+export interface PendingApproval {
+  request: ApprovalRequest;
+  resolve: (decision: ApprovalDecision) => void;
+  timer: NodeJS.Timeout;
+}
+
+export interface AppRuntime {
+  appRoot: string;
+  startedAt: string;
+  config: AppConfig;
+  store: CodesSkalStore;
+  mcp: McpManager;
+  skaldeep: SkalDeepEngine;
+  pendingApprovals: Map<string, PendingApproval>;
+  adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
+  reloadConfig(): AppConfig;
+  close(): void;
+}
+
+export function findAppRoot(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, '..'),
+    path.resolve(here, '..', '..'),
+    process.cwd(),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'package.json')) && fs.existsSync(path.join(candidate, 'index.html'))) return candidate;
+  }
+  return process.cwd();
+}
+
+export interface CreateRuntimeOptions {
+  storeFile?: string;
+  appRoot?: string;
+  adapterFactory?: ConstructorParameters<typeof SkalDeepEngine>[0]['adapterFactory'];
+  computer?: ConstructorParameters<typeof SkalDeepEngine>[0]['computer'];
+  config?: AppConfig;
+}
+
+export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
+  ensureHome();
+  const store = new CodesSkalStore(options.storeFile);
+  const mcp = new McpManager();
+  const runtime = {
+    appRoot: options.appRoot ?? findAppRoot(),
+    startedAt: new Date().toISOString(),
+    config: options.config ?? loadConfig(),
+    store,
+    mcp,
+    pendingApprovals: new Map<string, PendingApproval>(),
+    adapterFactory: options.adapterFactory,
+    reloadConfig() {
+      runtime.config = loadConfig();
+      return runtime.config;
+    },
+    close() {
+      for (const entry of runtime.pendingApprovals.values()) {
+        clearTimeout(entry.timer);
+        entry.resolve({ approved: false });
+      }
+      runtime.pendingApprovals.clear();
+      runtime.skaldeep?.stop();
+      mcp.closeAll();
+      store.close();
+    },
+  } as Omit<AppRuntime, 'skaldeep'> & { skaldeep?: SkalDeepEngine };
+  runtime.skaldeep = new SkalDeepEngine({
+    getConfig: () => runtime.config,
+    adapterFactory: options.adapterFactory,
+    computer: options.computer,
+  });
+  return runtime as AppRuntime;
+}
+
+export { getHomeDir };

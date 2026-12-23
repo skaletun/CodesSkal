@@ -1,0 +1,786 @@
+import { create } from 'zustand';
+import type {
+  AgentEvent,
+  AppConfig,
+  ApprovalRequest,
+  Attachment,
+  ChatMessage,
+  GitStatus,
+  PlanItem,
+  Session,
+  ToolCall,
+  ToolResult,
+  Usage,
+} from '../../core/types';
+import {
+  api,
+  deleteJson,
+  getJson,
+  mediaUrl,
+  patchJson,
+  postJson,
+  putJson,
+  streamChat,
+  type Capabilities,
+  type ConfigResponse,
+  type ContextResponse,
+  type SessionDetail,
+  type WorkspacesResponse,
+} from '../lib/api';
+import { addUsage } from '../lib/usage';
+
+export type ThemeName = 'obsidian' | 'paper' | 'midnight';
+export type AccentName = 'lime' | 'amber' | 'coral' | 'cobalt' | 'mint' | 'rose';
+export type DensityName = 'compact' | 'cozy' | 'spacious';
+export type RightTab = 'overview' | 'files' | 'git' | 'console';
+
+export interface UiPrefs {
+  theme: ThemeName;
+  accent: AccentName;
+  density: DensityName;
+  fontScale: number;
+  interfaceFont: 'manrope' | 'system';
+  codeFont: 'jetbrains' | 'mono';
+  motion: boolean;
+  wordmarkSerif: boolean;
+  showReasoning: boolean;
+  reasoningOpen: boolean;
+  showTimestamps: boolean;
+  showUsage: boolean;
+  showToolArgs: boolean;
+  codeWrap: boolean;
+  grain: boolean;
+  sendOnEnter: boolean;
+  autoScroll: boolean;
+  sidebarOpen: boolean;
+  rightPanelOpen: boolean;
+}
+
+export const DEFAULT_PREFS: UiPrefs = {
+  theme: 'obsidian',
+  accent: 'lime',
+  density: 'cozy',
+  fontScale: 1,
+  interfaceFont: 'manrope',
+  codeFont: 'jetbrains',
+  motion: true,
+  wordmarkSerif: true,
+  showReasoning: true,
+  reasoningOpen: false,
+  showTimestamps: false,
+  showUsage: true,
+  showToolArgs: false,
+  codeWrap: false,
+  grain: true,
+  sendOnEnter: true,
+  autoScroll: true,
+  sidebarOpen: true,
+  rightPanelOpen: true,
+};
+
+const PREFS_KEY = 'codeskal.prefs.v1';
+
+function loadPrefs(): UiPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return { ...DEFAULT_PREFS };
+    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
+    return { ...DEFAULT_PREFS, ...parsed };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+export type ToastKind = 'info' | 'success' | 'warn' | 'error';
+
+export interface Toast {
+  id: string;
+  kind: ToastKind;
+  message: string;
+}
+
+export interface ToolCallState {
+  call: ToolCall;
+  status: 'running' | 'done' | 'rejected';
+  approvalRequired?: boolean;
+  result?: ToolResult;
+}
+
+interface AppState {
+  hydrated: boolean;
+  bootError?: string;
+  config: AppConfig | null;
+  capabilities: Capabilities | null;
+  context: ContextResponse | null;
+  workspaces: WorkspacesResponse | null;
+  prefs: UiPrefs;
+  sessions: Session[];
+  sessionsLoading: boolean;
+  activeSessionId?: string;
+  session?: Session;
+  messages: ChatMessage[];
+  streaming: boolean;
+  streamMessageId?: string;
+  streamText: string;
+  streamReasoning: string;
+  activeToolCalls: Record<string, ToolCallState>;
+  pendingApprovals: ApprovalRequest[];
+  approvalBusyId?: string;
+  plan: PlanItem[];
+  liveUsage?: Usage;
+  selectedMode: string;
+  selectedProfile: string;
+  selectedModel: string;
+  gitStatus?: GitStatus;
+  gitLoading: boolean;
+  toasts: Toast[];
+  commandPaletteOpen: boolean;
+  rightTab: RightTab;
+
+  init(): Promise<void>;
+  applyConfig(config: AppConfig, capabilities?: Capabilities | null): void;
+  refreshConfig(): Promise<void>;
+  setLocale(locale: 'ru' | 'en'): Promise<void>;
+  updatePrefs(patch: Partial<UiPrefs>): void;
+  resetPrefs(): void;
+  toast(message: string, kind?: ToastKind): void;
+  dismissToast(id: string): void;
+  loadContext(cwd?: string): Promise<void>;
+  refreshSessions(): Promise<void>;
+  loadSession(id: string): Promise<SessionDetail>;
+  newSession(cwd?: string): void;
+  setWorkspace(path: string): Promise<boolean>;
+  setMode(modeId: string): Promise<void>;
+  setProfile(profileId: string): Promise<void>;
+  setModel(model: string): Promise<void>;
+  sendMessage(prompt: string, attachments?: Attachment[]): Promise<void>;
+  stopStreaming(): void;
+  respondApproval(id: string, approved: boolean, remember?: boolean): Promise<void>;
+  forkSession(upToMessageId?: string, sourceId?: string): Promise<Session | null>;
+  renameSession(id: string, title: string): Promise<boolean>;
+  togglePin(id: string): Promise<void>;
+  deleteSession(id: string): Promise<void>;
+  refreshGit(cwd?: string): Promise<void>;
+  openPalette(open: boolean): void;
+  setRightTab(tab: RightTab): void;
+  replaceActiveSession(session: Session): Promise<void>;
+}
+
+let streamAbort: AbortController | null = null;
+let streamToken = 0;
+let toastCounter = 0;
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function currentCwd(state: Pick<AppState, 'session' | 'workspaces'>): string {
+  return state.session?.cwd || state.workspaces?.current || '';
+}
+
+function partsFromAttachments(attachments: Attachment[]): ChatMessage['parts'] {
+  return attachments
+    .filter((a) => a.kind !== 'file')
+    .map((a) =>
+      a.kind === 'image'
+        ? ({ type: 'image', path: a.path, mimeType: a.mimeType, alt: a.name } as const)
+        : ({ type: 'audio', path: a.path, mimeType: a.mimeType, alt: a.name } as const),
+    );
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  hydrated: false,
+  config: null,
+  capabilities: null,
+  context: null,
+  workspaces: null,
+  prefs: loadPrefs(),
+  sessions: [],
+  sessionsLoading: false,
+  messages: [],
+  streaming: false,
+  streamText: '',
+  streamReasoning: '',
+  activeToolCalls: {},
+  pendingApprovals: [],
+  plan: [],
+  selectedMode: 'agent',
+  selectedProfile: 'deepseek',
+  selectedModel: '',
+  gitLoading: false,
+  toasts: [],
+  commandPaletteOpen: false,
+  rightTab: 'overview',
+
+  async init() {
+    if (get().config && get().hydrated) return;
+    try {
+      const [configRes, workspaces, sessionsRes] = await Promise.all([
+        getJson<ConfigResponse>('/api/config'),
+        getJson<WorkspacesResponse>('/api/workspaces'),
+        getJson<{ sessions: Session[] }>('/api/sessions'),
+      ]);
+      const config = configRes.config;
+      const profile = config.profiles[config.provider] || Object.values(config.profiles)[0];
+      set({
+        config,
+        capabilities: configRes.capabilities,
+        workspaces,
+        sessions: sessionsRes.sessions,
+        selectedMode: config.agent.defaultMode || 'agent',
+        selectedProfile: profile?.id || config.provider,
+        selectedModel: profile?.model || '',
+        hydrated: true,
+        bootError: undefined,
+      });
+      await get().loadContext(workspaces.current);
+      await get().refreshGit(workspaces.current);
+    } catch (error) {
+      set({ hydrated: true, bootError: (error as Error).message });
+    }
+  },
+
+  applyConfig(config, capabilities) {
+    const previous = get();
+    const patch: Partial<AppState> = { config };
+    if (capabilities !== undefined) patch.capabilities = capabilities;
+    if (!previous.activeSessionId) {
+      const active = config.profiles[config.provider];
+      if (active) {
+        patch.selectedProfile = active.id;
+        patch.selectedModel = active.model;
+      }
+    }
+    set(patch);
+  },
+
+  async refreshConfig() {
+    try {
+      const res = await getJson<ConfigResponse>('/api/config');
+      get().applyConfig(res.config, res.capabilities);
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async setLocale(locale) {
+    const config = get().config;
+    if (!config) return;
+    const next: AppConfig = { ...config, ui: { ...config.ui, locale } };
+    set({ config: next });
+    try {
+      const res = await putJson<ConfigResponse>('/api/config', { ui: { locale } });
+      set({ config: res.config, capabilities: res.capabilities });
+    } catch (error) {
+      set({ config });
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  updatePrefs(patch) {
+    set({ prefs: { ...get().prefs, ...patch } });
+  },
+
+  resetPrefs() {
+    const current = get().prefs;
+    set({ prefs: { ...DEFAULT_PREFS, sidebarOpen: current.sidebarOpen, rightPanelOpen: current.rightPanelOpen } });
+  },
+
+  toast(message, kind = 'info') {
+    const id = `toast_${++toastCounter}_${Date.now()}`;
+    set({ toasts: [...get().toasts.slice(-4), { id, kind, message }] });
+    window.setTimeout(() => {
+      set({ toasts: get().toasts.filter((t) => t.id !== id) });
+    }, kind === 'error' ? 6500 : 4200);
+  },
+
+  dismissToast(id) {
+    set({ toasts: get().toasts.filter((t) => t.id !== id) });
+  },
+
+  async loadContext(cwd) {
+    const target = cwd || currentCwd(get());
+    if (!target) return;
+    try {
+      const context = await getJson<ContextResponse>(`/api/context?cwd=${encodeURIComponent(target)}`);
+      const state = get();
+      const config = state.config;
+      const patch: Partial<AppState> = { context };
+      if (!context.modes.some((m) => m.id === state.selectedMode)) {
+        const fallback = context.defaults.mode || 'agent';
+        patch.selectedMode = context.modes.some((m) => m.id === fallback) ? fallback : context.modes[0]?.id || 'agent';
+      }
+      if (config && !state.activeSessionId) {
+        if (!config.profiles[state.selectedProfile]) {
+          patch.selectedProfile = config.provider;
+          patch.selectedModel = config.profiles[config.provider]?.model || '';
+        }
+      }
+      set(patch);
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async refreshSessions() {
+    set({ sessionsLoading: true });
+    try {
+      const res = await getJson<{ sessions: Session[] }>('/api/sessions');
+      set({ sessions: res.sessions, sessionsLoading: false });
+    } catch (error) {
+      set({ sessionsLoading: false });
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async loadSession(id) {
+    if (get().streaming) get().stopStreaming();
+    const res = await getJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`);
+    const config = get().config;
+    const session = res.session;
+    const profile = config?.profiles[session.provider];
+    set({
+      activeSessionId: session.id,
+      session,
+      messages: res.messages,
+      plan: session.meta.plan ?? [],
+      liveUsage: session.meta.usage,
+      selectedMode: session.mode,
+      selectedProfile: profile ? session.provider : config?.provider || session.provider,
+      selectedModel: profile ? session.model || profile.model : session.model,
+      streaming: false,
+      streamText: '',
+      streamReasoning: '',
+      streamMessageId: undefined,
+      activeToolCalls: {},
+      pendingApprovals: [],
+      approvalBusyId: undefined,
+    });
+    if (get().context?.cwd !== session.cwd) await get().loadContext(session.cwd);
+    await get().refreshGit(session.cwd);
+    return res;
+  },
+
+  newSession(cwd) {
+    if (get().streaming) {
+      streamToken++;
+      streamAbort?.abort();
+    }
+    const state = get();
+    const targetCwd = cwd || state.workspaces?.current;
+    set({
+      activeSessionId: undefined,
+      session: undefined,
+      messages: [],
+      plan: [],
+      liveUsage: undefined,
+      streaming: false,
+      streamText: '',
+      streamReasoning: '',
+      streamMessageId: undefined,
+      activeToolCalls: {},
+      pendingApprovals: [],
+      approvalBusyId: undefined,
+      gitStatus: undefined,
+      ...(targetCwd ? { workspaces: state.workspaces ? { ...state.workspaces, current: targetCwd } : state.workspaces } : {}),
+    });
+    if (targetCwd) {
+      get().loadContext(targetCwd);
+      get().refreshGit(targetCwd);
+    }
+  },
+
+  async setWorkspace(path) {
+    try {
+      const res = await postJson<{ path: string; recent: string[] }>('/api/workspaces', { path });
+      const workspaces = get().workspaces;
+      set({ workspaces: workspaces ? { ...workspaces, current: res.path, recent: res.recent } : workspaces });
+      get().newSession(res.path);
+      return true;
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+      return false;
+    }
+  },
+
+  async setMode(modeId) {
+    const state = get();
+    set({ selectedMode: modeId });
+    if (state.activeSessionId) {
+      try {
+        const res = await patchJson<{ session: Session }>(`/api/sessions/${state.activeSessionId}`, { mode: modeId });
+        if (get().activeSessionId === res.session.id) set({ session: res.session });
+      } catch (error) {
+        set({ selectedMode: state.selectedMode });
+        get().toast((error as Error).message, 'error');
+      }
+    }
+  },
+
+  async setProfile(profileId) {
+    const state = get();
+    const config = state.config;
+    if (!config?.profiles[profileId]) return;
+    const profile = config.profiles[profileId];
+    const previous = { profile: state.selectedProfile, model: state.selectedModel };
+    set({ selectedProfile: profileId, selectedModel: profile.model });
+    if (state.activeSessionId) {
+      try {
+        const res = await patchJson<{ session: Session }>(`/api/sessions/${state.activeSessionId}`, { provider: profileId, model: profile.model });
+        if (get().activeSessionId === res.session.id) set({ session: res.session });
+      } catch (error) {
+        set({ selectedProfile: previous.profile, selectedModel: previous.model });
+        get().toast((error as Error).message, 'error');
+      }
+    }
+  },
+
+  async setModel(model) {
+    const state = get();
+    const clean = model.trim();
+    if (!clean) return;
+    const previous = state.selectedModel;
+    set({ selectedModel: clean });
+    if (state.activeSessionId) {
+      try {
+        const res = await patchJson<{ session: Session }>(`/api/sessions/${state.activeSessionId}`, { model: clean });
+        if (get().activeSessionId === res.session.id) set({ session: res.session });
+      } catch (error) {
+        set({ selectedModel: previous });
+        get().toast((error as Error).message, 'error');
+      }
+    }
+  },
+
+  async sendMessage(prompt, attachments = []) {
+    const state = get();
+    if (state.streaming) return;
+    const cwd = state.session?.cwd || state.workspaces?.current || '';
+    if (!cwd) {
+      get().toast('Рабочая папка не выбрана.', 'warn');
+      return;
+    }
+    const token = ++streamToken;
+    const controller = new AbortController();
+    streamAbort = controller;
+    const tempId = `temp_user_${Date.now()}`;
+    const optimistic: ChatMessage = {
+      id: tempId,
+      role: 'user',
+      content: prompt,
+      attachments: attachments.length ? attachments : undefined,
+      parts: attachments.length ? partsFromAttachments(attachments) : undefined,
+      createdAt: nowIso(),
+    };
+    set({
+      streaming: true,
+      streamText: '',
+      streamReasoning: '',
+      streamMessageId: undefined,
+      activeToolCalls: {},
+      pendingApprovals: [],
+      approvalBusyId: undefined,
+      messages: [...state.messages, optimistic],
+    });
+    let hadErrorMessage = false;
+    const patchSession = (patch: Partial<Session>) => {
+      const session = get().session;
+      if (session) set({ session: { ...session, ...patch } });
+    };
+    const handleEvent = (event: AgentEvent | { type: 'stream_end' }) => {
+      if (token !== streamToken) return;
+      switch (event.type) {
+        case 'session_created': {
+          const session = event.session;
+          set({ activeSessionId: session.id, session });
+          const existing = get().sessions;
+          if (!existing.some((s) => s.id === session.id)) set({ sessions: [session, ...existing] });
+          if (get().workspaces && session.cwd !== get().workspaces?.current) {
+            // Keep the workspace in sync without resetting this freshly created session.
+            set({ workspaces: get().workspaces ? { ...get().workspaces!, current: session.cwd } : get().workspaces });
+          }
+          break;
+        }
+        case 'run_start':
+          break;
+        case 'message_start': {
+          hadErrorMessage = false;
+          set({ streamMessageId: event.messageId, streamText: '', streamReasoning: '' });
+          break;
+        }
+        case 'text_delta':
+          set({ streamText: get().streamText + event.delta });
+          break;
+        case 'reasoning_delta':
+          set({ streamReasoning: get().streamReasoning + event.delta });
+          break;
+        case 'message_end': {
+          const message = event.message;
+          if (message.meta?.error) hadErrorMessage = true;
+          const exists = get().messages.some((m) => m.id === message.id);
+          set({
+            messages: exists ? get().messages : [...get().messages, message],
+            streamText: '',
+            streamReasoning: '',
+            streamMessageId: undefined,
+          });
+          break;
+        }
+        case 'tool_start': {
+          set({
+            activeToolCalls: {
+              ...get().activeToolCalls,
+              [event.call.id]: { call: event.call, status: 'running', approvalRequired: event.approvalRequired },
+            },
+          });
+          break;
+        }
+        case 'approval_required': {
+          if (!get().pendingApprovals.some((a) => a.id === event.request.id)) {
+            set({ pendingApprovals: [...get().pendingApprovals, event.request] });
+          }
+          break;
+        }
+        case 'approval_resolved': {
+          set({ pendingApprovals: get().pendingApprovals.filter((a) => a.id !== event.requestId) });
+          break;
+        }
+        case 'tool_end': {
+          const rejected = !!event.result.summary && /отклонено пользователем/i.test(event.result.summary);
+          const previousCall = get().activeToolCalls[event.call.id];
+          const nextMessages = get().messages.some((m) => m.id === event.message.id)
+            ? get().messages
+            : [...get().messages, event.message];
+          if (event.result.media?.length) {
+            const mediaId = `live_media_${event.call.id}`;
+            if (!nextMessages.some((m) => m.id === mediaId)) {
+              nextMessages.push({
+                id: mediaId,
+                role: 'user',
+                content: `Медиа из результата инструмента ${event.call.name}`,
+                parts: event.result.media,
+                meta: { toolMedia: true, toolName: event.call.name },
+                createdAt: nowIso(),
+              });
+            }
+          }
+          set({
+            messages: nextMessages,
+            activeToolCalls: {
+              ...get().activeToolCalls,
+              [event.call.id]: {
+                call: previousCall?.call ?? event.call,
+                status: rejected ? 'rejected' : 'done',
+                approvalRequired: previousCall?.approvalRequired,
+                result: event.result,
+              },
+            },
+          });
+          break;
+        }
+        case 'plan': {
+          set({ plan: event.items });
+          patchSession({ meta: { ...(get().session?.meta ?? {}), plan: event.items } });
+          break;
+        }
+        case 'usage': {
+          set({ liveUsage: event.usage });
+          patchSession({ meta: { ...(get().session?.meta ?? {}), usage: event.usage } });
+          break;
+        }
+        case 'title': {
+          patchSession({ title: event.title });
+          set({ sessions: get().sessions.map((s) => (s.id === get().activeSessionId ? { ...s, title: event.title } : s)) });
+          break;
+        }
+        case 'notice': {
+          get().toast(event.message, event.level === 'error' ? 'error' : event.level === 'warn' ? 'warn' : 'info');
+          break;
+        }
+        case 'error': {
+          if (!hadErrorMessage && !get().streamText) get().toast(event.message, 'error');
+          break;
+        }
+        case 'done':
+        case 'stream_end':
+          break;
+      }
+    };
+    try {
+      await streamChat(
+        {
+          sessionId: state.activeSessionId,
+          prompt,
+          attachments: attachments.length ? attachments : undefined,
+          cwd,
+          mode: state.selectedMode,
+          profileId: state.selectedProfile,
+          model: state.selectedModel,
+        },
+        handleEvent,
+        controller.signal,
+      );
+    } catch (error) {
+      if (token === streamToken && (error as Error).name !== 'AbortError') {
+        get().toast((error as Error).message, 'error');
+        if (!get().activeSessionId) {
+          set({ messages: get().messages.filter((m) => m.id !== tempId) });
+        }
+      }
+    } finally {
+      if (token === streamToken) {
+        set({
+          streaming: false,
+          streamMessageId: undefined,
+          streamText: '',
+          streamReasoning: '',
+          activeToolCalls: {},
+          pendingApprovals: [],
+          approvalBusyId: undefined,
+        });
+        streamAbort = null;
+        await get().refreshSessions();
+        const sessionId = get().activeSessionId;
+        if (sessionId) {
+          try {
+            await get().loadSession(sessionId);
+          } catch (error) {
+            get().toast((error as Error).message, 'error');
+          }
+        }
+        const cwdNow = get().session?.cwd || get().workspaces?.current;
+        if (cwdNow) await get().refreshGit(cwdNow);
+      }
+    }
+  },
+
+  stopStreaming() {
+    const id = get().activeSessionId;
+    streamToken++;
+    streamAbort?.abort();
+    streamAbort = null;
+    set({
+      streaming: false,
+      streamMessageId: undefined,
+      streamText: '',
+      streamReasoning: '',
+      activeToolCalls: {},
+      pendingApprovals: [],
+      approvalBusyId: undefined,
+    });
+    if (id) {
+      window.setTimeout(() => {
+        if (get().activeSessionId === id && !get().streaming) {
+          get().loadSession(id).catch(() => undefined);
+        }
+      }, 480);
+    }
+  },
+
+  async respondApproval(id, approved, remember = false) {
+    set({ approvalBusyId: id });
+    try {
+      await postJson(`/api/approvals/${encodeURIComponent(id)}`, { approved, remember });
+      set({ pendingApprovals: get().pendingApprovals.filter((a) => a.id !== id), approvalBusyId: undefined });
+    } catch (error) {
+      set({ approvalBusyId: undefined });
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async forkSession(upToMessageId, sourceId) {
+    const id = sourceId || get().activeSessionId;
+    if (!id) return null;
+    try {
+      const res = await postJson<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/fork`, { upToMessageId });
+      await get().refreshSessions();
+      return res.session;
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+      return null;
+    }
+  },
+
+  async renameSession(id, title) {
+    const clean = title.trim();
+    if (!clean) {
+      get().toast('Название не может быть пустым.', 'warn');
+      return false;
+    }
+    try {
+      const res = await patchJson<{ session: Session }>(`/api/sessions/${id}`, { title: clean });
+      set({
+        sessions: get().sessions.map((s) => (s.id === id ? { ...s, title: res.session.title } : s)),
+        ...(get().activeSessionId === id ? { session: res.session } : {}),
+      });
+      return true;
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+      return false;
+    }
+  },
+
+  async togglePin(id) {
+    const session = get().sessions.find((s) => s.id === id) ?? (get().session?.id === id ? get().session : undefined);
+    if (!session) return;
+    try {
+      const res = await patchJson<{ session: Session }>(`/api/sessions/${id}`, { pinned: !session.pinned });
+      set({
+        sessions: get().sessions.map((s) => (s.id === id ? { ...s, pinned: res.session.pinned } : s)),
+        ...(get().activeSessionId === id ? { session: res.session } : {}),
+      });
+      await get().refreshSessions();
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async deleteSession(id) {
+    try {
+      await deleteJson(`/api/sessions/${encodeURIComponent(id)}`);
+      set({ sessions: get().sessions.filter((s) => s.id !== id) });
+      if (get().activeSessionId === id) get().newSession();
+      await get().refreshSessions();
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async refreshGit(cwd) {
+    const target = cwd || get().session?.cwd || get().workspaces?.current;
+    if (!target) return;
+    set({ gitLoading: true });
+    try {
+      const gitStatus = await getJson<GitStatus>(`/api/git/status?cwd=${encodeURIComponent(target)}`);
+      if ((get().session?.cwd || get().workspaces?.current) === target || !get().session) set({ gitStatus, gitLoading: false });
+      else set({ gitLoading: false });
+    } catch {
+      set({ gitLoading: false });
+    }
+  },
+
+  openPalette(open) {
+    set({ commandPaletteOpen: open });
+  },
+
+  setRightTab(tab) {
+    set({ rightTab: tab });
+  },
+
+  async replaceActiveSession(session) {
+    await get().refreshSessions();
+    await get().loadSession(session.id);
+  },
+}));
+
+useAppStore.subscribe((state, previous) => {
+  if (state.prefs !== previous.prefs) {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(state.prefs));
+    } catch {
+      // storage may be unavailable
+    }
+  }
+});
+
+export { addUsage, mediaUrl };
