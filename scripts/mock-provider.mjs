@@ -113,11 +113,21 @@ function releaseFinalAnswer() {
 }
 
 function computerDecision(messages) {
+  const firstUser = messages.find((m) => m.role === 'user');
+  const firstText = textOf(firstUser?.content);
+  const goal = /Цель пользователя: «([^»]+)»/.exec(firstText)?.[1] || firstText;
   let decisions = 0;
   for (const m of messages) {
     if (m.role === 'assistant' && typeof m.content === 'string' && m.content.includes('"actions"')) decisions++;
   }
   if (decisions === 0) {
+    if (/отправ|send/i.test(goal)) {
+      return {
+        thought: 'Ввожу сообщение и нажимаю Enter — это отправка, скажу об этом перед действием.',
+        say: 'Ввожу сообщение и отправляю.',
+        actions: [{ type: 'type', text: 'Готово' }, { type: 'key', key: 'ENTER', risk: 'high', reason: 'Отправка сообщения' }],
+      };
+    }
     return {
       thought: 'Вижу рабочий стол и окно Aurora Notes. Наведу курсор на кнопку создания заметки, чтобы проверить управление.',
       say: 'Вижу экран. Начинаю с кнопки «Новая заметка».',
@@ -125,6 +135,9 @@ function computerDecision(messages) {
     };
   }
   if (decisions === 1) {
+    if (/отправ|send/i.test(goal)) {
+      return { thought: 'Сообщение отправлено, вижу подтверждение.', say: 'Сообщение отправлено.', actions: [{ type: 'finish', summary: 'Сообщение отправлено.' }] };
+    }
     return {
       thought: 'Курсор на месте. Открою окно создания заметки одним кликом и дождусь появления формы.',
       say: 'Открываю окно новой заметки.',
@@ -154,6 +167,9 @@ function fallbackAnswer(messages) {
 function decide(body) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const system = textOf(messages.find((m) => m.role === 'system')?.content ?? '');
+  if (system.includes('SkalDeep Verifier')) {
+    return { kind: 'computer', text: JSON.stringify({ done: true, reason: 'Результат виден на свежем скриншоте.' }), reasoning: '', tools: [], done: true };
+  }
   if (system.includes('SkalDeep')) {
     const decision = computerDecision(messages);
     return { kind: 'computer', text: JSON.stringify(decision), reasoning: '', tools: [], done: true };

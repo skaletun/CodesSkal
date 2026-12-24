@@ -88,7 +88,7 @@
       }
       function render() {
         if (!state) return;
-        var active = state.status === 'running' || state.status === 'paused' || state.status === 'watching';
+        var active = state.status === 'running' || state.status === 'paused' || state.status === 'awaiting_approval' || state.status === 'watching';
         body.classList.toggle('is-visible', active);
         if (!active) { svg.innerHTML = ''; labels.innerHTML = ''; pointerEl.style.display = 'none'; document.getElementById('caption').style.display = 'none'; document.getElementById('mode').style.display = 'none'; return; }
         var now = Date.now();
@@ -116,13 +116,23 @@
         // Mode badge.
         var mode = document.getElementById('mode');
         mode.style.display = 'flex';
-        document.getElementById('modeText').textContent = state.status === 'watching' ? 'SkalDeep · watching' : state.status === 'paused' ? 'SkalDeep · paused' : 'SkalDeep · action';
+        document.getElementById('modeText').textContent = state.status === 'awaiting_approval'
+          ? 'SkalDeep · confirmation'
+          : state.status === 'watching'
+            ? 'SkalDeep · watching'
+            : state.status === 'paused'
+              ? (state.mode === 'dry-run' ? 'SkalDeep · dry-run' : state.mode === 'guide' ? 'SkalDeep · guide' : 'SkalDeep · paused')
+              : state.mode === 'dry-run' ? 'SkalDeep · dry-run' : state.mode === 'guide' ? 'SkalDeep · guide' : 'SkalDeep · action';
         // Caption: latest utterance or watch hint.
         var steps = state.steps || [];
         var step = steps[steps.length - 1];
         var transcript = state.transcript || [];
         var last = transcript[transcript.length - 1];
-        var caption = state.status === 'watching' ? (state.summary || 'Наблюдаю за экраном — жду новую цель.') : (step && (step.say || step.thought)) || (last && last.text) || '';
+        var caption = state.status === 'awaiting_approval' && state.pendingApproval
+          ? ('Подтверждение · ' + (state.pendingApproval.detail || state.pendingApproval.title))
+          : state.status === 'watching'
+            ? (state.summary || 'Наблюдаю за экраном — жду новую цель.')
+            : (step && (step.say || step.thought)) || (last && last.text) || '';
         var cap = document.getElementById('caption');
         if (caption) { cap.style.display = 'flex'; document.getElementById('captionText').textContent = String(caption).slice(0, 240); } else cap.style.display = 'none';
       }

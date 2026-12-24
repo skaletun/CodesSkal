@@ -23,7 +23,7 @@ import { makePalette, TerminalRenderer, printApproval, toolHint, type Palette } 
 import { MarketplaceService } from '../core/marketplace.js';
 import type { MarketplaceItem } from '../core/marketplace-types.js';
 
-const VERSION = '0.6.1-latest.1';
+const VERSION = '0.7.1-latest.1';
 
 function makeColors(argv: string[] = process.argv): Palette {
   const enabled = !!process.stdout.isTTY && !process.env.NO_COLOR && !argv.includes('--no-color');

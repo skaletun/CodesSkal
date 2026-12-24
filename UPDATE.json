@@ -1,18 +1,18 @@
 {
-  "version": "0.6.1-latest.1",
+  "version": "0.7.1-latest.1",
   "channel": "latest",
-  "publishedAt": "2026-12-24T10:13:52.447Z",
+  "publishedAt": "2026-12-24T11:27:17.923Z",
   "notes": [
-    "Свежий установщик для Windows: привычный мастер установки с выбором папки, ярлыками и запуском после установки",
-    "Включает всё лучшее из 0.6.0: интерфейс в духе Codex, выбор глубины рассуждения, цель /goal и закреплённый план",
-    "Системные уведомления с приятным звуком, автоподключение MCP-инструментов из плагинов, маркетплейс и SkalDeep",
+    "Свежее превью 0.7.1-latest.1 для Windows: SkalDeep с режимами «Действие», «Превью» и «Подсказка»",
+    "Подтверждение важных действий, контролёр результата, защита от циклов и мгновенные голосовые команды",
+    "Обновлённая студия SkalDeep и всё лучшее из стабильной версии 0.7.0",
     "Превью может содержать ошибки — для повседневной работы выбирайте стабильную версию в канале Global"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.6.1-latest.1/CodesSkal-Setup-0.6.1-latest.1-x64.exe",
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.7.1-latest.1/CodesSkal-Setup-0.7.1-latest.1-x64.exe",
     "linux": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip",
     "source": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.6.1-latest.1",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.7.1-latest.1",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

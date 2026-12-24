@@ -405,3 +405,91 @@
   .topbar { padding: 0 6px; }
   .palette-trigger-label { display: none; }
 }
+
+/* ------------------------------ SkalDeep studio ------------------------- */
+.deep-page { padding: 16px 24px 34px; background: var(--canvas); }
+.deep-hero { max-width: 1460px; align-items: center; gap: 24px; margin: 0 auto 13px; }
+.deep-title { margin: 0; font-family: var(--font-ui); font-size: clamp(1.55rem, 2.5vw, 2.05rem); font-weight: 650; letter-spacing: -0.035em; line-height: 1.15; color: var(--text); }
+.deep-hero-side { flex: 0 1 430px; padding-bottom: 0; }
+.deep-hero-side p { margin: 0; font-family: var(--font-ui); font-size: 0.82rem; line-height: 1.6; color: var(--text-3); }
+.deep-grid { max-width: 1460px; grid-template-columns: 332px minmax(0, 1fr); gap: 15px; }
+.deep-console { gap: 10px; }
+.deep-goal-card, .deep-status-card, .deep-stage-wrap, .deep-timeline { border-radius: 13px; border: 1px solid var(--border); background: var(--surface); box-shadow: none; }
+.deep-goal-card { padding: 13px 13px 12px; }
+.deep-field-label { font-family: var(--font-ui); font-size: 0.72rem; font-weight: 620; letter-spacing: 0; text-transform: none; color: var(--text-2); }
+.deep-goal-input { margin-top: 7px; min-height: 86px; border-radius: 11px; border-color: var(--border); background: var(--canvas-soft); font-family: var(--font-ui); font-size: 0.86rem; line-height: 1.55; }
+.deep-goal-input:focus { border-color: color-mix(in srgb, var(--accent) 50%, var(--border-strong)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 11%, transparent); }
+.deep-start { height: 36px; border-radius: 9px; }
+.deep-ctrl { height: 36px; border-radius: 9px; }
+.mic-btn { height: 36px; border-radius: 9px; border-color: var(--border); background: var(--canvas-soft); font-family: var(--font-ui); font-size: 0.74rem; }
+.deep-voice-note, .deep-local-note { font-family: var(--font-ui); }
+.deep-section-label { margin: 1px 2px 6px; font-family: var(--font-ui); font-size: 0.68rem; font-weight: 620; letter-spacing: 0; text-transform: none; color: var(--text-4); }
+.deep-quick-item { font-family: var(--font-ui); font-size: 0.77rem; border-bottom-color: color-mix(in srgb, var(--border) 72%, transparent); }
+.deep-quick-item:hover:not(:disabled) { background: var(--surface-hover); }
+.deep-quick-index { font-family: var(--font-mono); font-size: 0.59rem; }
+.deep-status-card { padding: 10px 11px; }
+.deep-mode-row { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+.deep-mode-label { flex: none; font-family: var(--font-ui); font-size: 0.7rem; font-weight: 600; color: var(--text-3); }
+.deep-mode-options { flex: 1; min-width: 0; display: flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--canvas-soft); border: 1px solid var(--border); }
+.deep-mode-btn { flex: 1; min-width: 0; height: 27px; padding: 0 5px; border: 0; border-radius: 7px; background: transparent; color: var(--text-3); font-family: var(--font-ui); font-size: 0.69rem; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deep-mode-btn:hover { color: var(--text); }
+.deep-mode-btn.is-active { background: var(--accent); color: var(--accent-ink); font-weight: 620; box-shadow: none; }
+.deep-prefs-row { margin-top: 0; padding-top: 9px; gap: 5px; border-top-color: var(--border); }
+.deep-speed select { border-radius: 8px; border-color: var(--border); background: var(--canvas-soft); font-family: var(--font-ui); }
+.deep-pref-toggle { height: 28px; border-radius: 8px; border-color: var(--border); font-family: var(--font-ui); font-size: 0.68rem; }
+.deep-pref-toggle.is-on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 24%, var(--border)); }
+.deep-stage-wrap { padding: 10px 11px 10px; }
+.deep-live-tag { font-family: var(--font-ui); font-size: 0.74rem; font-weight: 620; letter-spacing: 0; text-transform: none; gap: 6px; }
+.deep-stage-meta { font-family: var(--font-ui); font-size: 0.66rem; color: var(--text-4); gap: 5px; }
+.deep-mode-chip { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; white-space: nowrap; }
+.deep-guard-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--amber); white-space: nowrap; }
+.deep-screen { border-radius: 11px; }
+.deep-steer-input-wrap { height: 37px; border-radius: 10px; border-color: var(--border); background: var(--canvas-soft); }
+.deep-steer-input { font-family: var(--font-ui); font-size: 0.79rem; }
+.deep-steer-btn { height: 29px; border-radius: 7px; font-family: var(--font-ui); }
+.deep-reset-btn { height: 37px; border-radius: 10px; border-color: var(--border); font-family: var(--font-ui); }
+.deep-timeline-head { padding: 10px 13px; }
+.deep-timeline-head h3 { font-family: var(--font-ui); font-size: 0.78rem; font-weight: 630; letter-spacing: -0.005em; }
+.deep-timeline-head > span { font-family: var(--font-ui); font-size: 0.67rem; color: var(--text-4); }
+.deep-timeline-scroll { padding: 11px 13px 2px; }
+.deep-step-time { font-family: var(--font-ui); font-size: 0.64rem; }
+.deep-step-say { font-family: var(--font-ui); font-size: 0.79rem; }
+.deep-step-say.is-thought { font-style: normal; }
+.deep-step-dur { font-family: var(--font-ui); }
+.deep-done-note, .deep-error-banner { border-radius: 10px; font-family: var(--font-ui); }
+.deep-verify-note { display: flex; align-items: flex-start; gap: 7px; margin-top: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--canvas-soft); color: var(--text-2); font-family: var(--font-ui); font-size: 0.73rem; line-height: 1.5; }
+.deep-verify-note svg { flex: none; margin-top: 2px; color: var(--text-3); }
+.deep-verify-note strong { color: var(--text); font-weight: 620; }
+.deep-verify-note.is-verified { border-color: color-mix(in srgb, var(--green) 32%, var(--border)); background: var(--green-bg); }
+.deep-verify-note.is-verified svg { color: var(--green); }
+.deep-verify-note.is-rejected { border-color: color-mix(in srgb, var(--amber) 34%, var(--border)); background: var(--amber-bg); }
+.deep-verify-note.is-rejected svg { color: var(--amber); }
+.deep-approval-card { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-top: 9px; padding: 11px 12px; border-radius: 13px; border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border)); background: var(--accent-soft); animation: riseIn 160ms var(--ease); }
+.deep-approval-icon { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; background: var(--accent); color: var(--accent-ink); }
+.deep-approval-icon.risk-high { background: var(--amber); color: var(--canvas); }
+.deep-approval-main { flex: 1; min-width: 190px; display: flex; flex-direction: column; gap: 2px; }
+.deep-approval-kicker { font-family: var(--font-ui); font-size: 0.64rem; font-weight: 650; color: var(--accent-text); letter-spacing: 0; }
+.deep-approval-main strong { font-family: var(--font-ui); font-size: 0.84rem; font-weight: 640; color: var(--text); line-height: 1.35; }
+.deep-approval-main p { margin: 2px 0 0; font-family: var(--font-ui); font-size: 0.75rem; line-height: 1.5; color: var(--text-2); }
+.deep-approval-detail { display: block; margin-top: 5px; padding: 5px 8px; border-radius: 7px; background: var(--surface); border: 1px solid var(--border); color: var(--text-2); font-family: var(--font-mono); font-size: 0.67rem; line-height: 1.45; overflow-wrap: anywhere; }
+.deep-approval-hint { margin-top: 4px; font-family: var(--font-ui); font-size: 0.64rem; color: var(--text-4); }
+.deep-approval-actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 5px; align-self: center; }
+.deep-approval-actions .btn { border-radius: 8px; height: 31px; }
+@media (max-width: 1180px) {
+  .deep-grid { grid-template-columns: 304px minmax(0, 1fr); }
+}
+@media (max-width: 1020px) {
+  .deep-grid { grid-template-columns: 285px minmax(0, 1fr); }
+  .deep-page { padding-left: 18px; padding-right: 18px; }
+}
+@media (max-width: 960px) {
+  .deep-grid { grid-template-columns: 1fr; }
+  .deep-hero { margin-bottom: 12px; }
+}
+@media (max-width: 700px) {
+  .deep-page { padding: 14px 13px 30px; }
+  .deep-hero { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .deep-hero-side { flex-basis: auto; }
+  .deep-title { font-size: 1.55rem; }
+  .deep-approval-actions { width: 100%; padding-left: 42px; }
+}

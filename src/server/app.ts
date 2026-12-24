@@ -36,7 +36,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.6.1-latest.1';
+export const APP_VERSION = '0.7.1-latest.1';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -239,6 +239,9 @@ export function createApp(options: CreateAppOptions = {}) {
       const value = Number(merged.computer.continuousFps);
       merged.computer.continuousFps = Number.isFinite(value) ? Math.min(10, Math.max(1, Math.round(value))) : 4;
     }
+    if (patch.computer?.mode !== undefined) merged.computer.mode = ['act', 'dry-run', 'guide'].includes(String(patch.computer.mode)) ? patch.computer.mode : 'act';
+    if (patch.computer?.approvalMode !== undefined) merged.computer.approvalMode = ['risky', 'all', 'off'].includes(String(patch.computer.approvalMode)) ? patch.computer.approvalMode : 'risky';
+    if (patch.computer?.verifyFinish !== undefined) merged.computer.verifyFinish = merged.computer.verifyFinish !== false && (merged.computer.verifyFinish as unknown) !== 'false';
     if (patch.media?.videoFrames !== undefined) merged.media.videoFrames = Math.min(12, Math.max(1, Math.trunc(Number(merged.media.videoFrames) || 6)));
     if (merged.media?.stt) {
       merged.media.stt.engine = ['auto', 'local', 'remote'].includes(String(merged.media.stt.engine)) ? merged.media.stt.engine : 'auto';
@@ -1320,6 +1323,24 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!text) throw new HttpError(400, 'Пустое указание.');
     const handled = runtime.skaldeep.steer(text);
     res.json({ ok: handled, state: runtime.skaldeep.snapshot() });
+  });
+
+  // Human approval for consequential SkalDeep actions (send / pay / delete / explicit model risk).
+  app.post('/api/skaldeep/approve', (req, res) => {
+    const body = (req.body ?? {}) as { approved?: boolean; remember?: boolean };
+    const handled = runtime.skaldeep.resolveApproval(body.approved !== false, body.remember === true);
+    res.json({ ok: handled, state: runtime.skaldeep.snapshot() });
+  });
+
+  app.post('/api/skaldeep/mode', (req, res) => {
+    const mode = String((req.body as { mode?: string } | undefined)?.mode ?? '');
+    if (!['act', 'dry-run', 'guide'].includes(mode)) throw new HttpError(400, 'Неизвестный режим SkalDeep.');
+    const config = loadConfig();
+    config.computer.mode = mode as AppConfig['computer']['mode'];
+    saveConfig(config);
+    runtime.config = loadConfig();
+    runtime.skaldeep.setMode(config.computer.mode);
+    res.json({ ok: true, mode: config.computer.mode, state: runtime.skaldeep.snapshot() });
   });
 
   app.post('/api/skaldeep/pause', (_req, res) => {

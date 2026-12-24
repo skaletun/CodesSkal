@@ -32,13 +32,13 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.6.1-latest.1']);
+git(['commit', '-m', 'Aurora Notes 0.7.1-latest.1']);
 
 function mockDesktopSvg() {
   const width = 1280;
   const height = 720;
   const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.6.1-latest.1'],
+    ['Сегодня', 'Собрать заметки по релизу 0.7.1-latest.1'],
     ['Идеи', 'Добавить экспорт в Markdown'],
     ['Покупки', 'Хлеб, кофе, зелёный чай'],
     ['Встреча', 'Обсудить парсер аргументов'],
@@ -73,7 +73,7 @@ function mockDesktopSvg() {
     <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
     <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
     <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.6.1-latest.1</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.7.1-latest.1</text>
     <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
     <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
     <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
@@ -592,6 +592,39 @@ try {
   await page.waitForSelector('.deep-page');
   await page.waitForTimeout(300);
   await shot('13-skaldeep-idle');
+  check('SkalDeep exposes Act, Dry-run and Guide modes', (await page.locator('.deep-mode-btn').count()) === 3 && (await page.locator('.deep-mode-btn.is-active').innerText()).includes('Действие'));
+
+  // Dry run: plans the exact same steps but posts no mouse or keyboard input.
+  await page.locator('.deep-mode-btn', { hasText: 'Превью' }).click();
+  await page.waitForFunction(() => document.querySelector('.deep-mode-btn.is-active')?.textContent?.includes('Превью'), null, { timeout: 5000 });
+  await page.locator('#deep-goal').fill('Открой окно новой заметки в Aurora Notes');
+  await page.locator('.deep-start').click();
+  await page.waitForSelector('.deep-done-note', { timeout: 20000 });
+  await page.waitForTimeout(200);
+  const dryState = await api('/api/skaldeep/state');
+  check('dry-run mode completes a plan without real input', dryState.state.mode === 'dry-run' && dryState.state.status === 'done' && dryState.state.steps.length === 3 && (await page.locator('.deep-mode-chip').innerText()).includes('Только предпросмотр'), `mode=${dryState.state.mode} steps=${dryState.state.steps.length}`);
+  await shot('13b-skaldeep-dryrun');
+  await page.locator('.deep-reset-btn').click();
+  await page.waitForSelector('.deep-live-tag.status-idle', { timeout: 5000 });
+
+  // Safety gate: typing + Enter is classified as a potential send; approval is required before any input is posted.
+  await page.locator('.deep-mode-btn', { hasText: 'Действие' }).click();
+  await page.waitForFunction(() => document.querySelector('.deep-mode-btn.is-active')?.textContent?.includes('Действие'), null, { timeout: 5000 });
+  await page.locator('#deep-goal').fill('Отправь сообщение «Готово»');
+  await page.locator('.deep-start').click();
+  await page.waitForSelector('.deep-approval-card', { timeout: 10000 });
+  const approvalText = await page.locator('.deep-approval-card').innerText();
+  check('risky send asks for confirmation with a readable action preview', approvalText.includes('Нужно ваше подтверждение') && approvalText.includes('Важное действие') && approvalText.includes('Отправка сообщения') && approvalText.includes('ENTER') && approvalText.includes('Разрешить') && approvalText.includes('Отклонить'));
+  check('SkalDeep is visibly waiting for approval', (await page.locator('.deep-live-tag').innerText()).includes('Ждёт подтверждения'));
+  await page.waitForTimeout(180);
+  await shot('13c-skaldeep-approval');
+  await page.locator('.deep-approval-card .btn-primary').click();
+  await page.waitForSelector('.deep-done-note', { timeout: 15000 });
+  const approvedState = await api('/api/skaldeep/state');
+  check('approved action runs and verifier confirms completion', approvedState.state.status === 'done' && approvedState.state.pendingApproval === undefined && approvedState.state.verification?.status === 'verified' && (await page.locator('.deep-page').innerText()).includes('Сообщение отправлено.'), `verification=${approvedState.state.verification?.status}`);
+  await page.locator('.deep-reset-btn').click();
+  await page.waitForSelector('.deep-live-tag.status-idle', { timeout: 5000 });
+
   const continuousToggle = page.locator('.deep-continuous-toggle');
   if ((await continuousToggle.getAttribute('aria-pressed')) !== 'true') {
     await continuousToggle.click();
