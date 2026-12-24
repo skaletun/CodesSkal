@@ -1,23 +1,18 @@
 {
-  "version": "0.8.2",
+  "version": "0.8.3",
   "channel": "global",
-  "publishedAt": "2026-12-24T14:10:42.721Z",
+  "publishedAt": "2026-12-24T14:44:57.690Z",
   "notes": [
-    "Исправлен SkalDeep: микрофон больше не зависает в «Слушаю / Распознаю» — умное определение речи замолкает в тишине и шуме, а зависшее распознавание прерывается по таймауту",
-    "SkalDeep снова озвучивает ответы: локальный системный синтез речи с очередью, повторами после сбоя и мгновенным прерыванием голосом",
-    "Голосовое общение стало непрерывным: просто говорите, микрофон выключается только вашей кнопкой; SkalDeep можно перебивать, пока он говорит",
-    "Клавиатура больше не перехватывает озвучку: на время речи ввод ненадолго ставится на паузу, а затем продолжается автоматически",
-    "Новый интерактивный оверлей: HUD с живым статусом и кнопками подтверждения, а в режиме ожидания — командная строка с кнопками голоса и отправки",
-    "SkalDeep стал устойчивее: повтор запросов при временных сбоях провайдера, таймауты, понятные фазы работы и речевое подтверждение «да/нет» без ручного ввода",
-    "Локальное распознавание Whisper стало точнее на коротких фразах и отбрасывает ложные «[MUSIC]» / «[BLANK_AUDIO]» на тишине",
-    "Всё лучшее из 0.8.0: редактирование, откат и удаление запросов, очередь сообщений, автоматическая совместимость с провайдерами и ComputerUse"
+    "Срочное исправление оверлея SkalDeep: убрана случайная белая иконка во весь экран, которая перекрывала приложение",
+    "Оверлей снова показывает только аккуратную панель управления и строку голосового ввода внизу экрана",
+    "Всё лучшее из 0.8.2: SkalDeep с непрерывным голосом, озвучкой, перебиванием и умной паузой ввода; запросы под контролем и очередь сообщений"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.8.2-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.8.2-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.2-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.2-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.8.3-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.8.3-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.3-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.3-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.8.2",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.8.3",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }
