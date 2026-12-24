@@ -1,0 +1,22 @@
+{
+  "version": "0.6.0",
+  "channel": "global",
+  "publishedAt": "2026-12-24T12:30:00Z",
+  "notes": [
+    "Codex-стиль рабочего пространства в палитре CodesSkal: тихий сайдбар, одна колонка диалога, лаконичные карточки инструментов и скруглённый композер",
+    "Выбор уровня рассуждения справа в композере: по умолчанию / низкий / средний / высокий; сохраняется в профиле провайдера",
+    "Цель /goal и план модели закрепляются над полем ввода; агент автономно продолжает работу до результата и закрывает цель через update_goal",
+    "Системные уведомления со звуком: мягкие встроенные мелодии для готовности, цели, подтверждения и ошибки; настройки громкости и событий",
+    "MCP-серверы из плагинов подключаются автоматически: .mcp.json, ${CLAUDE_PLUGIN_ROOT}, ${ENV_VAR}, реальные инструменты сразу доступны агенту",
+    "Кастомный установщик Windows 0.6.0: брендированные экраны, выбор папки, запуск после установки, синяя панель деинсталлятора",
+    "Проверка обновлений Global / Latest из веток global и dev-latest репозитория GitHub; скачивание и пометка канала в сайдбаре"
+  ],
+  "downloads": {
+    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.6.0-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.6.0-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.6.0-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.6.0-linux-amd64.deb"
+  },
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.6.0",
+  "repoUrl": "https://github.com/skaletun/CodesSkal"
+}

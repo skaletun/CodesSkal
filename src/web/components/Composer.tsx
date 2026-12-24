@@ -4,6 +4,7 @@ import {
   ArrowUp,
   AtSign,
   AudioLines,
+  Brain,
   Check,
   ChevronDown,
   Command,
@@ -16,11 +17,12 @@ import {
   Settings2,
   Sparkles,
   Square,
+  Target,
   Video,
   X,
   type LucideIcon,
 } from 'lucide-react';
-import type { Attachment } from '../../core/types';
+import type { Attachment, ReasoningEffort } from '../../core/types';
 import type { Session } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
@@ -64,6 +66,10 @@ function attachmentIcon(kind: Attachment['kind']): LucideIcon {
   return FileText;
 }
 
+function statusRu(status: string): string {
+  return ({ active: 'в работе', paused: 'на паузе', done: 'выполнена', blocked: 'заблокирована' } as Record<string, string>)[status] || status;
+}
+
 export function Composer() {
   const navigate = useNavigate();
   const { t, locale, modeLabel } = useI18n();
@@ -86,6 +92,10 @@ export function Composer() {
   const stopStreaming = useAppStore((s) => s.stopStreaming);
   const setProfile = useAppStore((s) => s.setProfile);
   const setModel = useAppStore((s) => s.setModel);
+  const setReasoningEffort = useAppStore((s) => s.setReasoningEffort);
+  const setGoal = useAppStore((s) => s.setGoal);
+  const updateGoal = useAppStore((s) => s.updateGoal);
+  const clearGoal = useAppStore((s) => s.clearGoal);
   const setMode = useAppStore((s) => s.setMode);
   const newSession = useAppStore((s) => s.newSession);
   const replaceActiveSession = useAppStore((s) => s.replaceActiveSession);
@@ -96,7 +106,7 @@ export function Composer() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [dragOver, setDragOver] = useState(false);
-  const [popover, setPopover] = useState<'model' | null>(null);
+  const [popover, setPopover] = useState<'model' | 'reasoning' | null>(null);
   const [slashFocused, setSlashFocused] = useState(true);
   const [slashIndex, setSlashIndex] = useState(0);
   const [customModel, setCustomModel] = useState('');
@@ -110,6 +120,8 @@ export function Composer() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modelPopoverRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const reasoningPopoverRef = useRef<HTMLDivElement>(null);
+  const reasoningTriggerRef = useRef<HTMLButtonElement>(null);
   const dragDepth = useRef(0);
   const mentionRangeRef = useRef<{ start: number; end: number } | null>(null);
 
@@ -118,6 +130,14 @@ export function Composer() {
   const mode = context?.modes.find((m) => m.id === selectedMode);
   const readiness = capabilities?.profiles.find((p) => p.id === selectedProfile);
   const ModeIcon = modeIcon(mode?.id || selectedMode, mode?.icon);
+  const reasoningLevel = (profile?.reasoningEffort || '') as ReasoningEffort;
+  const reasoningLabels: Record<string, { ru: string; en: string }> = {
+    '': { ru: 'По умолчанию', en: 'Default' },
+    low: { ru: 'Низкий', en: 'Low' },
+    medium: { ru: 'Средний', en: 'Medium' },
+    high: { ru: 'Высокий', en: 'High' },
+  };
+  const reasoningCurrent = reasoningLabels[reasoningLevel]?.[locale === 'en' ? 'en' : 'ru'] || reasoningLabels[''][locale === 'en' ? 'en' : 'ru'];
 
   // Per-session draft persistence.
   const draftKey = `codeskal.draft.${activeSessionId || 'new'}`;
@@ -201,6 +221,7 @@ export function Composer() {
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (modelPopoverRef.current?.contains(target) || modelTriggerRef.current?.contains(target)) return;
+      if (reasoningPopoverRef.current?.contains(target) || reasoningTriggerRef.current?.contains(target)) return;
       setPopover(null);
     };
     document.addEventListener('mousedown', onDown);
@@ -242,6 +263,7 @@ export function Composer() {
     { name: 'plan', description: t('chat.cmdPlan'), icon: Command, builtin: true, run: () => void setMode('plan') },
     { name: 'settings', description: t('chat.cmdSettings'), icon: Settings2, builtin: true, run: () => navigate('/settings') },
     { name: 'clear', description: t('chat.cmdClear'), icon: Command, builtin: true, run: () => setText('') },
+    { name: 'goal', description: locale === 'en' ? 'Set a long-running goal: /goal <objective>. The agent works until update_goal marks it done.' : 'Поставить цель надолго: /goal <цель>. Агент работает, пока update_goal не отметит её выполненной.', hint: '<цель>', icon: Target, builtin: true, run: () => { setText('/goal '); window.setTimeout(() => { textareaRef.current?.focus(); const len = 6; textareaRef.current?.setSelectionRange(len, len); }, 20); } },
   ], [t, locale, activeSessionId, newSession, navigate, setMode, updatePrefs]);
 
   const customItems: SlashItem[] = useMemo(() => (context?.commands ?? []).map((cmd) => ({
@@ -272,6 +294,41 @@ export function Composer() {
     if (streaming || uploadingCount > 0 || compacting) return;
     const raw = text.trim();
     if (!raw && attachments.length === 0) return;
+    if (/^\/goal(?:\s+[\s\S]*)?$/i.test(raw) && attachments.length === 0) {
+      const arg = raw.replace(/^\/goal\b/i, '').trim();
+      const action = arg.toLowerCase();
+      const goal = session?.meta.goal;
+      if (!arg || action === 'status') {
+        setText('');
+        if (goal) toast(locale === 'en' ? `Goal (${goal.status}): ${goal.text}${goal.note ? ` — ${goal.note}` : ''}` : `Цель (${statusRu(goal.status)}): ${goal.text}${goal.note ? ` — ${goal.note}` : ''}`, 'info');
+        else toast(locale === 'en' ? 'No goal set. Use /goal <objective>.' : 'Цель не задана. Используйте /goal <цель>.', 'info');
+        return;
+      }
+      if (['pause', 'resume', 'done', 'blocked'].includes(action)) {
+        if (!goal) { toast(locale === 'en' ? 'No goal set yet.' : 'Цель ещё не задана.', 'warn'); return; }
+        setText('');
+        await updateGoal(action === 'pause' ? 'paused' : action === 'resume' ? 'active' : action === 'done' ? 'done' : 'blocked');
+        return;
+      }
+      if (action === 'clear') {
+        setText('');
+        await clearGoal();
+        return;
+      }
+      if (!modelReady) {
+        const reason = readiness?.reason || '';
+        toast(locale === 'en' ? `Provider ${profile?.name || ''} is not ready${reason ? `: ${reason}` : ''}.` : `Провайдер ${profile?.name || ''} не готов${reason ? `: ${reason}` : ''}.`, 'warn');
+        return;
+      }
+      reset();
+      const created = await setGoal(arg);
+      if (created) {
+        navigate(`/chat/${created.id}`);
+        await sendMessage(`/goal ${arg}`, []);
+      }
+      textareaRef.current?.focus();
+      return;
+    }
     if (raw.startsWith('/') && attachments.length === 0) {
       const builtin = builtinItems.find((item) => item.name === raw.slice(1).toLowerCase());
       if (builtin) {
@@ -498,6 +555,44 @@ export function Composer() {
           </div>
         )}
 
+        {popover === 'reasoning' && (
+          <div className="reasoning-popover popover-card" ref={reasoningPopoverRef} role="dialog" aria-label={locale === 'en' ? 'Reasoning effort' : 'Уровень рассуждения'}>
+            <div className="popover-title">
+              <Brain size={13} />
+              <span>{locale === 'en' ? 'Reasoning effort' : 'Уровень рассуждения'}</span>
+              <span className="popover-title-hint">{profile?.name || ''}</span>
+            </div>
+            <div className="reasoning-list">
+              {([
+                { id: '', ru: 'По умолчанию', en: 'Default', hintRu: 'Не передавать параметр — как настроено у модели', hintEn: 'Do not send the parameter — use the model default' },
+                { id: 'low', ru: 'Низкий', en: 'Low', hintRu: 'Быстрее, меньше размышлений', hintEn: 'Faster, less thinking' },
+                { id: 'medium', ru: 'Средний', en: 'Medium', hintRu: 'Баланс скорости и глубины', hintEn: 'Balanced speed and depth' },
+                { id: 'high', ru: 'Высокий', en: 'High', hintRu: 'Глубже и дольше, дороже по токенам', hintEn: 'Deeper and slower, more tokens' },
+              ] as Array<{ id: ReasoningEffort; ru: string; en: string; hintRu: string; hintEn: string }>).map((level) => {
+                const active = reasoningLevel === level.id;
+                return (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    key={level.id || 'default'}
+                    className={`reasoning-option ${active ? 'is-active' : ''}`}
+                    onClick={() => { void setReasoningEffort(level.id); setPopover(null); }}
+                  >
+                    <span className={`reasoning-radio ${active ? 'is-on' : ''}`}>{active && <Check size={11} />}</span>
+                    <span className="reasoning-option-text">
+                      <strong>{locale === 'en' ? level.en : level.ru}</strong>
+                      <em>{locale === 'en' ? level.hintEn : level.hintRu}</em>
+                    </span>
+                    <span className="reasoning-gauge" aria-hidden="true">{[1, 2, 3].map((bar) => <i key={bar} className={bar <= (level.id === '' ? 0 : level.id === 'low' ? 1 : level.id === 'medium' ? 2 : 3) ? 'is-on' : ''} />)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="reasoning-foot">{locale === 'en' ? 'Saved in the provider profile; applies to the next request.' : 'Сохраняется в профиле провайдера и применяется к следующему запросу.'}</div>
+          </div>
+        )}
+
         {popover === 'model' && config && (
           <div className="model-popover popover-card" ref={modelPopoverRef} role="dialog" aria-label={t('panel.model')}>
             <div className="popover-title">
@@ -681,6 +776,21 @@ export function Composer() {
             </button>
           </div>
           <div className="toolbar-right">
+            <button
+              ref={reasoningTriggerRef}
+              type="button"
+              className={`reasoning-trigger ${popover === 'reasoning' ? 'is-active' : ''} ${reasoningLevel ? 'has-level' : ''}`}
+              onClick={() => setPopover((p) => (p === 'reasoning' ? null : 'reasoning'))}
+              aria-expanded={popover === 'reasoning'}
+              aria-haspopup="dialog"
+              aria-label={locale === 'en' ? 'Reasoning effort' : 'Уровень рассуждения'}
+              title={locale === 'en' ? 'Reasoning effort' : 'Уровень рассуждения'}
+            >
+              <Brain size={14} />
+              <span className="reasoning-trigger-label">{locale === 'en' ? 'Reasoning' : 'Рассуждение'}</span>
+              <span className="reasoning-trigger-value">{reasoningCurrent}</span>
+              <ChevronDown size={12} />
+            </button>
             {compacting && <span className="toolbar-working"><Loader2 size={13} className="spin" /> {t('chat.compacting')}</span>}
             {streaming ? (
               <>

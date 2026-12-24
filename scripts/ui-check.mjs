@@ -32,13 +32,13 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.4.1']);
+git(['commit', '-m', 'Aurora Notes 0.6.0']);
 
 function mockDesktopSvg() {
   const width = 1280;
   const height = 720;
   const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.4.1'],
+    ['Сегодня', 'Собрать заметки по релизу 0.6.0'],
     ['Идеи', 'Добавить экспорт в Markdown'],
     ['Покупки', 'Хлеб, кофе, зелёный чай'],
     ['Встреча', 'Обсудить парсер аргументов'],
@@ -73,7 +73,7 @@ function mockDesktopSvg() {
     <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
     <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
     <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.4.1</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.6.0</text>
     <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
     <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
     <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
@@ -276,7 +276,35 @@ async function createMarketplaceFixture() {
 // The server advertises process.cwd() as the default workspace; run it from the demo copy.
 process.chdir(workspace);
 const marketplace = await createMarketplaceFixture();
-const running = await startServer({ port: 0, host: '127.0.0.1', serveWeb: true, quiet: true, runtimeOptions: { computer: fakeComputer, marketplace } });
+// Deterministic GitHub branch update manifests: branch "global" is the stable channel,
+// branch "dev-latest" is the newer preview channel.
+const appVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+const versionParts = appVersion.split('.').map(Number);
+const latestVersion = `${versionParts[0]}.${versionParts[1]}.${versionParts[2] + 1}-latest.1`;
+const updateFetchImpl = async (input) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  const parsed = new URL(url);
+  const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  if (parsed.hostname === 'raw.githubusercontent.com' || parsed.hostname === 'api.github.com') {
+    const branch = parsed.hostname === 'raw.githubusercontent.com'
+      ? parsed.pathname.match(/^\/skaletun\/CodesSkal\/(global|dev-latest)\/UPDATE\.json$/)?.[1]
+      : new URLSearchParams(parsed.search).get('ref');
+    if (branch === 'global') return json({
+      version: appVersion, channel: 'global', publishedAt: '2026-12-24T10:00:00Z', commit: 'global050abcdef',
+      notes: ['Кастомный установщик Windows с брендингом Skaldraft', 'Проверка обновлений: Global из ветки global, Latest из dev-latest', 'Локальные аудиомодели и вложения через @'],
+      downloads: { windows: 'https://github.com/skaletun/CodesSkal/releases', linux: 'https://github.com/skaletun/CodesSkal/releases' },
+      releaseUrl: 'https://github.com/skaletun/CodesSkal/releases',
+    });
+    if (branch === 'dev-latest') return json({
+      version: latestVersion, channel: 'latest', publishedAt: '2026-12-25T10:00:00Z', commit: 'devlatest0abcdef',
+      notes: ['Свежая сборка из ветки dev-latest — может содержать ошибки', 'Новые эксперименты с интерфейсом и инструментами', 'Проверяйте на своём проекте перед повседневным использованием'],
+      downloads: { windows: `https://github.com/skaletun/CodesSkal/releases/tag/v${latestVersion}`, linux: `https://github.com/skaletun/CodesSkal/releases/tag/v${latestVersion}` },
+      releaseUrl: `https://github.com/skaletun/CodesSkal/releases/tag/v${latestVersion}`,
+    });
+  }
+  return new Response(JSON.stringify({ error: `no update fixture for ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+};
+const running = await startServer({ port: 0, host: '127.0.0.1', serveWeb: true, quiet: true, runtimeOptions: { computer: fakeComputer, marketplace, updateFetchImpl } });
 const base = running.url;
 const api = async (pathname, method = 'GET', body) => {
   const res = await fetch(`${base}${pathname}`, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
@@ -360,7 +388,7 @@ try {
   check('assistant completed release task', finalText.includes('Релиз готов к проверке'), `approvals clicked: ${approvalsClicked}`);
   check('two approvals were requested in Agent mode', approvalsClicked === 2 && sawApproval, `count=${approvalsClicked}`);
   check('tool cards were rendered', (await page.locator('.tool-card').count()) >= 6, `cards=${await page.locator('.tool-card').count()}`);
-  check('plan is shown in inspector', (await page.locator('.plan-item.status-done').count()) === 3);
+  check('plan is pinned above the composer with completed steps', (await page.locator('.pinned-plan .pinned-plan-item.is-done').count()) === 3 && (await page.locator('.composer-dock .pinned-plan').count()) === 1);
   await shot('03-chat');
 
   // Automatic context compaction: lower the budget for this session and send one more message.
@@ -380,6 +408,11 @@ try {
   await page.locator('.messages-scroll').evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
 
   // Git tab and diff.
+  if ((await page.locator('.right-panel.is-open').count()) === 0) {
+    await page.locator('.topbar-panel-toggle').click();
+    await page.waitForSelector('.right-panel.is-open');
+    await page.waitForTimeout(240);
+  }
   await page.locator('.right-tab', { hasText: 'Git' }).click();
   await page.waitForSelector('.git-file-row', { timeout: 8000 });
   await page.locator('.git-file-row', { hasText: 'RELEASE_NOTES.md' }).click();
@@ -516,6 +549,26 @@ try {
   check('settings shows installed Cordis/DSH bundle as a plugin', pluginSettingsText.includes('dsh-demo-bundle') && pluginSettingsText.includes('DSH / Cordis') && pluginSettingsText.includes('Demo Cordis toolkit'));
   check('settings discovers skills from ~/.agents/skills', pluginSettingsText.includes('demo-agent-skill') && pluginSettingsText.includes('~/.agents/skills'));
   await shot('11d-settings-plugins');
+
+  // Update checker: Global (stable branch) and Latest (dev-latest preview).
+  await page.locator('.settings-nav-item', { hasText: 'Обновления' }).click();
+  await page.waitForSelector('.updates-settings');
+  await page.waitForSelector('.updates-uptodate', { timeout: 10000 });
+  const globalUpdateText = await page.locator('.updates-settings').innerText();
+  check('Global update channel reports the stable branch as up to date', globalUpdateText.includes('Установлена последняя версия') && globalUpdateText.includes('Global') && globalUpdateText.includes('global'));
+  await page.locator('.updates-channel', { hasText: 'Latest' }).click();
+  await page.waitForSelector('.updates-available', { timeout: 10000 });
+  const latestUpdateText = await page.locator('.updates-settings').innerText();
+  check('Latest update channel reads the dev-latest branch and shows a newer preview', latestUpdateText.includes(`v${latestVersion}`) && latestUpdateText.includes('dev-latest') && latestUpdateText.includes('может содержать ошибки'));
+  const sidebarBadge = await page.locator('.sidebar-update-link .sidebar-update-badge').innerText();
+  check('available update is visible in the sidebar', sidebarBadge === 'Latest');
+  const updateCfg = await api('/api/config');
+  check('update channel choice is persisted', updateCfg.config.updates?.channel === 'latest' && updateCfg.config.updates?.autoCheck === true);
+  await page.locator('.updates-result-section').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(220);
+  await shot('11e-settings-updates');
+  await page.locator('.updates-channel', { hasText: 'Global' }).click();
+  await page.waitForSelector('.updates-uptodate', { timeout: 10000 });
 
   // English locale switch then back to Russian for SkalDeep.
   await page.locator('.settings-nav-item', { hasText: 'Система и данные' }).click();
@@ -695,6 +748,71 @@ try {
   await page.waitForFunction(() => document.querySelector('.hero-workspace-btn')?.textContent?.includes('second-project'), null, { timeout: 10000 });
   const workspacesAfterPick = await api('/api/workspaces');
   check('workspace picker switches the new session folder', workspacesAfterPick.recent?.some((entry) => fs.existsSync(entry) && fs.realpathSync.native(entry) === fs.realpathSync.native(secondProject)), `recent=${JSON.stringify(workspacesAfterPick.recent)}`);
+
+  // Reasoning effort selector on the right side of the composer.
+  for (const closeToast of await page.locator('.toast-close').all()) await closeToast.click().catch(() => undefined);
+  if ((await page.locator('.right-panel.is-open').count()) > 0) {
+    await page.locator('.topbar-panel-toggle').click();
+    await page.waitForTimeout(280);
+  }
+  await page.locator('.reasoning-trigger').click();
+  await page.waitForSelector('.reasoning-popover');
+  const reasoningOptions = await page.locator('.reasoning-option').allInnerTexts();
+  check('reasoning selector offers Default, Low, Medium and High', reasoningOptions.length === 4 && reasoningOptions[0].includes('По умолчанию') && reasoningOptions[0].includes('Низкий') === false && reasoningOptions.join(' ').includes('Средний') && reasoningOptions.join(' ').includes('Высокий'), reasoningOptions.map((x) => x.split('\n')[0]).join(' / '));
+  await page.waitForTimeout(180);
+  await shot('27-reasoning-effort');
+  await page.locator('.reasoning-option').nth(2).click();
+  await page.waitForFunction(() => document.querySelector('.reasoning-trigger-value')?.textContent?.includes('Средний'), null, { timeout: 5000 });
+  const cfgReasoning = await api('/api/config');
+  check('reasoning effort is saved in the provider profile', Object.values(cfgReasoning.config.profiles).some((p) => p.reasoningEffort === 'medium'));
+  check('reasoning selector sits in the right composer toolbar', await page.evaluate(() => !!document.querySelector('.composer-toolbar .toolbar-right .reasoning-trigger')));
+  // Restore the default effort so the remaining checks use the original profile.
+  await page.locator('.reasoning-trigger').click();
+  await page.locator('.reasoning-option').first().click();
+  await page.waitForFunction(() => document.querySelector('.reasoning-trigger-value')?.textContent?.includes('По умолчанию'), null, { timeout: 5000 });
+
+  // Notifications settings: OS popups, soft chimes, volume and event toggles.
+  await page.goto(`${base}/settings/notifications`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('.notifications-settings');
+  const notifyText = await page.locator('.notifications-settings').innerText();
+  check('notifications settings describe system popups and the soft chime', notifyText.includes('Системные уведомления') && notifyText.includes('Приятный звук') && notifyText.includes('C5–E5–G5') && notifyText.includes('Задача выполнена') && notifyText.includes('Нужно подтверждение'));
+  check('notifications settings expose three event toggles and a volume control', (await page.locator('.notify-event').count()) === 3 && (await page.locator('#notify-volume').count()) === 1 && (await page.locator('.notify-row [role="switch"]').count()) === 3);
+  await page.locator('.notify-test-btn').click();
+  await page.waitForTimeout(420);
+  check('test notification button runs without errors', pageErrors.length === 0);
+  await page.waitForTimeout(160);
+  await shot('29-notifications-settings');
+  await page.locator('.notify-event').filter({ hasText: 'Ошибка выполнения' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.notify-event')[2]?.getAttribute('aria-checked') === 'false', null, { timeout: 5000 });
+  const notifyCfg = await api('/api/config');
+  check('notification event preference is persisted', notifyCfg.config.notifications?.onError === false && notifyCfg.config.notifications?.sound === true);
+  await page.locator('.notify-event').filter({ hasText: 'Ошибка выполнения' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.notify-event')[2]?.getAttribute('aria-checked') === 'true', null, { timeout: 5000 });
+
+  // /goal: persistent objective pinned above the composer with pause / resume / done controls.
+  const goalText = 'Довести релиз CodesSkal до конца: тесты, установщик, README и публикация';
+  const goalSession = (await api('/api/sessions', 'POST', { cwd: workspace, title: 'Цель: релиз CodesSkal', mode: 'agent', provider: 'mock-gateway', model: 'mock-coder' })).session;
+  await api(`/api/sessions/${goalSession.id}/goal`, 'PUT', { text: goalText });
+  await page.goto(`${base}/chat/${goalSession.id}`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('.pinned-goal', { timeout: 10000 });
+  for (const closeToast of await page.locator('.toast-close').all()) await closeToast.click().catch(() => undefined);
+  const pinnedGoalText = await page.locator('.pinned-goal').innerText();
+  check('/goal objective is pinned above the composer', pinnedGoalText.includes(goalText) && pinnedGoalText.includes('в работе') && await page.evaluate(() => document.querySelector('.composer-dock .pinned-goal')?.nextElementSibling?.classList.contains('composer-zone') || !!document.querySelector('.composer-dock .pinned-goal')), '');
+  await page.waitForTimeout(250);
+  await shot('28-goal-pinned');
+  await page.locator('.pinned-goal .goal-btn').filter({ hasText: 'Пауза' }).click();
+  await page.waitForSelector('.pinned-goal.is-paused', { timeout: 5000 });
+  check('goal can be paused from the pinned bar', (await page.locator('.pinned-goal').innerText()).includes('на паузе'));
+  await page.locator('.pinned-goal .goal-btn').filter({ hasText: 'Продолжить' }).click();
+  await page.waitForSelector('.pinned-goal.is-active', { timeout: 5000 });
+  await page.locator('.pinned-goal .goal-btn').filter({ hasText: 'Выполнено' }).click();
+  await page.waitForSelector('.pinned-goal.is-done', { timeout: 5000 });
+  const goalAfter = await api('/api/sessions');
+  const storedGoal = goalAfter.sessions.find((s) => s.id === goalSession.id)?.meta?.goal;
+  check('goal status is persisted and completion is shown', storedGoal?.status === 'done' && (await page.locator('.pinned-goal').innerText()).includes('выполнена'), `status=${storedGoal?.status}`);
+  await page.locator('.pinned-goal .goal-btn.is-icon').click();
+  await page.waitForFunction(() => !document.querySelector('.pinned-goal'), null, { timeout: 5000 });
+  check('goal can be cleared', true);
 
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });

@@ -93,10 +93,15 @@ async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<{ ev
 
 function headersWithAuth(base: Record<string, string>, authorization: string | undefined, extra: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {};
-  for (const [key, value] of Object.entries(base)) headers[key] = String(value);
+  for (const [key, value] of Object.entries(base)) headers[key] = expandRuntimeVars(String(value));
   if (authorization) setHeader(headers, 'authorization', authorization);
   for (const [key, value] of Object.entries(extra)) setHeader(headers, key, value);
   return headers;
+}
+
+/** Expand ${ENV_VAR} placeholders used by plugin and registry MCP manifests. */
+function expandRuntimeVars(value: string): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name: string) => process.env[name] ?? match);
 }
 
 abstract class McpClientBase {
@@ -131,7 +136,7 @@ abstract class McpClientBase {
           {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: 'CodesSkal', version: '0.4.1' },
+            clientInfo: { name: 'CodesSkal', version: '0.6.0' },
           },
           15_000,
         );
@@ -179,11 +184,11 @@ class StdioMcpClient extends McpClientBase {
 
   constructor(id: string, config: McpServerConfig) {
     super(id, config);
-    const command = config.command ?? '';
+    const command = expandRuntimeVars(config.command ?? '');
     const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
-    this.proc = spawn(command, config.args ?? [], {
-      cwd: config.cwd ? path.resolve(getHomeDir(), config.cwd) : undefined,
-      env: { ...process.env, ...(config.env ?? {}) },
+    this.proc = spawn(command, (config.args ?? []).map(expandRuntimeVars), {
+      cwd: config.cwd ? path.resolve(getHomeDir(), expandRuntimeVars(config.cwd)) : undefined,
+      env: { ...process.env, ...Object.fromEntries(Object.entries(config.env ?? {}).map(([key, value]) => [key, expandRuntimeVars(String(value))])) },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       shell: useShell,
@@ -298,7 +303,7 @@ class HttpMcpClient extends McpClientBase {
   }
 
   private async post(payload: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
-    const url = this.config.url;
+    const url = this.config.url ? expandRuntimeVars(this.config.url) : this.config.url;
     if (!url) throw new Error(`MCP «${this.id}»: не указан url.`);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -399,7 +404,7 @@ class SseMcpClient extends McpClientBase {
   protected async prepare(): Promise<void> {
     if (this.started) return;
     this.started = true;
-    const url = this.config.url;
+    const url = this.config.url ? expandRuntimeVars(this.config.url) : this.config.url;
     if (!url) throw new Error(`MCP «${this.id}»: не указан url.`);
     this.endpointReady = new Promise<void>((resolve, reject) => { this.resolveEndpoint = resolve; this.rejectEndpoint = reject; });
     const response = await fetch(url, { method: 'GET', headers: await this.headers({ accept: 'text/event-stream' }), signal: this.abort.signal });

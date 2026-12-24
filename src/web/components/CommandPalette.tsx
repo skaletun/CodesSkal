@@ -113,7 +113,7 @@ export function CommandPalette() {
     });
 
     const gSettings = t('palette.groupNavigate');
-    for (const section of ['appearance', 'providers', 'agent', 'media', 'mcp', 'plugins', 'shortcuts', 'data']) {
+    for (const section of ['appearance', 'providers', 'agent', 'media', 'mcp', 'plugins', 'shortcuts', 'updates', 'notifications', 'data']) {
       all.push({
         id: `settings:${section}`, group: gSettings, label: t(`settings.nav.${section}`), hint: t(`settings.nav.${section}Hint`) || undefined, icon: section === 'appearance' ? Palette : section === 'providers' ? Sparkles : section === 'agent' ? Command : Settings,
         keywords: `settings ${section} настройки`,

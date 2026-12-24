@@ -10,6 +10,8 @@ import { Composer } from '../components/Composer';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { RightPanel } from '../components/RightPanel';
 import { WorkspacePicker } from '../components/WorkspacePicker';
+import { PinnedPlan } from '../components/PinnedPlan';
+import { PinnedGoal } from '../components/PinnedGoal';
 import { LogoMark } from '../components/Logo';
 import { ToolCard } from '../components/ToolCard';
 import { Markdown as LazyMarkdown } from '../components/LazyMarkdown';
@@ -322,6 +324,8 @@ export function ChatPage() {
 
         <div className="composer-dock">
           <ApprovalCard />
+          <PinnedGoal />
+          <PinnedPlan />
           <Composer />
         </div>
       </section>

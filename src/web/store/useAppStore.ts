@@ -6,7 +6,10 @@ import type {
   Attachment,
   ChatMessage,
   GitStatus,
+  GoalInfo,
+  GoalStatus,
   PlanItem,
+  ReasoningEffort,
   Session,
   ToolCall,
   ToolResult,
@@ -25,9 +28,12 @@ import {
   type ConfigResponse,
   type ContextResponse,
   type SessionDetail,
+  type UpdateChannel,
+  type UpdateCheckResult,
   type WorkspacesResponse,
 } from '../lib/api';
 import { addUsage } from '../lib/usage';
+import { notifySystem } from '../lib/notifications';
 
 export type ThemeName = 'obsidian' | 'paper' | 'midnight';
 export type AccentName = 'lime' | 'amber' | 'coral' | 'cobalt' | 'mint' | 'rose';
@@ -75,7 +81,7 @@ export const DEFAULT_PREFS: UiPrefs = {
   sendOnEnter: true,
   autoScroll: true,
   sidebarOpen: true,
-  rightPanelOpen: true,
+  rightPanelOpen: false,
 };
 
 const PREFS_KEY = 'codeskal.prefs.v2';
@@ -136,6 +142,7 @@ interface AppState {
   toasts: Toast[];
   commandPaletteOpen: boolean;
   rightTab: RightTab;
+  updateStatus: { loading: boolean; result?: UpdateCheckResult; error?: string };
 
   init(): Promise<void>;
   applyConfig(config: AppConfig, capabilities?: Capabilities | null): void;
@@ -153,6 +160,10 @@ interface AppState {
   setMode(modeId: string): Promise<void>;
   setProfile(profileId: string): Promise<void>;
   setModel(model: string): Promise<void>;
+  setReasoningEffort(effort: ReasoningEffort): Promise<void>;
+  setGoal(text: string): Promise<Session | null>;
+  updateGoal(status: GoalStatus, note?: string): Promise<void>;
+  clearGoal(): Promise<void>;
   sendMessage(prompt: string, attachments?: Attachment[]): Promise<void>;
   stopStreaming(): void;
   respondApproval(id: string, approved: boolean, remember?: boolean): Promise<void>;
@@ -164,6 +175,7 @@ interface AppState {
   openPalette(open: boolean): void;
   setRightTab(tab: RightTab): void;
   replaceActiveSession(session: Session): Promise<void>;
+  checkUpdates(channel?: UpdateChannel, silent?: boolean): Promise<UpdateCheckResult | undefined>;
 }
 
 let streamAbort: AbortController | null = null;
@@ -211,6 +223,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toasts: [],
   commandPaletteOpen: false,
   rightTab: 'overview',
+  updateStatus: { loading: false },
 
   async init() {
     if (get().config && get().hydrated) return;
@@ -235,6 +248,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       await get().loadContext(workspaces.current);
       await get().refreshGit(workspaces.current);
+      if (config.updates?.autoCheck !== false) void get().checkUpdates(undefined, true);
     } catch (error) {
       set({ hydrated: true, bootError: (error as Error).message });
     }
@@ -252,6 +266,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
     set(patch);
+  },
+
+  async checkUpdates(channel, silent = false) {
+    const target: UpdateChannel = channel || get().config?.updates?.channel || 'global';
+    const en = get().config?.ui.locale === 'en';
+    set((state) => ({ updateStatus: { ...state.updateStatus, loading: true, error: undefined } }));
+    try {
+      const result = await getJson<UpdateCheckResult>(`/api/updates/check?channel=${encodeURIComponent(target)}`);
+      const error = result.ok ? undefined : result.error;
+      set({ updateStatus: { loading: false, result, error } });
+      if (!silent) {
+        if (error) get().toast(error, 'error');
+        else if (result.available) get().toast(en ? `Update ${result.version} is available in ${result.label}.` : `Доступно обновление ${result.version} в канале ${result.label}.`, 'info');
+        else get().toast(en ? `You are on the latest ${result.label} version (${result.currentVersion}).` : `У вас последняя версия в канале ${result.label} (${result.currentVersion}).`, 'success');
+      }
+      return result;
+    } catch (err) {
+      const message = (err as Error).message;
+      set((state) => ({ updateStatus: { ...state.updateStatus, loading: false, error: message } }));
+      if (!silent) get().toast(message, 'error');
+      return undefined;
+    }
   },
 
   async refreshConfig() {
@@ -452,6 +488,75 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async setReasoningEffort(effort) {
+    const state = get();
+    const profile = state.config?.profiles[state.selectedProfile];
+    if (!profile || !state.config) return;
+    const previousConfig = state.config;
+    const clean: ReasoningEffort = ['low', 'medium', 'high'].includes(String(effort)) ? effort : '';
+    set({ config: { ...state.config, profiles: { ...state.config.profiles, [profile.id]: { ...profile, reasoningEffort: clean } } } });
+    try {
+      const res = await putJson<{ config: AppConfig }>(`/api/profiles/${encodeURIComponent(profile.id)}`, { reasoningEffort: clean });
+      set({ config: res.config });
+    } catch (error) {
+      set({ config: previousConfig });
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async setGoal(text) {
+    const clean = text.trim();
+    if (!clean) return null;
+    const state = get();
+    const cwd = state.session?.cwd || state.workspaces?.current || '';
+    if (!cwd) { get().toast('Рабочая папка не выбрана.', 'warn'); return null; }
+    try {
+      let sessionId = state.activeSessionId;
+      if (!sessionId) {
+        const created = await postJson<{ session: Session }>('/api/sessions', { cwd, title: clean.slice(0, 64), mode: state.selectedMode, provider: state.selectedProfile, model: state.selectedModel });
+        sessionId = created.session.id;
+        await get().replaceActiveSession(created.session);
+      }
+      const res = await putJson<{ session: Session; goal: GoalInfo }>(`/api/sessions/${encodeURIComponent(sessionId!)}/goal`, { text: clean });
+      if (get().activeSessionId === res.session.id) set({ session: res.session });
+      return res.session;
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+      return null;
+    }
+  },
+
+  async updateGoal(status, note) {
+    const id = get().activeSessionId;
+    if (!id) return;
+    try {
+      const res = await putJson<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/goal`, { status, ...(note !== undefined ? { note } : {}) });
+      if (get().activeSessionId === res.session.id) set({ session: res.session });
+      const en = get().config?.ui.locale === 'en';
+      if (status === 'done') {
+        get().toast(en ? 'Goal completed.' : 'Цель отмечена выполненной.', 'success');
+        const goalText = res.session.meta.goal?.text || '';
+        void notifySystem(get().config, { kind: 'goal', title: en ? 'Goal achieved' : 'Цель достигнута', body: goalText || (en ? 'The goal has been marked as done.' : 'Цель отмечена выполненной.'), tag: 'goal-done' });
+      }
+      else if (status === 'paused') get().toast(en ? 'Goal paused.' : 'Цель на паузе.', 'info');
+      else if (status === 'active') get().toast(en ? 'Goal resumed.' : 'Цель возобновлена.', 'info');
+      else if (status === 'blocked') get().toast(en ? 'Goal marked as blocked.' : 'Цель заблокирована.', 'warn');
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async clearGoal() {
+    const id = get().activeSessionId;
+    if (!id) return;
+    try {
+      const res = await deleteJson<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/goal`);
+      if (get().activeSessionId === res.session.id) set({ session: res.session });
+    } catch (error) {
+      get().toast((error as Error).message, 'error');
+    }
+  },
+
   async sendMessage(prompt, attachments = []) {
     const state = get();
     if (state.streaming) return;
@@ -483,6 +588,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       messages: [...state.messages, optimistic],
     });
     let hadErrorMessage = false;
+    let runErrorText = '';
+    let lastFinalReply = '';
     // Batch high-frequency token deltas into ~40 fps store updates instead of re-rendering on every token.
     let pendingText = '';
     let pendingReasoning = '';
@@ -550,6 +657,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           clearPending();
           const message = event.message;
           if (message.meta?.error) hadErrorMessage = true;
+          if (message.role === 'assistant' && !message.meta?.error && message.content.trim()) lastFinalReply = message.content;
           const exists = get().messages.some((m) => m.id === message.id);
           set({
             messages: exists ? get().messages : [...get().messages, message],
@@ -571,6 +679,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         case 'approval_required': {
           if (!get().pendingApprovals.some((a) => a.id === event.request.id)) {
             set({ pendingApprovals: [...get().pendingApprovals, event.request] });
+            const settings = get().config;
+            if (settings?.notifications?.onApproval !== false) {
+              const en = settings?.ui.locale === 'en';
+              void notifySystem(settings, {
+                kind: 'approval',
+                title: en ? 'Your approval is needed' : 'Нужно ваше подтверждение',
+                body: `${event.request.title}${event.request.detail ? ` — ${event.request.detail}` : ''}`.slice(0, 240),
+                tag: `approval-${event.request.id}`,
+              });
+            }
           }
           break;
         }
@@ -616,6 +734,18 @@ export const useAppStore = create<AppState>((set, get) => ({
           patchSession({ meta: { ...(get().session?.meta ?? {}), plan: event.items } });
           break;
         }
+        case 'goal': {
+          const nextMeta = { ...(get().session?.meta ?? {}) };
+          const previousStatus = nextMeta.goal?.status;
+          if (event.goal) nextMeta.goal = event.goal; else delete nextMeta.goal;
+          patchSession({ meta: nextMeta });
+          if (event.goal?.status === 'done' && previousStatus !== 'done') {
+            const en = get().config?.ui.locale === 'en';
+            get().toast(en ? 'Goal achieved.' : 'Цель достигнута агентом.', 'success');
+            void notifySystem(get().config, { kind: 'goal', title: en ? 'Goal achieved' : 'Цель достигнута', body: `${event.goal.text}${event.goal.note ? ` — ${event.goal.note}` : ''}`.slice(0, 240), tag: 'goal-done' });
+          }
+          break;
+        }
         case 'compaction': {
           patchSession({ meta: { ...(get().session?.meta ?? {}), compaction: event.info } });
           break;
@@ -635,6 +765,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           break;
         }
         case 'error': {
+          runErrorText = event.message;
           if (!hadErrorMessage && !get().streamText) get().toast(event.message, 'error');
           break;
         }
@@ -677,6 +808,21 @@ export const useAppStore = create<AppState>((set, get) => ({
           approvalBusyId: undefined,
         });
         streamAbort = null;
+        const notifySettings = get().config;
+        const notifyEn = notifySettings?.ui.locale === 'en';
+        if (!controller.signal.aborted) {
+          if (runErrorText) {
+            if (notifySettings?.notifications?.onError !== false) {
+              void notifySystem(notifySettings, { kind: 'error', title: notifyEn ? 'CodesSkal: run error' : 'CodesSkal: ошибка выполнения', body: runErrorText.slice(0, 240), tag: 'run-error' });
+            }
+          } else if (lastFinalReply) {
+            if (notifySettings?.notifications?.onComplete !== false) {
+              const plain = lastFinalReply.replace(/```[\s\S]*?```/g, ' [код] ').replace(/[*_#>`~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+              const sessionTitle = get().session?.title || (notifyEn ? 'CodesSkal' : 'CodesSkal');
+              void notifySystem(notifySettings, { kind: 'done', title: notifyEn ? `Done · ${sessionTitle}` : `Готово · ${sessionTitle}`, body: plain || (notifyEn ? 'The agent finished the task.' : 'Агент завершил задачу.'), tag: 'run-done' });
+            }
+          }
+        }
         await get().refreshSessions();
         const sessionId = get().activeSessionId;
         if (sessionId) {

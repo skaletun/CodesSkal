@@ -75,9 +75,18 @@ try {
     if (transcript.status !== 200 || !String(transcript.body?.text || '').trim()) throw new Error(`Local STT failed: ${JSON.stringify(transcript).slice(0, 500)}`);
     console.log(`PASS built-in local STT in packaged runtime (${transcript.body.engine}/${transcript.body.model}): "${transcript.body.text}"`);
   }
+  // Native OS notification bridge (custom chime is played by the renderer; Electron popup is silent).
+  const nativeNotice = await page.evaluate(() => window.codeskalDesktop?.notify?.({ title: 'CodesSkal', body: 'Проверка системного уведомления' }));
+  if (!nativeNotice?.ok) throw new Error(`Native notification failed: ${JSON.stringify(nativeNotice)}`);
+  console.log('PASS Electron native notification bridge accepted a notification');
 
-  // Open the real PTY terminal through the UI to prove node-pty works inside the packaged runtime.
-  await page.locator('.right-tab', { hasText: /Терминал|Terminal/ }).click();
+// Open the real PTY terminal through the UI to prove node-pty works inside the packaged runtime.
+if ((await page.locator('.right-panel.is-open').count()) === 0) {
+  await page.locator('.topbar-panel-toggle').click();
+  await page.waitForSelector('.right-panel.is-open');
+  await page.waitForTimeout(280);
+}
+await page.locator('.right-tab', { hasText: /Терминал|Terminal/ }).click();
   await page.waitForSelector('.terminal-status-dot.status-connected', { timeout: 25_000 });
   await page.locator('.terminal-host').click({ position: { x: 100, y: 85 } });
   await page.keyboard.type("Write-Output ('SKAL_PKG_' + (6*7))");

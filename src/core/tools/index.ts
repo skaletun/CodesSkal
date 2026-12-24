@@ -1,5 +1,5 @@
-import type { PlanItem } from '../types.js';
-import { uid, slugify, truncate } from '../util.js';
+import type { GoalInfo, PlanItem } from '../types.js';
+import { uid, slugify, truncate, nowIso } from '../util.js';
 import type { ToolContext, ToolDefinition } from './types.js';
 import { fail, ok, str, num } from './types.js';
 import {
@@ -90,6 +90,36 @@ export const loadSkillTool: ToolDefinition = {
   },
 };
 
+export const updateGoalTool: ToolDefinition = {
+  name: 'update_goal',
+  description: 'Update the current session goal created with /goal. Use status "done" only when the objective is actually achieved (include a short evidence note), "blocked" only after trying reasonable approaches (say what blocks it), "paused" if waiting for the user. You may refine the goal text. Call it whenever the status changes; do not declare done without verification.',
+  parameters: {
+    type: 'object',
+    properties: {
+      status: { type: 'string', enum: ['active', 'paused', 'done', 'blocked'], description: 'New goal status.' },
+      note: { type: 'string', description: 'Short result/evidence or blocker description.' },
+      text: { type: 'string', description: 'Optional refined goal statement.' },
+    },
+    additionalProperties: false,
+  },
+  category: 'read',
+  title: 'Статус цели',
+  async execute(args, ctx) {
+    if (!ctx.sessionId) return fail('Цель можно обновить только внутри сессии.');
+    const session = ctx.store.getSession(ctx.sessionId);
+    const current = session?.meta.goal;
+    if (!current) return fail('В этой сессии цель не задана. Пользователь может поставить её командой /goal <цель>.');
+    const status = ['active', 'paused', 'done', 'blocked'].includes(String(args.status)) ? (String(args.status) as GoalInfo['status']) : current.status;
+    const text = typeof args.text === 'string' && args.text.trim() ? args.text.trim().slice(0, 2000) : current.text;
+    const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim().slice(0, 4000) : current.note;
+    const goal: GoalInfo = { ...current, text, status, ...(note ? { note } : {}), updatedAt: nowIso() };
+    ctx.store.updateSession(ctx.sessionId, { meta: { goal } });
+    ctx.emit?.({ type: 'goal', goal });
+    const labels: Record<GoalInfo['status'], string> = { active: 'в работе', paused: 'на паузе', done: 'выполнена', blocked: 'заблокирована' };
+    return ok(`Цель ${labels[status]}: ${text}${note ? `\n${note}` : ''}`, { summary: `Цель: ${labels[status]}`, metadata: { goal } });
+  },
+};
+
 export const spawnAgentTool: ToolDefinition = {
   name: 'spawn_agent',
   description: 'Delegate a self-contained subtask to a subagent with its own context and session. Subagents can read files, search, edit and run commands (or only research if role="explorer"). Issue several spawn_agent calls in one turn to run tasks in parallel. Give each subagent a complete, specific task and ask for a compact report with file paths and concrete findings.',
@@ -139,6 +169,7 @@ export const builtinTools: ToolDefinition[] = [
   watchVideoTool,
   updatePlanTool,
   loadSkillTool,
+  updateGoalTool,
   spawnAgentTool,
 ];
 

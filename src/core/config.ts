@@ -165,6 +165,8 @@ export function defaultConfig(): AppConfig {
     },
     mcpServers: {},
     plugins: { enabled: {} },
+    updates: { channel: 'global', autoCheck: true },
+    notifications: { enabled: true, sound: true, onlyWhenUnfocused: true, onComplete: true, onApproval: true, onError: true, volume: 0.65 },
     ui: { locale: 'ru' },
   };
 }

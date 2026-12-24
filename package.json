@@ -1,6 +1,6 @@
 {
   "name": "codeskal",
-  "version": "0.4.1",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -74,15 +74,18 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowElevation": true,
-      "allowToChangeInstallationDirectory": true,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "CodesSkal",
       "uninstallDisplayName": "CodesSkal ${version}",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true,
-      "artifactName": "CodesSkal-Setup-${version}-${arch}.${ext}"
+      "artifactName": "CodesSkal-Setup-${version}-${arch}.${ext}",
+      "include": "installer.nsh",
+      "installerHeader": "installerHeader.bmp",
+      "uninstallerSidebar": "uninstallerSidebar.bmp"
     },
     "portable": {
       "artifactName": "CodesSkal-Portable-${version}-${arch}.${ext}"

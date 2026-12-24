@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   CompactionInfo,
   ContentPart,
+  GoalInfo,
   ImagePart,
   ModeDefinition,
   ProviderAdapter,
@@ -103,6 +104,7 @@ export function buildSystemPrompt(params: {
   context: LoadedContext;
   hookContext?: string;
   sessionId: string;
+  goal?: GoalInfo | null;
 }): string {
   const { config, cwd, mode, model, context } = params;
   const lines: string[] = [];
@@ -117,6 +119,21 @@ export function buildSystemPrompt(params: {
   lines.push('');
   lines.push(`## Активный режим: ${mode.name}`);
   lines.push(mode.systemPrompt);
+  if (params.goal) {
+    lines.push('');
+    lines.push('## Цель сессии (режим /goal)');
+    lines.push(`Цель: ${params.goal.text}`);
+    lines.push(`Статус: ${params.goal.status}${params.goal.note ? ` · заметка: ${params.goal.note}` : ''}`);
+    if (params.goal.status === 'active') {
+      lines.push('Работай над целью автономно до результата: составь план через update_plan, выполняй шаги, проверяй результат. Не останавливайся на промежуточном отчёте, пока цель не достигнута или не возникла реальная блокировка. Когда цель действительно достигнута — обязательно вызови update_goal(status:"done", note:"краткое подтверждение с проверкой"). Если без пользователя продолжить невозможно — update_goal(status:"paused" или "blocked", note:"почему").');
+    } else if (params.goal.status === 'paused') {
+      lines.push('Цель на паузе: не начинай новые шаги без запроса пользователя; при возобновлении продолжай с текущего состояния.');
+    } else if (params.goal.status === 'done') {
+      lines.push('Цель выполнена. Если пользователь просит продолжить — сначала уточни новую цель.');
+    } else if (params.goal.status === 'blocked') {
+      lines.push('Цель заблокирована: сообщи, что именно мешает, и что нужно от пользователя.');
+    }
+  }
   lines.push('');
   lines.push('## Как работать с инструментами');
   lines.push('- Вызывай инструменты через tool calling. Все пути указывай относительно рабочей папки, если не сказано иное.');
@@ -381,6 +398,9 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   const depth = input.depth ?? 0;
   const newMessages: ChatMessage[] = [];
   const initialPrompt = (input.prompt ?? '').trim();
+  const goalMatch = /^\/goal(?:\s+([\s\S]+))?$/i.exec(initialPrompt);
+  const goalArg = goalMatch ? (goalMatch[1] || '').trim() : '';
+  const goalText = goalArg && !/^(status|pause|resume|done|blocked|clear)$/i.test(goalArg) ? goalArg.slice(0, 2000) : '';
   if (!initialPrompt && !input.attachments?.length) {
     throw new Error('Пустой запрос: напишите сообщение или прикрепите файл.');
   }
@@ -417,17 +437,18 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
 
   if (!session) {
     session = store.createSession({
-      title: input.sessionTitle?.trim() || deriveTitle(userPartsText || input.attachments?.[0]?.name || 'Новая сессия'),
+      title: input.sessionTitle?.trim() || deriveTitle(goalText || userPartsText || input.attachments?.[0]?.name || 'Новая сессия'),
       cwd,
       provider: profile.id,
       model,
       mode: mode.id,
+      ...(goalText ? { meta: { goal: { text: goalText, status: 'active' as const, createdAt: nowIso(), updatedAt: nowIso() } } } : {}),
     });
     emit({ type: 'session_created', session });
   } else {
     const titlePatch =
       (session.title === 'Новая сессия' || !session.title) && !session.parentId
-        ? { title: deriveTitle(userPartsText || input.attachments?.[0]?.name || 'Новая сессия') }
+        ? { title: deriveTitle(goalText || userPartsText || input.attachments?.[0]?.name || 'Новая сессия') }
         : {};
     const updated = store.updateSession(session.id, { ...titlePatch, provider: profile.id, model, mode: mode.id });
     if (updated) {
@@ -438,6 +459,18 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   if (!session) throw new Error('Не удалось создать сессию.');
   const sessionId = session.id;
   emit({ type: 'run_start', sessionId });
+  if (goalText) {
+    const previous = store.getSession(sessionId)?.meta.goal;
+    const goal: GoalInfo = {
+      text: goalText,
+      status: 'active',
+      createdAt: previous?.text === goalText && previous.createdAt ? previous.createdAt : nowIso(),
+      updatedAt: nowIso(),
+    };
+    store.updateSession(sessionId, { meta: { goal } });
+    emit({ type: 'goal', goal });
+  }
+  const activeGoal = store.getSession(sessionId)?.meta.goal ?? null;
 
   // Persist user message. Slash-command expansions and attachment hints live in meta and are only sent to the model.
   const providerNotes = [...userTurn.notes];
@@ -445,6 +478,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     // keep providerText as expanded body; metadata keeps raw command for display.
   }
   let expandedText = expanded.text;
+  if (goalText) expandedText = `Цель (режим /goal): ${goalText}\n\nРаботай над целью автономно: составь план и выполни его до проверяемого результата. Когда цель достигнута, вызови update_goal(status:"done", note:"подтверждение").`;
   if (providerNotes.length) expandedText = `${expandedText}${expandedText ? '\n\n' : ''}${providerNotes.map((n) => `[${n}]`).join('\n')}`;
   const userMessage = store.addMessage(sessionId, {
     role: 'user',
@@ -473,8 +507,9 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   const approvedTools = new Set<string>(Array.isArray(session.meta.approvedTools) ? (session.meta.approvedTools as string[]) : []);
   const adapterFactory = runtime.adapterFactory ?? createAdapter;
   const approveFn = input.approve ?? runtime.approve;
-  const baseSystem = buildSystemPrompt({ config, cwd, mode, model, context, hookContext: contextHook, sessionId });
-  const maxSteps = Math.max(1, Math.min(64, Math.trunc(input.maxSteps ?? config.agent.maxSteps ?? 24)));
+  const baseSystem = buildSystemPrompt({ config, cwd, mode, model, context, hookContext: contextHook, sessionId, goal: activeGoal });
+  const configuredMaxSteps = Math.max(1, Math.min(64, Math.trunc(input.maxSteps ?? config.agent.maxSteps ?? 24)));
+  const maxSteps = activeGoal?.status === 'active' ? Math.max(configuredMaxSteps, 48) : configuredMaxSteps;
   let cumulativeUsage: Usage = session.meta.usage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
   let lastAssistant: ChatMessage | undefined;
   let errorText: string | undefined;
@@ -519,6 +554,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
 
   try {
     let compactionsThisRun = 0;
+    let goalContinuations = 0;
     for (let step = 0; step < maxSteps; step++) {
       if (input.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const stepModel = resolveMessageModel(profile, model, modelOverride);
@@ -708,9 +744,21 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       emit({ type: 'message_end', messageId, message: assistantMessage });
       updateUsage(stepUsage, providerRequest, text + reasoning + JSON.stringify(toolCalls));
 
-      if (!toolCalls.length) {
-        return finish({ finalText: text });
+    if (!toolCalls.length) {
+      const latestGoal = store.getSession(sessionId)?.meta.goal;
+      if (latestGoal?.status === 'active' && goalContinuations < 3 && step < maxSteps - 1 && !input.signal?.aborted) {
+        goalContinuations++;
+        const continuation = store.addMessage(sessionId, {
+          role: 'user',
+          content: `[Продолжение цели ${goalContinuations}/3] Цель «${latestGoal.text}» ещё активна. Не останавливайся на промежуточном отчёте: проверь сделанное, продолжи следующие шаги и заверши цель. Когда она действительно достигнута — вызови update_goal(status:"done", note:"подтверждение"); если продолжать нельзя — update_goal(status:"blocked" или "paused", note:"причина").`,
+          meta: { goalContinuation: true },
+        });
+        newMessages.push(continuation);
+        emit({ type: 'notice', message: `Цель ещё активна — продолжаю работу (${goalContinuations}/3).`, level: 'info' });
+        continue;
       }
+      return finish({ finalText: text });
+    }
 
       const toolCtx: ToolContext = {
         cwd,

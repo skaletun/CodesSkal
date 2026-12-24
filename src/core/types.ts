@@ -88,8 +88,20 @@ export interface Usage {
   cachedTokens?: number;
 }
 
+export type GoalStatus = 'active' | 'paused' | 'done' | 'blocked';
+
+/** Session-level long-running objective set via /goal or update_goal. */
+export interface GoalInfo {
+  text: string;
+  status: GoalStatus;
+  createdAt: string;
+  updatedAt: string;
+  note?: string;
+}
+
 export interface SessionMeta {
   plan?: PlanItem[];
+  goal?: GoalInfo | null;
   usage?: Usage;
   forkedFrom?: string;
   forkedFromTitle?: string;
@@ -218,6 +230,22 @@ export interface AppConfig {
   plugins: {
     enabled: Record<string, boolean>;
   };
+  updates: {
+    /** Stable channel: git branch "global". Latest preview: git branch "dev-latest". */
+    channel: 'global' | 'latest';
+    autoCheck: boolean;
+  };
+  notifications: {
+    /** Desktop notifications and in-app sound alerts for background agent events. */
+    enabled: boolean;
+    sound: boolean;
+    onlyWhenUnfocused: boolean;
+    onComplete: boolean;
+    onApproval: boolean;
+    onError: boolean;
+    /** Chime volume 0..1. */
+    volume: number;
+  };
   ui: {
     locale: Locale;
   };
@@ -333,6 +361,7 @@ export type AgentEvent =
   | { type: 'approval_resolved'; requestId: string; approved: boolean; remember?: boolean }
   | { type: 'tool_end'; call: ToolCall; result: ToolResult; message: ChatMessage }
   | { type: 'plan'; items: PlanItem[] }
+  | { type: 'goal'; goal: GoalInfo | null }
   | { type: 'compaction'; info: CompactionInfo }
   | { type: 'usage'; usage: Usage }
   | { type: 'session_created'; session: Session }

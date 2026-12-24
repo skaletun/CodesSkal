@@ -8,6 +8,8 @@ import type {
   ApprovalRequest,
   Attachment,
   FileNode,
+  GoalInfo,
+  GoalStatus,
   McpServerConfig,
   ProviderProfile,
   Session,
@@ -26,6 +28,7 @@ import { getGitDiff, getGitLog, getGitStatus, gitCommit, gitInit } from '../core
 import { loadContext } from '../core/context.js';
 import { beginMcpOAuth, completeMcpOAuth } from '../core/mcp-oauth.js';
 import { discoverProviderModels } from '../core/provider-models.js';
+import { checkForUpdates, type UpdateChannel } from '../core/updater.js';
 import { formatBytes, deepMerge, ensureDir, errorMessage, kindForMime, mimeForExtension, nowIso, readJsonFile, resolveWithin, safeJsonParse, slugify, toPosix, uid } from '../core/util.js';
 import { runShellCommand } from '../core/tools/shell.js';
 import { IGNORED_DIRS } from '../core/tools/fs.js';
@@ -33,7 +36,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.4.1';
+export const APP_VERSION = '0.6.0';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -194,6 +197,15 @@ export function createApp(options: CreateAppOptions = {}) {
     res.json({ ok: true, name: 'CodesSkal', version: APP_VERSION, pid: process.pid, startedAt: runtime.startedAt, platform: process.platform });
   });
 
+  // GitHub release channels: Global = branch "global" (stable), Latest = branch "dev-latest" (preview).
+  app.get('/api/updates/check', asyncRoute(async (req, res) => {
+    const config = runtime.reloadConfig();
+    const requested = typeof req.query.channel === 'string' ? req.query.channel : '';
+    const channel: UpdateChannel = requested === 'latest' || requested === 'global' ? requested : (config.updates?.channel ?? 'global');
+    const result = await checkForUpdates(channel, { currentVersion: APP_VERSION, ...(runtime.updateFetchImpl ? { fetchImpl: runtime.updateFetchImpl } : {}) });
+    res.json(result);
+  }));
+
   app.get('/api/config', asyncRoute(async (_req, res) => {
     const config = runtime.reloadConfig();
     const caps = await capabilities(runtime);
@@ -233,6 +245,18 @@ export function createApp(options: CreateAppOptions = {}) {
       merged.media.stt.localModel = String(merged.media.stt.localModel || '').trim() || 'onnx-community/whisper-tiny';
     }
     if (patch.ui?.locale !== undefined) merged.ui.locale = patch.ui.locale === 'en' ? 'en' : 'ru';
+    if (patch.updates?.channel !== undefined) merged.updates.channel = patch.updates.channel === 'latest' ? 'latest' : 'global';
+    if (patch.updates?.autoCheck !== undefined) merged.updates.autoCheck = merged.updates.autoCheck !== false && (merged.updates.autoCheck as unknown) !== 'false';
+    if (patch.notifications) {
+      const n = merged.notifications;
+      for (const key of ['enabled', 'sound', 'onlyWhenUnfocused', 'onComplete', 'onApproval', 'onError'] as const) {
+        if (patch.notifications[key] !== undefined) (n[key] as boolean) = patch.notifications[key] !== false && (patch.notifications[key] as unknown) !== 'false';
+      }
+      if (patch.notifications.volume !== undefined) {
+        const volume = Number(merged.notifications.volume);
+        merged.notifications.volume = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0.65;
+      }
+    }
     if (merged.mcpServers && typeof merged.mcpServers === 'object') {
       const cleaned: Record<string, McpServerConfig> = {};
       for (const [id, server] of Object.entries(merged.mcpServers)) {
@@ -498,6 +522,42 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     const updated = runtime.store.updateSession(session.id, patch);
     res.json({ session: updated });
+  });
+
+  // /goal: persistent session objective. PUT creates/updates text/status/note, DELETE clears it.
+  app.put('/api/sessions/:id/goal', (req, res) => {
+    const session = runtime.store.getSession(req.params.id);
+    if (!session) throw new HttpError(404, 'Сессия не найдена.');
+    const body = (req.body ?? {}) as { text?: string; status?: string; note?: string };
+    const existing = session.meta.goal ?? undefined;
+    let goal: GoalInfo | undefined = existing ? { ...existing } : undefined;
+    if (body.text !== undefined) {
+      const text = String(body.text).trim().slice(0, 2000);
+      if (!text) throw new HttpError(400, 'Текст цели не может быть пустым.');
+      const now = nowIso();
+      goal = { text, status: 'active', createdAt: existing?.text === text && existing.createdAt ? existing.createdAt : now, updatedAt: now };
+    }
+    if (!goal) throw new HttpError(400, 'Сначала задайте цель: /goal <текст>.');
+    if (body.status !== undefined) {
+      const allowed: GoalStatus[] = ['active', 'paused', 'done', 'blocked'];
+      if (!allowed.includes(body.status as GoalStatus)) throw new HttpError(400, 'Неизвестный статус цели.');
+      goal = { ...goal, status: body.status as GoalStatus, updatedAt: nowIso() };
+    }
+    if (body.note !== undefined) {
+      const note = String(body.note).trim().slice(0, 4000);
+      const next: GoalInfo = { ...goal, updatedAt: nowIso() };
+      if (note) next.note = note; else delete next.note;
+      goal = next;
+    }
+    const updated = runtime.store.updateSession(req.params.id, { meta: { goal: goal ?? null } });
+    res.json({ session: updated, goal: goal ?? null });
+  });
+
+  app.delete('/api/sessions/:id/goal', (req, res) => {
+    const session = runtime.store.getSession(req.params.id);
+    if (!session) throw new HttpError(404, 'Сессия не найдена.');
+    const updated = runtime.store.updateSession(req.params.id, { meta: { goal: null } });
+    res.json({ session: updated, goal: null });
   });
 
   app.delete('/api/sessions/:id', (req, res) => {

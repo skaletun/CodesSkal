@@ -9,7 +9,8 @@ import {
   Pin,
   PinOff,
   Plus,
-    Search,
+  RefreshCw,
+  Search,
     Settings,
     Store,
   Trash2,
@@ -37,6 +38,7 @@ export function Sidebar() {
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const prefs = useAppStore((s) => s.prefs);
+  const updateStatus = useAppStore((s) => s.updateStatus);
   const context = useAppStore((s) => s.context);
   const newSession = useAppStore((s) => s.newSession);
   const forkSession = useAppStore((s) => s.forkSession);
@@ -195,7 +197,7 @@ export function Sidebar() {
           <button type="button" className="brand-button" onClick={goNew} aria-label="CodesSkal — новая сессия">
             <Logo serif={prefs.wordmarkSerif} />
           </button>
-            <span className="version-chip" title="CodesSkal 0.4.1">0.4.1</span>
+            <span className="version-chip" title="CodesSkal 0.6.0">0.6.0</span>
         </div>
 
         <div className="sidebar-actions">
@@ -259,7 +261,17 @@ export function Sidebar() {
               <Store size={16} />
               <span className="sidebar-link-text">{t('nav.marketplace')}</span>
             </button>
-            <button type="button" className={`sidebar-link ${location.pathname.startsWith('/settings') ? 'is-active' : ''}`} onClick={() => go('/settings')}>
+            <button
+              type="button"
+              className={`sidebar-link sidebar-update-link ${location.pathname.startsWith('/settings/updates') ? 'is-active' : ''} ${updateStatus.result?.available ? 'has-update' : ''}`}
+              onClick={() => go('/settings/updates')}
+              title={updateStatus.result?.available ? `CodesSkal ${updateStatus.result.version} · ${updateStatus.result.label}` : t('nav.updates')}
+            >
+              <RefreshCw size={16} />
+              <span className="sidebar-link-text">{t('nav.updates')}</span>
+              {updateStatus.result?.available && <span className="sidebar-update-badge">{updateStatus.result.label}</span>}
+            </button>
+            <button type="button" className={`sidebar-link ${location.pathname.startsWith('/settings') && !location.pathname.startsWith('/settings/updates') ? 'is-active' : ''}`} onClick={() => go('/settings')}>
               <Settings size={16} />
               <span className="sidebar-link-text">{t('nav.settings')}</span>
             </button>

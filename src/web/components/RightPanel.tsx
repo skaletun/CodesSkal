@@ -133,35 +133,11 @@ function OverviewTab() {
   const { t } = useI18n();
   const context = useAppStore((s) => s.context);
   const session = useAppStore((s) => s.session);
-  const plan = useAppStore((s) => s.plan);
   const liveUsage = useAppStore((s) => s.liveUsage);
   const usage = liveUsage || session?.meta.usage;
-  const done = plan.filter((p) => p.status === 'done').length;
-  const progress = plan.length ? done / plan.length : 0;
 
   return (
     <div className="rp-stack">
-      <section className="rp-section">
-        <SectionTitle action={plan.length > 0 ? <span className="rp-count">{t('panel.planProgress', { done, total: plan.length })}</span> : undefined}>
-          {t('panel.plan')}
-        </SectionTitle>
-        {plan.length === 0 ? (
-          <p className="rp-hint">{t('panel.planEmpty')}</p>
-        ) : (
-          <div className="rp-plan">
-            <div className="plan-progress" aria-hidden="true"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
-            <ol className="plan-list">
-              {plan.map((item) => (
-                <li key={item.id} className={`plan-item status-${item.status}`}>
-                  {item.status === 'done' ? <CheckCircle2 size={16} /> : item.status === 'in_progress' ? <Loader2 size={16} className="spin" /> : <Circle size={16} />}
-                  <span>{item.title}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
-      </section>
-
       <section className="rp-section">
         <SectionTitle>{t('panel.context')}</SectionTitle>
         <dl className="rp-facts">

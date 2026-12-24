@@ -5,6 +5,7 @@ interface CodesSkalDesktopBridge {
   platform: string;
   openFolder(): Promise<string | null>;
   getInfo(): Promise<{ version: string; platform: string; url: string; packaged: boolean }>;
+  notify(payload: { title?: string; body?: string; tag?: string }): Promise<{ ok: boolean; reason?: string }>;
   onNavigate(callback: (route: string) => void): () => void;
 }
 

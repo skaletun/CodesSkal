@@ -226,3 +226,26 @@ export async function streamChat(
 }
 
 export type { GitStatus, GitFileChange, FileNode, MediaProbe, PlanItem, Session, ChatMessage, AppConfig, Attachment, ProviderProfile, SkalDeepState };
+
+// Client-side shapes for /api/updates/check (mirrors the server response, without importing Node modules in the web bundle).
+export type UpdateChannel = 'global' | 'latest';
+export interface UpdateCheckResult {
+  ok: boolean;
+  channel: UpdateChannel;
+  branch: string;
+  label: string;
+  repo: string;
+  currentVersion: string;
+  version?: string;
+  available: boolean;
+  notes: string[];
+  publishedAt?: string;
+  commit?: string;
+  downloads: Record<string, string>;
+  releaseUrl?: string;
+  repoUrl: string;
+  htmlUrl: string;
+  manifestUrl: string;
+  checkedAt: string;
+  error?: string;
+}

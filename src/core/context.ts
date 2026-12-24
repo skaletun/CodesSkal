@@ -40,7 +40,7 @@ export const BUILTIN_MODES: ModeDefinition[] = [
     builtin: true,
     source: 'builtin',
     icon: 'map',
-    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'git', 'update_plan', 'load_skill', 'view_image', 'listen_audio', 'watch_video', 'spawn_agent'],
+    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'git', 'update_plan', 'update_goal', 'load_skill', 'view_image', 'listen_audio', 'watch_video', 'spawn_agent'],
     systemPrompt: [
       'Ты — CodesSkal в режиме «План». Ты ничего не изменяешь: доступны только исследовательские инструменты.',
       'Изучи кодовую базу, выдели существующие паттерны и ограничения, затем составь конкретный план реализации.',
@@ -87,7 +87,7 @@ export const BUILTIN_MODES: ModeDefinition[] = [
     builtin: true,
     source: 'builtin',
     icon: 'shield-check',
-    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'git', 'update_plan', 'load_skill', 'view_image', 'spawn_agent'],
+    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'git', 'update_plan', 'update_goal', 'load_skill', 'view_image', 'spawn_agent'],
     systemPrompt: [
       'Ты — CodesSkal в режиме «Ревью». Проверь изменения или указанную область кода как внимательный senior-ревьюер.',
       'Сначала посмотри git status/diff (или последние коммиты), затем читай достаточно контекста вокруг изменений. Не правь файлы.',
@@ -290,7 +290,34 @@ function readMcpConfigs(root: string, fallback?: Record<string, McpServerConfig>
     }
   }
   if (fallback) Object.assign(out, fallback);
+  // Claude Code plugins reference their installation directory and environment secrets in
+  // .mcp.json / mcp.json as ${CLAUDE_PLUGIN_ROOT}, ${PLUGIN_ROOT}, ${GITHUB_TOKEN}, etc.
+  // Resolve them when loading the plugin so bundled MCP servers start without manual editing.
+  for (const [id, cfg] of Object.entries(out)) out[id] = expandPluginMcpConfig(cfg, root);
   return out;
+}
+
+function expandPluginString(value: string, root: string): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name: string) => {
+    if (name === 'CLAUDE_PLUGIN_ROOT' || name === 'PLUGIN_ROOT' || name === 'CODESKAL_PLUGIN_ROOT') return root;
+    if (name === 'CLAUDE_PLUGIN_DATA' || name === 'PLUGIN_DATA') return path.join(root, '.plugin-data');
+    return process.env[name] ?? match;
+  });
+}
+
+function expandPluginMcpConfig(cfg: McpServerConfig, root: string): McpServerConfig {
+  const expand = (value: string) => expandPluginString(value, root);
+  const next: McpServerConfig = {
+    ...cfg,
+    ...(cfg.command ? { command: expand(cfg.command) } : {}),
+    ...(cfg.args ? { args: cfg.args.map(expand) } : {}),
+    ...(cfg.env ? { env: Object.fromEntries(Object.entries(cfg.env).map(([key, value]) => [key, expand(String(value))])) } : {}),
+    ...(cfg.url ? { url: expand(cfg.url) } : {}),
+    ...(cfg.headers ? { headers: Object.fromEntries(Object.entries(cfg.headers).map(([key, value]) => [key, expand(String(value))])) } : {}),
+    ...(cfg.cwd ? { cwd: expand(cfg.cwd) } : {}),
+    ...(cfg.bearerToken ? { bearerToken: expand(cfg.bearerToken) } : {}),
+  };
+  return next;
 }
 
 function normalizeHooks(input: unknown): Record<string, string[]> {
@@ -532,7 +559,11 @@ export function loadContext(cwd: string, config: AppConfig): LoadedContext {
     skills.push(...loaded.skills);
     commands.push(...loaded.commands);
     for (const mode of loaded.modes) modes.push(mode);
-    Object.assign(mcpServers, loaded.mcpServers);
+    for (const [id, cfg] of Object.entries(loaded.mcpServers)) {
+      // Keep an explicit config/project server intact; give the plugin's server a namespaced id instead.
+      const key = id in mcpServers ? `${manifest.id}-${id}` : id;
+      mcpServers[key] = cfg;
+    }
     if (loaded.instructions) instructions.push(`### Плагин ${manifest.name}\n${truncate(loaded.instructions, 12_000)}`);
     for (const [event, list] of Object.entries(loaded.hooks)) {
       for (const command of list) allHooks.push({ command: `__EVENT__:${event}::${command}`, pluginId: manifest.id });

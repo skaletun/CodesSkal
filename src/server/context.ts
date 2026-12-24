@@ -27,6 +27,8 @@ export interface AppRuntime {
   skaldeep: SkalDeepEngine;
   pendingApprovals: Map<string, PendingApproval>;
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
+  /** Injectable fetch used by the GitHub update checker (tests / custom mirrors). */
+  updateFetchImpl?: typeof fetch;
   reloadConfig(): AppConfig;
   close(): void;
 }
@@ -48,6 +50,7 @@ export interface CreateRuntimeOptions {
   storeFile?: string;
   appRoot?: string;
   adapterFactory?: ConstructorParameters<typeof SkalDeepEngine>[0]['adapterFactory'];
+  updateFetchImpl?: typeof fetch;
   computer?: ConstructorParameters<typeof SkalDeepEngine>[0]['computer'];
   marketplace?: MarketplaceService;
   config?: AppConfig;
@@ -69,6 +72,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
     marketplace,
     pendingApprovals: new Map<string, PendingApproval>(),
     adapterFactory: options.adapterFactory,
+    updateFetchImpl: options.updateFetchImpl,
     reloadConfig() {
       runtime.config = loadConfig();
       return runtime.config;

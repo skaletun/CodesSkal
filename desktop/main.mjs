@@ -1,6 +1,6 @@
 // CodesSkal desktop shell (Electron). Cross-platform: Windows, macOS, Linux.
 // The Node.js backend is started locally on an ephemeral port and the web studio is loaded in a native window.
-import { app, BrowserWindow, dialog, ipcMain, Menu, globalShortcut, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, globalShortcut, Notification, screen, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -12,6 +12,7 @@ const devRoot = path.resolve(__dirname, '..');
 const appRoot = app.isPackaged ? app.getAppPath() : devRoot;
 const serverScript = path.join(appRoot, 'dist', 'server.js');
 const iconPath = path.join(appRoot, 'desktop', 'icon.png');
+if (process.platform === 'win32') app.setAppUserModelId('com.codeskal.desktop');
 
 let mainWindow = null;
 let overlayWindow = null;
@@ -227,6 +228,30 @@ if (!gotLock) {
       return result.canceled ? null : result.filePaths[0] ?? null;
     });
     ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, url: serverUrl, packaged: app.isPackaged }));
+    ipcMain.handle('notify:show', (_event, payload) => {
+      try {
+        if (!Notification.isSupported()) return { ok: false, reason: 'unsupported' };
+        const title = String(payload?.title || 'CodesSkal').slice(0, 120);
+        const body = String(payload?.body || '').slice(0, 500);
+        const notice = new Notification({
+          title,
+          body,
+          icon: fs.existsSync(iconPath) ? iconPath : undefined,
+          silent: true,
+        });
+        notice.on('click', () => {
+          if (!mainWindow) return;
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          mainWindow.webContents.send('codeskal:navigate', '/');
+        });
+        notice.show();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+      }
+    });
     await boot();
     app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0 && serverProcess) {
