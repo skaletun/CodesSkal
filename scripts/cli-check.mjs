@@ -46,7 +46,7 @@ const results = [];
 const check = (name, ok, detail = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`); };
 try {
   let res = await run(['--version']);
-  check('cli --version', res.code === 0 && res.stdout.includes('CodesSkal 0.6.0'));
+  check('cli --version', res.code === 0 && res.stdout.includes('CodesSkal 0.6.1-latest.1'));
   res = await run(['run', '--mode', 'auto', 'Привет'], { env: { CODESKAL_HOME: path.join(tmp, 'empty-home') } });
   check('cli run reports missing API key clearly', res.code === 2 && res.stdout.includes('не готов') && res.stdout.includes('codeskal config set'), `exit ${res.code}`);
 

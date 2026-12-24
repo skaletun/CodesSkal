@@ -32,13 +32,13 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.6.0']);
+git(['commit', '-m', 'Aurora Notes 0.6.1-latest.1']);
 
 function mockDesktopSvg() {
   const width = 1280;
   const height = 720;
   const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.6.0'],
+    ['Сегодня', 'Собрать заметки по релизу 0.6.1-latest.1'],
     ['Идеи', 'Добавить экспорт в Markdown'],
     ['Покупки', 'Хлеб, кофе, зелёный чай'],
     ['Встреча', 'Обсудить парсер аргументов'],
@@ -73,7 +73,7 @@ function mockDesktopSvg() {
     <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
     <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
     <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.6.0</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.6.1-latest.1</text>
     <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
     <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
     <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>

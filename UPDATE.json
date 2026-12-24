@@ -1,17 +1,17 @@
 {
   "version": "0.6.1-latest.1",
   "channel": "latest",
-  "publishedAt": "2026-12-24T13:30:00Z",
+  "publishedAt": "2026-12-24T10:07:21.157Z",
   "notes": [
-    "Превью-канал после стабильного 0.6.0: свежие наработки из ветки dev-latest",
-    "Может содержать ошибки — для повседневной работы выбирайте канал Global",
-    "В этой ветке — исходники превью; ссылка «Скачать» ведёт на архив ветки dev-latest, готовый установщик превью появится после следующей сборки"
+    "Превью-сборка 0.6.1-latest.1: свежий установщик Windows из ветки dev-latest",
+    "Может содержать ошибки — для повседневной работы выбирайте стабильный канал Global (0.6.0)",
+    "Основано на коде 0.6.0; превью-канал обновляется раньше стабильного"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip",
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.6.1-latest.1/CodesSkal-Setup-0.6.1-latest.1-x64.exe",
     "linux": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip",
     "source": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.6.1-latest.1",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }
