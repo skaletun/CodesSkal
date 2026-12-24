@@ -32,13 +32,13 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.8.0']);
+git(['commit', '-m', 'Aurora Notes 0.8.2']);
 
 function mockDesktopSvg() {
   const width = 1280;
   const height = 720;
   const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.8.0'],
+    ['Сегодня', 'Собрать заметки по релизу 0.8.2'],
     ['Идеи', 'Добавить экспорт в Markdown'],
     ['Покупки', 'Хлеб, кофе, зелёный чай'],
     ['Встреча', 'Обсудить парсер аргументов'],
@@ -73,7 +73,7 @@ function mockDesktopSvg() {
     <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
     <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
     <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.8.0</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.8.2</text>
     <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
     <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
     <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
@@ -653,6 +653,70 @@ try {
   await page.locator('.deep-reset-btn').click();
   await page.waitForSelector('.deep-live-tag.status-stopped', { timeout: 5000 });
   check('Stop ends continuous SkalDeep', (await page.locator('.deep-live-tag.status-stopped').count()) === 1);
+
+  // Interactive overlay served by the real backend: voice runtime, HUD controls, idle wake pill and voice-driven approval.
+  {
+    const overlay = await context.newPage();
+    const overlayErrors = [];
+    overlay.on('pageerror', (e) => overlayErrors.push(String(e)));
+    await overlay.goto(base + '/overlay.html', { waitUntil: 'domcontentloaded' });
+    await overlay.waitForFunction(() => typeof window.SkalDeepVoice === 'function' && typeof window.SkalDeepSpeech === 'function' && document.querySelectorAll('#hud button').length >= 7, null, { timeout: 8000 });
+    // The browser preview has no Electron preload; in the desktop app the same calls go through codeskalDesktop IPC.
+    await overlay.evaluate(() => { if (!window.codeskalDesktop) window.__overlayInteractivity = []; window.codeskalDesktop = { isDesktop: false, setOverlayInteractive: (v) => { (window.__overlayInteractivity = window.__overlayInteractivity || []).push(v); } }; });
+    check('overlay exposes voice runtime, HUD controls and interactive bridge', overlayErrors.length === 0 && (await overlay.locator('#hud .hud-controls button').count()) >= 4 && (await overlay.locator('#approvalRow button').count()) === 3);
+    const iconBox = await overlay.evaluate(() => {
+      document.body.classList.add('is-active');
+      const el = document.querySelector('#micBtn svg'); el.style.width = ''; el.style.height = '';
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    });
+    check('HUD icons keep their 16px size (no global SVG stretching bug)', iconBox.width >= 14 && iconBox.width <= 20 && iconBox.height >= 14 && iconBox.height <= 20, JSON.stringify(iconBox));
+    await overlay.evaluate(() => { document.body.classList.remove('is-active'); document.body.classList.add('is-lit', 'is-wake'); document.getElementById('wake').style.display = 'inline-flex'; });
+    await overlay.evaluate(() => { document.body.classList.remove('is-active'); });
+    const wakeBox = await overlay.locator('#wake').boundingBox();
+    check('idle overlay pill is a real command bar with text input and mic toggle', !!wakeBox && wakeBox.width > 400 && wakeBox.height >= 40 && (await overlay.locator('#wakeInput').isVisible()) && (await overlay.locator('#wakeSend').isVisible()) && (await overlay.locator('#wakeMic').isVisible()), JSON.stringify(wakeBox));
+    // Background SSE state pushes the HUD when a task waits for confirmation.
+    await page.locator('.sidebar-link', { hasText: 'SkalDeep' }).click();
+    await page.waitForSelector('.deep-page');
+    await page.locator('.deep-mode-btn', { hasText: 'Действие' }).click();
+    await page.waitForFunction(() => document.querySelector('.deep-mode-btn.is-active')?.textContent?.includes('Действие'), null, { timeout: 5000 });
+    // The previous reset leaves a stopped state. Switch to a fresh non-continuous run from API for deterministic overlay check.
+    await api('/api/skaldeep/reset', 'POST', {});
+    await api('/api/skaldeep/start', 'POST', { goal: 'Отправь сообщение «Готово»', voice: false, continuous: false });
+    await overlay.waitForFunction(() => document.body.classList.contains('is-active') && document.getElementById('approvalRow')?.classList.contains('is-visible'), null, { timeout: 10000 });
+    check('overlay HUD shows live task, caption and approval buttons from SSE', (await overlay.locator('#hudStatus').innerText()).includes('Ждёт подтверждения') && (await overlay.locator('#hudGoal').innerText()).includes('Отправь сообщение') && (await overlay.locator('#captionText').innerText()).includes('ENTER') && (await overlay.locator('#approveBtn').isVisible()));
+    // Approve directly from the overlay.
+    await overlay.locator('#approveBtn').click();
+    let afterOverlayApprove = { state: { status: 'unknown', verification: undefined } };
+    for (let i = 0; i < 60; i++) {
+      afterOverlayApprove = await api('/api/skaldeep/state');
+      if (['done', 'error', 'stopped'].includes(afterOverlayApprove.state.status)) break;
+      await overlay.waitForTimeout(150);
+    }
+    await overlay.waitForFunction(() => !document.body.classList.contains('is-active'), null, { timeout: 5000 });
+    check('overlay HUD shows completion status after approval', (await overlay.locator('#hudStatus').innerText()).includes('Готово'));
+    check('approving in overlay drives the engine to completion', afterOverlayApprove.state.status === 'done' && afterOverlayApprove.state.verification?.status === 'verified', 'status=' + afterOverlayApprove.state.status);
+    // Pause/resume/stop buttons wired to real endpoints while active.
+    await api('/api/skaldeep/reset', 'POST', {});
+    await api('/api/skaldeep/start', 'POST', { goal: 'Открой окно новой заметки в Aurora Notes', voice: false, continuous: false });
+    await overlay.waitForFunction(() => document.getElementById('hudStatus')?.textContent?.includes('Действует'), null, { timeout: 10000 });
+    await overlay.locator('#pauseBtn').click();
+    await overlay.waitForFunction(() => document.getElementById('hudStatus')?.textContent?.includes('Пауза'), null, { timeout: 5000 });
+    check('overlay pause button pauses the real run', (await api('/api/skaldeep/state')).state.status === 'paused');
+    await overlay.locator('#pauseBtn').click();
+    await overlay.waitForFunction(() => !document.getElementById('hudStatus')?.textContent?.includes('Пауза'), null, { timeout: 5000 });
+    await overlay.locator('#stopBtn').click();
+    await overlay.waitForFunction(() => !document.body.classList.contains('is-active'), null, { timeout: 5000 });
+    check('overlay stop button ends the run', (await api('/api/skaldeep/state')).state.status === 'stopped');
+    // Idle wake pill command bar: typing a goal and pressing Enter starts SkalDeep.
+    await overlay.evaluate(() => { document.getElementById('wakeInput').value = 'Открой окно новой заметки в Aurora Notes'; });
+    await overlay.locator('#wakeInput').press('Enter');
+    await overlay.waitForFunction(() => document.querySelectorAll('.deep-step').length >= 1 || document.getElementById('hudStatus')?.textContent?.includes('Действует'), null, { timeout: 10000 });
+    const wakeStarted = await api('/api/skaldeep/state');
+    check('text command from idle overlay starts a real SkalDeep run', wakeStarted.state.status !== 'idle' && wakeStarted.state.goal.includes('Aurora Notes'), 'status=' + wakeStarted.state.status);
+    await api('/api/skaldeep/stop', 'POST', {});
+    await overlay.close();
+  }
 
   // Marketplace: browse, search, inspect, install and uninstall MCP servers, skills and plugins.
   await page.locator('.sidebar-link', { hasText: 'Маркетплейс' }).click();

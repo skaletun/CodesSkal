@@ -27,13 +27,19 @@
       this.opts = Object.assign({
         lang: 'ru-RU',
         sttUrl: '/api/stt/transcribe',
-        silenceMs: 720,
-        maxSegmentMs: 13000,
-        minSegmentMs: 320,
-        threshold: 0.016,
+        silenceMs: 850,
+        maxSegmentMs: 12000,
+        minSegmentMs: 380,
+        threshold: 0.02,
+        sttTimeoutMs: 35000,
+        maxQueue: 2,
+        bargeIn: true,
+        bargeThreshold: 0.085,
       }, options || {});
       this.running = false;
       this.paused = false;
+      this.speaking = false;
+      this.bargeFrames = 0;
       this.recording = false;
       this.discardCurrent = false;
       this.stream = null;
@@ -42,13 +48,16 @@
       this.analyser = null;
       this.buffer = null;
       this.recorder = null;
-      this.chunks = [];
       this.queue = [];
       this.processing = false;
       this.speechFrames = 0;
-      this.noiseFloor = 0.006;
+      this.noiseFloor = 0.005;
+      this.thresholdNow = 0.02;
       this.voiceTime = 0;
       this.segmentStart = 0;
+      this.segmentPeak = 0;
+      this.segmentVoiceFrames = 0;
+      this.segmentFrames = 0;
       this.timer = null;
       this.state = 'idle';
       this.lastError = '';
@@ -56,6 +65,10 @@
       this.level = 0;
       this.generation = 0;
       this.startPromise = null;
+      this.calibrating = false;
+      this.calibrationStart = 0;
+      this.calibrationSamples = [];
+      this.sttAbort = null;
     }
 
     static isSupported() {
@@ -67,7 +80,7 @@
     }
 
     _emitState() {
-      try { if (this.opts.onStateChange) this.opts.onStateChange({ state: this.state, level: this.level, error: this.lastError }); } catch (e) { /* ignore */ }
+      try { if (this.opts.onStateChange) this.opts.onStateChange({ state: this.state, level: this.level, error: this.lastError, transcribing: this.processing }); } catch (e) { /* ignore */ }
     }
 
     async start() {
@@ -82,7 +95,7 @@
       this.startPromise = (async () => {
         try {
           try {
-            this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+            this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 } });
           } catch (first) {
             if (first && (first.name === 'OverconstrainedError' || first.name === 'TypeError')) {
               this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -97,15 +110,22 @@
           this.source = this.audioContext.createMediaStreamSource(this.stream);
           this.analyser = this.audioContext.createAnalyser();
           this.analyser.fftSize = 1024;
-          this.analyser.smoothingTimeConstant = 0.35;
+          this.analyser.smoothingTimeConstant = 0.3;
           this.source.connect(this.analyser);
           this.buffer = new Float32Array(this.analyser.fftSize);
+          this.generation++;
           this.running = true;
           this.paused = false;
+          this.recording = false;
+          this.processing = false;
+          this.queue = [];
           this.speechFrames = 0;
-          this.noiseFloor = 0.006;
-          this.state = 'listening';
+          this.noiseFloor = 0.005;
+          this.calibrationSamples = [];
+          this.calibrationStart = nowCheck();
+          this.calibrating = true;
           this.lastError = '';
+          this.state = 'listening';
           this._emitState();
           var self = this;
           this.timer = global.setInterval(function () { self._tick(); }, 55);
@@ -123,6 +143,7 @@
     }
 
     _releaseStream() {
+      try { if (this.sttAbort) { this.sttAbort.abort(); this.sttAbort = null; } } catch (e) { /* ignore */ }
       try { if (this.recorder && this.recorder.state !== 'inactive') { this.discardCurrent = true; this.recorder.stop(); } } catch (e) { /* ignore */ }
       this.recorder = null;
       this.recording = false;
@@ -140,27 +161,41 @@
       if (this.timer !== null) { try { global.clearInterval(this.timer); } catch (e) { /* ignore */ } this.timer = null; }
       var wasState = this.state;
       this.state = 'idle';
+      this.calibrating = false;
       this.queue = [];
       this.recording = false;
+      this.processing = false;
       this.speechFrames = 0;
+      this.speaking = false;
+      this.bargeFrames = 0;
       this.level = 0;
       this._releaseStream();
       if (wasState !== 'idle') this._emitState();
     }
 
-    setPaused(value) {
+    /** Backward-compatible alias used by older clients. */
+    setPaused(value) { this.setSpeaking(!!value); }
+
+    /**
+     * Narration state. While SkalDeep speaks, the microphone stays monitored for a clearly louder,
+     * sustained human voice (barge-in). Saying “стоп”, “пауза” or a new instruction interrupts the
+     * voice immediately and starts capturing that phrase without any extra button press.
+     */
+    setSpeaking(value) {
       var next = !!value;
-      if (this.paused === next) return;
-      this.paused = next;
+      if (this.speaking === next) return;
+      this.speaking = next;
+      this.bargeFrames = 0;
       this.speechFrames = 0;
-      if (this.paused) {
+      if (next) {
         if (this.recording) { this.discardCurrent = true; this._stopSegment(true); }
         if (this.running) { this.state = 'listening'; this._emitState(); }
       } else {
-        this.noiseFloor = 0.006;
-        this.voiceTime = 0;
-        this.segmentStart = 0;
-        if (this.running && !this.processing && !this.recording) { this.state = 'listening'; this._emitState(); }
+        // Narration finished naturally: recalibrate briefly so trailing echo is not taken for speech.
+        this.calibrationSamples = [];
+        this.calibrationStart = nowCheck();
+        this.calibrating = true;
+        if (this.running && !this.recording && !this.processing) { this.state = 'listening'; this._emitState(); }
       }
     }
 
@@ -172,24 +207,60 @@
         for (var i = 0; i < this.buffer.length; i++) sum += this.buffer[i] * this.buffer[i];
         var rms = Math.sqrt(sum / this.buffer.length);
         this.level = rms;
-        var threshold = Math.max(this.opts.threshold, this.noiseFloor * 3.1);
-        var now = (global.performance && performance.now) ? performance.now() : Date.now();
+        var now = nowCheck();
+        if (this.speaking) {
+          // Echo-cancelled TTS playback is much quieter than a close human voice. Require a strong,
+          // sustained signal so SkalDeep does not interrupt itself on its own narration.
+          if (this.opts.bargeIn !== false) {
+            var bargeLevel = Math.max(this.opts.bargeThreshold || 0.085, this.noiseFloor * 4 + 0.03);
+            if (rms > bargeLevel) this.bargeFrames++; else this.bargeFrames = Math.max(0, this.bargeFrames - 2);
+            if (this.bargeFrames >= 9) {
+              this.bargeFrames = 0;
+              this.speaking = false;
+              try { if (this.opts.onBargeIn) this.opts.onBargeIn(); } catch (e) { /* ignore */ }
+              this.speechFrames = 2;
+              this.calibrating = false;
+              this._startSegment(now, Math.max(this.opts.threshold, this.noiseFloor * 1.9 + 0.008));
+            }
+          }
+          return;
+        }
+        if (this.calibrating) {
+          this.calibrationSamples.push(rms);
+          if (this.calibrationSamples.length >= 7 || now - this.calibrationStart >= 420) {
+            var sorted = this.calibrationSamples.slice().sort(function (a, b) { return a - b; });
+            var low = sorted[Math.floor(sorted.length * 0.35)] || sorted[0] || rms;
+            // Use a low percentile as the ambient floor, clamping so a loud start does not deafen the VAD.
+            this.noiseFloor = Math.max(0.0025, Math.min(0.12, low * 1.15));
+            this.calibrating = false;
+          }
+          return;
+        }
+        var threshold = Math.max(this.opts.threshold, this.noiseFloor * 1.9 + 0.008);
+        this.thresholdNow = threshold;
         if (!this.recording) {
           if (rms < threshold) {
-            this.noiseFloor = this.noiseFloor * 0.93 + rms * 0.07;
+            this.noiseFloor = this.noiseFloor * 0.94 + Math.max(0.001, Math.min(rms, threshold * 0.8)) * 0.06;
             this.speechFrames = Math.max(0, this.speechFrames - 1);
           } else {
             this.speechFrames++;
-            if (this.speechFrames >= 2) this._startSegment(now);
+            if (this.speechFrames >= 3) this._startSegment(now, threshold);
           }
         } else {
-          if (rms > threshold * 0.62) this.voiceTime = now;
-          if (now - this.voiceTime >= this.opts.silenceMs || now - this.segmentStart >= this.opts.maxSegmentMs) this._stopSegment(false);
+          this.segmentFrames++;
+          if (rms > this.segmentPeak) this.segmentPeak = rms;
+          if (rms > threshold * 0.82 || rms > this.noiseFloor * 1.5) {
+            this.segmentVoiceFrames++;
+            this.voiceTime = now;
+          }
+          if (now - this.voiceTime >= this.opts.silenceMs || now - this.segmentStart >= this.opts.maxSegmentMs) {
+            this._stopSegment(false);
+          }
         }
       } catch (e) { /* never let one bad audio frame stop continuous listening */ }
     }
 
-    _startSegment(now) {
+    _startSegment(now, threshold) {
       if (!this.running || this.recording || !this.stream) return;
       var mime = pickMime();
       var self = this;
@@ -200,12 +271,16 @@
       } catch (e) {
         try { recorder = new MediaRecorder(this.stream); } catch (e2) { this.lastError = errorText(e2); return; }
       }
-      this.chunks = collector;
       this.recorder = recorder;
+      this.collector = collector;
       this.recording = true;
       this.discardCurrent = false;
-      this.segmentStart = now || Date.now();
+      this.segmentStart = now || nowCheck();
       this.voiceTime = this.segmentStart;
+      this.segmentPeak = 0;
+      this.segmentVoiceFrames = 0;
+      this.segmentFrames = 0;
+      this.thresholdNow = threshold || this.opts.threshold;
       this.state = 'speech';
       this._emitState();
       recorder.ondataavailable = function (event) { if (event.data && event.data.size > 0) collector.push(event.data); };
@@ -215,18 +290,29 @@
         if (self.running) { self.state = 'listening'; self._emitState(); }
       };
       recorder.onstop = function () {
-        var discard = self.discardCurrent;
+        var wasDiscard = self.discardCurrent;
         self.discardCurrent = false;
         self.recording = false;
         if (self.recorder === recorder) self.recorder = null;
-        if (discard || !self.running) return;
+        var elapsed = nowCheck() - self.segmentStart;
+        var peak = self.segmentPeak;
+        var voiced = self.segmentVoiceFrames;
+        var threshold = self.thresholdNow || self.opts.threshold;
+        self.segmentPeak = 0;
+        self.segmentVoiceFrames = 0;
+        self.segmentFrames = 0;
+        if (wasDiscard || !self.running) return;
         var type = recorder.mimeType || mime || 'audio/webm';
         var blob = new Blob(collector, { type: type });
-        var elapsed = (nowCheck()) - self.segmentStart;
-        if (blob.size < 500 || elapsed < self.opts.minSegmentMs) {
-          if (!self.processing) { self.state = 'listening'; self._emitState(); }
+        var strongSpeech = peak >= threshold * 1.08 && voiced >= 2 && elapsed >= self.opts.minSegmentMs && blob.size >= 800;
+        if (!strongSpeech) {
+          // Steady room noise crossed the low threshold but never looked like speech. Raise the
+          // ambient floor slightly and do NOT send it to Whisper (prevents endless "Распознаю…").
+          self.noiseFloor = Math.min(0.12, self.noiseFloor * 0.82 + Math.min(peak, threshold * 1.25) * 0.18);
+          if (!self.processing && !self.recording) { self.state = 'listening'; self._emitState(); }
           return;
         }
+        if (self.queue.length >= (self.opts.maxQueue || 2)) self.queue.shift();
         self.queue.push(blob);
         self._processQueue();
       };
@@ -234,6 +320,8 @@
         this.recording = false;
         this.recorder = null;
         this.lastError = errorText(e);
+        this.state = 'listening';
+        this._emitState();
       }
     }
 
@@ -253,28 +341,45 @@
       if (this.processing) return;
       this.processing = true;
       var self = this;
+      var myGeneration = this.generation;
       (async function () {
-        while (self.running && self.queue.length) {
+        while (self.running && myGeneration === self.generation && self.queue.length) {
           var blob = self.queue.shift();
           if (!self.recording) { self.state = 'transcribing'; self._emitState(); }
+          var controller = new AbortController();
+          self.sttAbort = controller;
+          var timer = setTimeout(function () { try { controller.abort(); } catch (e) { /* ignore */ } }, self.opts.sttTimeoutMs || 35000);
           try {
-            var response = await fetch(self.opts.sttUrl || '/api/stt/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
+            var response = await fetch(self.opts.sttUrl || '/api/stt/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob, signal: controller.signal });
             var data = await response.json().catch(function () { return {}; });
             if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : (data.error && data.error.message) || ('STT HTTP ' + response.status));
             var text = String(data.text || '').replace(/\s+/g, ' ').trim();
-            if (text && self.running) {
-              self.lastText = text;
-              if (!self.recording) { self.state = 'listening'; self._emitState(); }
-              try { if (self.opts.onFinal) self.opts.onFinal(text); } catch (e) { /* ignore handler errors */ }
+            if (self.running && myGeneration === self.generation) {
+              if (text) {
+                self.lastText = text;
+                if (!self.recording) self.state = 'listening';
+                self._emitState();
+                try { if (self.opts.onFinal) self.opts.onFinal(text); } catch (e) { /* ignore handler errors */ }
+              } else if (!self.recording) {
+                self.state = 'listening';
+                self._emitState();
+              }
             }
           } catch (error) {
-            self.lastError = String(error && error.message || error);
-            try { if (self.opts.onError) self.opts.onError(self.lastError); } catch (e) { /* ignore */ }
-            if (self.running && !self.recording) { self.state = 'listening'; self._emitState(); }
+            if (self.running && myGeneration === self.generation) {
+              self.lastError = error && error.name === 'AbortError' ? 'распознавание речи не ответило вовремя' : String(error && error.message || error);
+              try { if (self.opts.onError) self.opts.onError(self.lastError); } catch (e) { /* ignore */ }
+              if (!self.recording) { self.state = 'listening'; self._emitState(); }
+            }
+          } finally {
+            clearTimeout(timer);
+            if (self.sttAbort === controller) self.sttAbort = null;
           }
         }
-        self.processing = false;
-        if (self.running && !self.recording && self.state === 'transcribing') { self.state = 'listening'; self._emitState(); }
+        if (myGeneration === self.generation) {
+          self.processing = false;
+          if (self.running && !self.recording && self.state === 'transcribing') { self.state = 'listening'; self._emitState(); }
+        }
       })();
     }
   }
@@ -317,7 +422,7 @@
 
   class SkalDeepSpeech {
     constructor(options) {
-      this.opts = Object.assign({ lang: 'ru-RU', ttsUrl: '/api/tts', maxChars: 380 }, options || {});
+      this.opts = Object.assign({ lang: 'ru-RU', ttsUrl: '/api/tts', maxChars: 320, playbackTimeoutMs: 22000, ttsTimeoutMs: 20000 }, options || {});
       this.enabled = true;
       this.queue = [];
       this.playing = false;
@@ -326,9 +431,17 @@
       this.currentAudio = null;
       this.currentUrl = null;
       this.lang = this.opts.lang;
+      this.failures = 0;
+      this.ttsBroken = false;
+      this.finishCurrent = null;
     }
     setLanguage(lang) { this.lang = lang || 'ru-RU'; this.opts.lang = this.lang; }
-    setEnabled(enabled) { this.enabled = !!enabled; if (!this.enabled) this.stop(); }
+    setEnabled(enabled) {
+      var next = !!enabled;
+      if (!next) this.stop();
+      else if (!this.enabled && this.ttsBroken) { this.ttsBroken = false; this.failures = 0; }
+      this.enabled = next;
+    }
     _setSpeaking(value) {
       if (this.speaking === value) return;
       this.speaking = value;
@@ -336,11 +449,12 @@
     }
     speak(text) {
       if (!this.enabled) return;
-      var parts = splitForSpeech(text, this.opts.maxChars || 380);
+      var parts = splitForSpeech(text, this.opts.maxChars || 320);
       if (!parts.length) return;
       for (var i = 0; i < parts.length; i++) this.queue.push(parts[i]);
       if (!this.playing) this._next();
     }
+    /** Stop narration immediately (also used for barge-in: the user spoke over SkalDeep). */
     stop() {
       this.generation++;
       this.queue = [];
@@ -348,6 +462,8 @@
       if (this.currentAudio) { try { this.currentAudio.pause(); } catch (e) { /* ignore */ } this.currentAudio = null; }
       if (this.currentUrl) { try { URL.revokeObjectURL(this.currentUrl); } catch (e) { /* ignore */ } this.currentUrl = null; }
       try { if (global.speechSynthesis) global.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+      var finish = this.finishCurrent; this.finishCurrent = null;
+      if (finish) { try { finish(); } catch (e) { /* ignore */ } }
       this._setSpeaking(false);
     }
     async _next() {
@@ -357,30 +473,53 @@
       this.playing = true;
       this._setSpeaking(true);
       var myGeneration = this.generation;
+      var self = this;
       var ok = false;
+      var fallbackReason = '';
       try {
-        var response = await fetch(this.opts.ttsUrl || '/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: text, lang: this.lang }) });
-        if (!response.ok) throw new Error('TTS HTTP ' + response.status);
-        var blob = await response.blob();
-        if (myGeneration !== this.generation) return;
-        var url = URL.createObjectURL(blob);
-        this.currentUrl = url;
-        var audio = new Audio(url);
-        this.currentAudio = audio;
-        await new Promise(function (resolve, reject) {
-          var settled = false;
-          var done = function (okPlay) { if (settled) return; settled = true; if (okPlay) resolve(); else reject(new Error('audio playback failed')); };
-          audio.onended = function () { done(true); };
-          audio.onerror = function () { done(false); };
+        if (!this.ttsBroken) {
           try {
-            var promise = audio.play();
-            if (promise && promise.then) promise.catch(function () { done(false); });
-          } catch (e) { done(false); }
-          setTimeout(function () { if (audio.ended) done(true); }, Math.max(4000, Math.min(120000, text.length * 160 + 2500)));
-        });
-        ok = true;
-      } catch (e) {
-        ok = false;
+            var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            var abortTimer = controller ? setTimeout(function () { try { controller.abort(); } catch (e) { /* ignore */ } }, this.opts.ttsTimeoutMs || 20000) : null;
+            var response;
+            try {
+              response = await fetch(this.opts.ttsUrl || '/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: text, lang: this.lang }), ...(controller ? { signal: controller.signal } : {}) });
+            } finally { if (abortTimer) clearTimeout(abortTimer); }
+            if (response.status === 503) this.ttsBroken = true; // no system voices on this machine: skip the network next time
+            if (!response.ok) throw new Error('TTS HTTP ' + response.status);
+            var blob = await response.blob();
+            if (myGeneration !== this.generation) return;
+            if (!blob || blob.size < 40) throw new Error('empty TTS audio');
+            var url = URL.createObjectURL(blob);
+            this.currentUrl = url;
+            var audio = new Audio(url);
+            audio.preload = 'auto';
+            this.currentAudio = audio;
+            await new Promise(function (resolve, reject) {
+              var settled = false;
+              var finish = function (success) { if (settled) return; settled = true; clearTimeout(timer); self.finishCurrent = null; if (self.currentAudio === audio) { try { audio.pause(); } catch (e) { /* ignore */ } } if (success) resolve(); else reject(new Error('audio playback failed')); };
+              self.finishCurrent = function () { finish(false); };
+              audio.onended = function () { finish(true); };
+              audio.onerror = function () { finish(false); };
+              var timer = setTimeout(function () {
+                // Data loaded but playback never started (autoplay/audio device issue): treat as failure.
+                // A genuinely long clip keeps playing until 'ended'.
+                if (!audio.ended && audio.currentTime < 0.05) finish(false);
+                else if (!audio.ended) { audio.onended = function () { finish(true); }; }
+              }, Math.max(2500, Math.min(4500, text.length * 45)));
+              try {
+                var promise = audio.play();
+                if (promise && promise.then) promise.catch(function () { finish(false); });
+              } catch (e) { finish(false); }
+            });
+            this.failures = 0;
+            ok = true;
+          } catch (e) {
+            this.failures++;
+            fallbackReason = String(e && e.message || e);
+            if (this.failures >= 3) this.ttsBroken = true;
+          }
+        }
       } finally {
         if (this.currentAudio) { try { this.currentAudio.pause(); } catch (e) { /* ignore */ } this.currentAudio = null; }
         if (this.currentUrl) { try { URL.revokeObjectURL(this.currentUrl); } catch (e) { /* ignore */ } this.currentUrl = null; }
@@ -392,7 +531,7 @@
       if (myGeneration !== this.generation) return;
       this.playing = false;
       if (this.queue.length && this.enabled) this._next();
-      else this._setSpeaking(false);
+      else { this.playing = false; this._setSpeaking(false); }
     }
     _browserSpeak(text, generation) {
       var self = this;
@@ -410,12 +549,16 @@
           for (var i = 0; i < voices.length; i++) { if (String(voices[i].lang || '').toLowerCase().indexOf(prefix) === 0) { voice = voices[i]; break; } }
           if (voice) utterance.voice = voice;
           var settled = false;
-          var finish = function () { if (settled) return; settled = true; resolve(); };
+          var finish = function () { if (settled) return; settled = true; self.finishCurrent = null; resolve(); };
+          self.finishCurrent = finish;
           utterance.onend = finish; utterance.onerror = finish;
-          setTimeout(finish, Math.max(4000, Math.min(25000, text.length * 130)));
+          setTimeout(finish, Math.max(4000, Math.min(28000, text.length * 140)));
           try { synth.resume(); } catch (e) { /* ignore */ }
           synth.speak(utterance);
-          var check = setInterval(function () { if (generation !== self.generation) { clearInterval(check); try { synth.cancel(); } catch (e) { /* ignore */ } finish(); } }, 150);
+          var timer = setInterval(function () {
+            if (generation !== self.generation) { clearInterval(timer); try { synth.cancel(); } catch (e) { /* ignore */ } finish(); }
+            else if (!synth.speaking && !synth.pending) { clearInterval(timer); finish(); }
+          }, 180);
         } catch (e) { resolve(); }
       });
     }

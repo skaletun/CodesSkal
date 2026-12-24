@@ -15,6 +15,8 @@ export interface SpeechResult {
   error?: string;
 }
 
+let ttsQueue: Promise<unknown> = Promise.resolve();
+
 function cleanForSpeech(text: string): string {
   return text
     .replace(/```[\s\S]*?```/g, ' ')
@@ -105,7 +107,15 @@ async function commandExists(command: string): Promise<boolean> {
  * Offline system text-to-speech. Windows uses SAPI (System.Speech, WAV), macOS uses say,
  * Linux uses espeak-ng/espeak. Results are cached in the CodesSkal artifacts directory.
  */
-export async function synthesizeSpeech(text: string, options: { lang?: string; enabled?: boolean } = {}): Promise<SpeechResult> {
+export function synthesizeSpeech(text: string, options: { lang?: string; enabled?: boolean } = {}): Promise<SpeechResult> {
+  // Voices such as SAPI share one process-wide state. Serialize synthesis requests so two
+  // overlapping narrations can never select voices/overwrite the output of each other.
+  const run = ttsQueue.then(() => synthesizeSpeechNow(text, options), () => synthesizeSpeechNow(text, options));
+  ttsQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function synthesizeSpeechNow(text: string, options: { lang?: string; enabled?: boolean } = {}): Promise<SpeechResult> {
   const clean = cleanForSpeech(text);
   if (!clean) return { ok: false, error: 'Пустой текст для озвучивания.' };
   if (options.enabled === false) return { ok: false, error: 'Озвучивание отключено.' };

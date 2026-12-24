@@ -689,17 +689,33 @@ export async function transcribeAudioLocal(file: string, stt: ResolvedStt, confi
   const modelId = stt.localModel || 'onnx-community/whisper-tiny';
   const transcriber = await loadLocalTranscriber(modelId);
   const language = stt.language?.trim().toLowerCase();
-  const languageName = language === 'ru' ? 'russian' : language === 'en' ? 'english' : language || undefined;
+  const languageNames: Record<string, string> = { ru: 'russian', en: 'english', de: 'german', fr: 'french', es: 'spanish', it: 'italian', pt: 'portuguese', zh: 'chinese', ja: 'japanese', ko: 'korean', uk: 'ukrainian', tr: 'turkish', pl: 'polish', nl: 'dutch', ar: 'arabic', hi: 'hindi' };
+  const languageName = language ? (languageNames[language] || language) : undefined;
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  const output = await transcriber(samples, {
-    task: 'transcribe',
-    ...(languageName ? { language: languageName } : {}),
-    chunk_length_s: 30,
-    stride_length_s: 5,
-    return_timestamps: false,
-  });
-  const text = Array.isArray(output) ? output.map((part) => part.text ?? '').join(' ') : output.text ?? '';
-  return text.trim();
+  // Short microphone utterances (< 20 s) are faster and more accurate without the 30-second
+  // sliding-window padding Whisper otherwise has to process on every tiny clip. Longer files
+  // keep windowing so memory stays bounded.
+  const durationSec = samples.length / 16000;
+  const decode = async (opts: Record<string, unknown>): Promise<string> => {
+    const output = await (transcriber as unknown as (input: Float32Array, options: Record<string, unknown>) => Promise<{ text?: string } | Array<{ text?: string }>>)(samples, opts);
+    return (Array.isArray(output) ? output.map((part) => part?.text ?? '').join(' ') : output?.text ?? '').trim();
+  };
+  const maxTokens = Math.min(448, Math.max(48, Math.ceil(durationSec * 4.5) + 24));
+  // hallucination_silence_threshold / no_speech handling: tiny whisper often invents "[MUSIC]",
+  // "[BLANK_AUDIO]" or subtitle credits on silence/noise. Those are not user speech.
+  const junk = /^(\[?(music|blank_audio|silence|noise|applause|laughter|inaudible|no speech|sound effects?|musique|música)[\]\s.!?…]*|\(?(music|blank audio|silence|applause|laughter|inaudible)\)?|субтитры.*|продолжение следует\.?)$/i;
+  const clean = (raw: string): string => raw.replace(/\s+/g, ' ').replace(/\[(music|blank_audio|inaudible|silence|applause|laughter)\]|\((music|blank_audio|inaudible|silence|applause|laughter)\)/gi, ' ').replace(/\s+/g, ' ').trim();
+  const cleanRules = { task: 'transcribe', ...(languageName ? { language: languageName } : {}), return_timestamps: false, max_new_tokens: maxTokens } as const;
+  let text = '';
+  try {
+    text = clean(await decode(durationSec <= 24 ? cleanRules : { ...cleanRules, chunk_length_s: 30, stride_length_s: 5 }));
+  } catch (first) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    // Older/alternate models may not support max_new_tokens: retry with the basic schema.
+    text = clean(await decode({ task: 'transcribe', ...(languageName ? { language: languageName } : {}), return_timestamps: false }));
+  }
+  if (junk.test(text)) return '';
+  return text;
 }
 
 export async function transcribeAudio(file: string, stt: ResolvedStt, signal?: AbortSignal, config?: AppConfig): Promise<string> {

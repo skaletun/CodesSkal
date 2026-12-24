@@ -44,6 +44,24 @@ export class ComputerController {
     return { width: await nut.screen.width(), height: await nut.screen.height() };
   }
 
+  /**
+   * Foreground window title, when the OS exposes it. Helps the planner stay oriented after a
+   * step changed focus. Never includes window contents; failures are silently ignored.
+   */
+  async activeWindowTitle(): Promise<string | undefined> {
+    try {
+      const nut = await loadNut();
+      const getter = (nut as unknown as { getActiveWindow?: () => Promise<{ title?: unknown }> }).getActiveWindow;
+      if (!getter) return undefined;
+      const win = await getter.call(nut);
+      const title = await Promise.resolve(win?.title);
+      const value = typeof title === 'string' ? title.trim() : '';
+      return value ? value.slice(0, 140) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Capture the primary display and encode it as a compact JPEG plus a data URL for the UI. */
   async capture(options: { maxWidth?: number; quality?: number } = {}): Promise<ScreenCapture> {
     const nut = await loadNut();
