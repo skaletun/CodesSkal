@@ -43,8 +43,8 @@ CodesSkal — настольное приложение для работы с �
 |---|---|---|
 | **Windows 10/11 x64** | [Установщик CodesSkal 0.8.3](https://github.com/skaletun/CodesSkal/releases/download/v0.8.3/CodesSkal-Setup-0.8.3-x64.exe) | 254,9 МБ |
 | Windows x64 | [Портативная версия 0.8.3](https://github.com/skaletun/CodesSkal/releases/download/v0.8.3/CodesSkal-Portable-0.8.3-x64.exe) — без установки | 225,8 МБ |
-| **Linux x64** | [AppImage 0.8.3](https://github.com/skaletun/CodesSkal/releases/download/v0.8.3/CodesSkal-0.8.3-linux-x86_64.AppImage) | 266,9 МБ |
-| Linux x64 | [.deb пакет 0.8.3](https://github.com/skaletun/CodesSkal/releases/download/v0.8.3/CodesSkal-0.8.3-linux-amd64.deb) | 224,7 МБ |
+| **Linux x64** | AppImage и .deb — в [стабильной версии 0.8.2](https://github.com/skaletun/CodesSkal/releases/tag/v0.8.2); Linux-сборка 0.8.3 появится в ближайшем обновлении | — |
+
 | macOS | Собирается автоматически для Apple Silicon и Intel | — |
 
 Хотите первым пробовать новое? Скачайте [превью 0.8.4-latest.1 для Windows](https://github.com/skaletun/CodesSkal/releases/tag/v0.8.4-latest.1). Оно может содержать ошибки — для повседневной работы выбирайте стабильную 0.8.3.
@@ -65,8 +65,8 @@ CodesSkal — настольное приложение для работы с �
 
 ### Linux
 
-- **AppImage:** сделайте файл исполняемым (`chmod +x CodesSkal-0.8.3-linux-x86_64.AppImage`) и запустите двойным щелчком.
-- **.deb:** установите через менеджер пакетов или командой `sudo apt install ./CodesSkal-0.8.3-linux-amd64.deb`.
+
+
 
 ## С чего начать
 
