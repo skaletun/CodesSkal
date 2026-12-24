@@ -1,18 +1,18 @@
 {
-  "version": "0.7.1-latest.1",
+  "version": "0.7.2-latest.1",
   "channel": "latest",
-  "publishedAt": "2026-12-24T11:27:17.923Z",
+  "publishedAt": "2026-12-24T12:11:14.647Z",
   "notes": [
-    "Свежее превью 0.7.1-latest.1 для Windows: SkalDeep с режимами «Действие», «Превью» и «Подсказка»",
-    "Подтверждение важных действий, контролёр результата, защита от циклов и мгновенные голосовые команды",
-    "Обновлённая студия SkalDeep и всё лучшее из стабильной версии 0.7.0",
-    "Превью может содержать ошибки — для повседневной работы выбирайте стабильную версию в канале Global"
+    "Свежее превью 0.7.2-latest.1 для Windows: автоматическая совместимость с провайдерами и ComputerUse в обычных сессиях",
+    "Исправлены прерванные ходы инструментов и пустое сжатие контекста у размышляющих моделей",
+    "Всё лучшее из стабильной версии 0.7.1 и SkalDeep 0.7.0",
+    "Превью может содержать ошибки — для повседневной работы выбирайте канал Global"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.7.1-latest.1/CodesSkal-Setup-0.7.1-latest.1-x64.exe",
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.7.2-latest.1/CodesSkal-Setup-0.7.2-latest.1-x64.exe",
     "linux": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip",
     "source": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.7.1-latest.1",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.7.2-latest.1",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

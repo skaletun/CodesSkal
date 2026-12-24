@@ -25,7 +25,7 @@ import type {
 } from './marketplace-types.js';
 
 const execFileAsync = promisify(execFile);
-const USER_AGENT = 'CodesSkal-Marketplace/0.7.1-latest.1';
+const USER_AGENT = 'CodesSkal-Marketplace/0.7.2-latest.1';
 const MCP_REGISTRY = 'https://registry.modelcontextprotocol.io/v0/servers';
 const TTL_SEARCH = 5 * 60_000;
 const TTL_FEATURED = 20 * 60_000;
