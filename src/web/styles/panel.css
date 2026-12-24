@@ -11,9 +11,12 @@
 .right-tab.is-active { color: var(--text); border-bottom-color: var(--accent); }
 .right-tab.is-active svg { color: var(--accent-text); }
 .right-close { flex: none; width: 28px; height: 28px; margin-left: 1px; }
-.right-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
-.right-body.tab-files, .right-body.tab-console { overflow: hidden; display: flex; flex-direction: column; }
-.right-body.tab-files > *, .right-body.tab-console > * { flex: 1; min-height: 0; }
+.right-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.rp-pane { display: none; flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; }
+.rp-pane.is-active { display: flex; flex-direction: column; }
+.rp-pane > * { flex: 1; min-height: 0; min-width: 0; }
+.rp-pane > .rp-stack { flex: none; }
+.right-panel.terminal-wide { flex-basis: min(680px, 52vw); width: min(680px, 52vw); }
 
 .rp-stack { padding-bottom: 22px; }
 .rp-section { padding: 16px 16px 17px; border-bottom: 1px solid var(--border); }
@@ -191,3 +194,36 @@
 .console-input::placeholder { color: var(--text-4); }
 .console-run-btn { height: 29px; }
 .console-foot-hint { flex: none; padding-right: 2px; text-align: right; font-size: 0.62rem; color: var(--text-4); }
+
+/* Real PTY terminal (xterm.js) */
+.terminal-tab { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 9px 9px 8px; gap: 7px; background: var(--canvas-soft); }
+.terminal-toolbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 5px; min-height: 31px; padding: 0 1px 0 2px; }
+.terminal-toolbar-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+.terminal-toolbar-icon { color: var(--text-4); flex: none; }
+.terminal-status-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--text-4); }
+.terminal-status-dot.status-connected { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
+.terminal-status-dot.status-connecting { background: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
+.terminal-status-dot.status-exited { background: var(--text-4); }
+.terminal-status-dot.status-error { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
+.terminal-shell-select { position: relative; flex: 1; min-width: 0; max-width: 220px; }
+.terminal-shell-select select { appearance: none; width: 100%; height: 29px; padding: 0 24px 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-family: var(--font-mono); font-size: 0.665rem; cursor: pointer; outline: none; }
+.terminal-shell-select select:hover { border-color: var(--border-strong); color: var(--text); }
+.terminal-shell-select select:focus-visible { border-color: var(--accent-text); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent); }
+.terminal-shell-select select:disabled { opacity: 0.8; cursor: default; }
+.terminal-shell-select svg { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-4); }
+.terminal-toolbar-actions { display: flex; align-items: center; gap: 1px; flex: none; }
+.terminal-stage { flex: 1; min-height: 190px; position: relative; border-radius: 9px; border: 1px solid var(--code-border, var(--border)); background: var(--code-bg); overflow: hidden; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035); }
+.terminal-host { position: absolute; inset: 7px 5px 6px 8px; overflow: hidden; }
+.terminal-host .xterm { height: 100%; padding: 0; }
+.terminal-host .xterm-viewport { background: transparent !important; scrollbar-width: thin; }
+.terminal-host .xterm-screen { height: 100%; }
+.terminal-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 18px; text-align: center; background: color-mix(in srgb, var(--code-bg) 88%, transparent); color: #aab5a2; font-size: 0.75rem; line-height: 1.5; z-index: 3; }
+.terminal-overlay.is-error { color: #ffa99a; }
+.terminal-exit-bar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; background: rgba(10, 13, 10, 0.92); border-top: 1px solid rgba(235, 240, 220, 0.1); color: #aab5a2; font-family: var(--font-mono); font-size: 0.61rem; backdrop-filter: blur(6px); }
+.terminal-restart-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: var(--accent); font-family: var(--font-mono); font-size: 0.61rem; cursor: pointer; }
+.terminal-restart-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.terminal-foot { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 2px; min-height: 17px; font-family: var(--font-mono); font-size: 0.585rem; color: var(--text-4); white-space: nowrap; overflow: hidden; }
+.terminal-status-label.is-connected { color: var(--green); }
+.terminal-status-label.is-error { color: var(--red); }
+.terminal-foot-path { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.terminal-foot-hint { margin-left: auto; overflow: hidden; text-overflow: ellipsis; opacity: 0.86; }

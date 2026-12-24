@@ -93,10 +93,23 @@ export interface SessionMeta {
   usage?: Usage;
   forkedFrom?: string;
   forkedFromTitle?: string;
+  compaction?: CompactionInfo;
   approvedTools?: string[];
   lastError?: string;
   agentName?: string;
   [key: string]: unknown;
+}
+
+/** Automatic context compaction: summary replaces all messages before cutoffMessageId; kept context starts at cutoffMessageId. */
+export interface CompactionInfo {
+  summary: string;
+  cutoffMessageId: string;
+  createdAt: string;
+  summarizedMessages: number;
+  keptMessages: number;
+  tokensBefore: number;
+  tokensAfter: number;
+  model?: string;
 }
 
 export interface Session {
@@ -157,10 +170,14 @@ export interface ProviderProfile {
 }
 
 export interface SttConfig {
+  /** auto: configured remote endpoint → OpenAI Whisper fallback → built-in local Whisper. */
+  engine?: 'auto' | 'remote' | 'local';
   baseUrl: string;
   apiKey: string;
   model: string;
   language?: string;
+  /** Local Transformers.js Whisper model (downloaded to ~/.codeskal/models on first use). */
+  localModel?: string;
 }
 
 export interface AppConfig {
@@ -173,6 +190,12 @@ export interface AppConfig {
     maxTokens: number;
     temperature: number | null;
     customInstructions: string;
+    /** Summarise older turns automatically when the context approaches the budget. */
+    autoCompact: boolean;
+    /** Fraction of contextBudgetTokens at which automatic compaction triggers (0.3–0.95). */
+    compactThreshold: number;
+    /** Working context budget in tokens. Keep below the model's real context window. */
+    contextBudgetTokens: number;
   };
   media: {
     ffmpegPath: string;
@@ -186,6 +209,10 @@ export interface AppConfig {
     stepDelayMs: number;
     instructions: string;
     voiceAutoSpeak: boolean;
+    /** Continuous capture: live frames keep streaming while actions run and the agent stays in watch mode after finish. */
+    continuous: boolean;
+    /** Target continuous capture rate in frames per second (1–10). */
+    continuousFps: number;
   };
   mcpServers: Record<string, McpServerConfig>;
   plugins: {
@@ -197,12 +224,37 @@ export interface AppConfig {
 }
 
 export interface McpServerConfig {
-  command: string;
+  /** stdio command; omit when `url` is used for HTTP/SSE transports. */
+  command?: string;
   args?: string[];
   env?: Record<string, string>;
   cwd?: string;
   enabled?: boolean;
   description?: string;
+  /** stdio (default when command is present), streamable-http (MCP 2025-03-26+) or legacy HTTP+SSE. */
+  transport?: 'stdio' | 'streamable-http' | 'sse';
+  /** Endpoint URL for HTTP/SSE transports. */
+  url?: string;
+  /** Extra headers for HTTP/SSE (for example X-API-Key). Authorization can be supplied via bearerToken. */
+  headers?: Record<string, string>;
+  bearerToken?: string;
+  bearerTokenEnv?: string;
+  oauth?: McpOAuthConfig;
+}
+
+export interface McpOAuthConfig {
+  /** Optional pinned endpoints; discovered automatically from the MCP server when omitted. */
+  authorizationUrl?: string;
+  tokenUrl?: string;
+  registrationUrl?: string;
+  clientId?: string;
+  clientSecret?: string;
+  scopes?: string[];
+  redirectUri?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  tokenType?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -281,6 +333,7 @@ export type AgentEvent =
   | { type: 'approval_resolved'; requestId: string; approved: boolean; remember?: boolean }
   | { type: 'tool_end'; call: ToolCall; result: ToolResult; message: ChatMessage }
   | { type: 'plan'; items: PlanItem[] }
+  | { type: 'compaction'; info: CompactionInfo }
   | { type: 'usage'; usage: Usage }
   | { type: 'session_created'; session: Session }
   | { type: 'title'; title: string }
@@ -338,6 +391,8 @@ export interface LoadedContext {
   plugins: PluginManifest[];
   mcpServers: Record<string, McpServerConfig>;
   hookRunner?: (event: string, payload: Record<string, unknown>) => Promise<string>;
+  /** Structured per-plugin results for intercepting hooks (tool.before, tool.after, assistant.response, …). */
+  hookResults?: (event: string, payload: Record<string, unknown>) => Promise<Array<{ pluginId: string; output: string }>>;
   hookErrors?: string[];
 }
 
@@ -421,7 +476,19 @@ export interface VideoFrame {
   mimeType: string;
 }
 
-export type SkalDeepStatus = 'idle' | 'running' | 'paused' | 'done' | 'stopped' | 'error';
+export type SkalDeepStatus = 'idle' | 'running' | 'paused' | 'watching' | 'done' | 'stopped' | 'error';
+
+export interface SkalDeepFrame {
+  dataUrl: string;
+  width: number;
+  height: number;
+  screenWidth: number;
+  screenHeight: number;
+  capturedAt: string;
+  changed: boolean;
+  seq: number;
+  intervalMs: number;
+}
 
 export interface SkalDeepAction {
   type: 'move' | 'click' | 'double_click' | 'right_click' | 'middle_click' | 'drag' | 'scroll'
@@ -468,4 +535,8 @@ export interface SkalDeepState {
   summary?: string;
   voice: boolean;
   paused: boolean;
+  continuous?: boolean;
+  watchingSince?: string;
+  frameSeq?: number;
+  frameRate?: number;
 }

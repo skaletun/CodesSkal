@@ -7,6 +7,7 @@ import { ensureHome, getHomeDir, loadConfig } from '../core/config.js';
 import { CodesSkalStore } from '../core/store.js';
 import { McpManager } from '../core/mcp.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
+import { PtyManager } from '../core/pty.js';
 
 export interface PendingApproval {
   request: ApprovalRequest;
@@ -20,6 +21,7 @@ export interface AppRuntime {
   config: AppConfig;
   store: CodesSkalStore;
   mcp: McpManager;
+  pty: PtyManager;
   skaldeep: SkalDeepEngine;
   pendingApprovals: Map<string, PendingApproval>;
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
@@ -52,12 +54,14 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
   ensureHome();
   const store = new CodesSkalStore(options.storeFile);
   const mcp = new McpManager();
+  const pty = new PtyManager();
   const runtime = {
     appRoot: options.appRoot ?? findAppRoot(),
     startedAt: new Date().toISOString(),
     config: options.config ?? loadConfig(),
     store,
     mcp,
+    pty,
     pendingApprovals: new Map<string, PendingApproval>(),
     adapterFactory: options.adapterFactory,
     reloadConfig() {
@@ -72,6 +76,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
       runtime.pendingApprovals.clear();
       runtime.skaldeep?.stop();
       mcp.closeAll();
+      pty.closeAll();
       store.close();
     },
   } as Omit<AppRuntime, 'skaldeep'> & { skaldeep?: SkalDeepEngine };

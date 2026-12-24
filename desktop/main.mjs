@@ -1,6 +1,6 @@
 // CodesSkal desktop shell (Electron). Cross-platform: Windows, macOS, Linux.
 // The Node.js backend is started locally on an ephemeral port and the web studio is loaded in a native window.
-import { app, BrowserWindow, dialog, ipcMain, Menu, globalShortcut, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, globalShortcut, screen, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -11,10 +11,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const devRoot = path.resolve(__dirname, '..');
 const appRoot = app.isPackaged ? app.getAppPath() : devRoot;
 const serverScript = path.join(appRoot, 'dist', 'server.js');
-const cliScript = path.join(appRoot, 'dist', 'cli.js');
 const iconPath = path.join(appRoot, 'desktop', 'icon.png');
 
 let mainWindow = null;
+let overlayWindow = null;
 let serverProcess = null;
 let serverUrl = '';
 let quitting = false;
@@ -56,12 +56,18 @@ async function startBackend() {
   }
   const port = await findFreePort();
   serverUrl = `http://127.0.0.1:${port}`;
-  const nodeBinary = process.env.CODESKAL_NODE || 'node';
+  // Self-contained by default: the Electron binary re-runs as Node (ELECTRON_RUN_AS_NODE), so native
+  // modules (sharp, nut-js, node-pty) match the bundled runtime and no system Node.js is required.
+  // Set CODESKAL_NODE to a Node executable path to opt into a system runtime instead.
+  const nodeBinary = process.env.CODESKAL_NODE || process.execPath;
+  const childEnv = { ...process.env, CODESKAL_DESKTOP: '1' };
+  if (process.env.CODESKAL_NODE) delete childEnv.ELECTRON_RUN_AS_NODE;
+  else childEnv.ELECTRON_RUN_AS_NODE = '1';
   serverProcess = spawn(nodeBinary, [serverScript, '--port', String(port), '--no-open'], {
     cwd: appRoot,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
-    env: { ...process.env, CODESKAL_DESKTOP: '1', ELECTRON_RUN_AS_NODE: '' },
+    env: childEnv,
   });
   let logs = '';
   serverProcess.stdout?.on('data', (chunk) => { logs = (logs + chunk.toString()).slice(-4000); });
@@ -143,14 +149,52 @@ async function createWindow() {
       // ignore malformed URLs
     }
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.close();
+  });
   await mainWindow.loadURL(serverUrl);
+}
+
+/**
+ * Click-through transparent always-on-top canvas above the whole desktop. It renders SkalDeep's
+ * live pointer, click rings, drag lines, action labels and captions from the same SSE stream.
+ * Mouse events pass through to the app being controlled.
+ */
+function createOverlayWindow() {
+  if (overlayWindow || !serverUrl) return;
+  const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
+  overlayWindow = new BrowserWindow({
+    x, y, width, height,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    focusable: false,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    fullscreenable: false,
+    alwaysOnTop: true,
+    enableLargerThanScreen: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
+  });
+  overlayWindow.setIgnoreMouseEvents(true, { forward: false });
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  overlayWindow.once('ready-to-show', () => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.showInactive();
+  });
+  overlayWindow.on('closed', () => { overlayWindow = null; });
+  void overlayWindow.loadURL(`${serverUrl}/overlay.html`).catch(() => undefined);
 }
 
 async function boot() {
   try {
     await startBackend();
     await createWindow();
+    createOverlayWindow();
     const registered = globalShortcut.register('CommandOrControl+Shift+Space', () => navigateInApp('/skaldeep'));
     if (!registered) console.warn('[CodesSkal] Не удалось зарегистрировать глобальную горячую клавишу CommandOrControl+Shift+Space.');
   } catch (error) {
@@ -186,7 +230,7 @@ if (!gotLock) {
     await boot();
     app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0 && serverProcess) {
-        try { await createWindow(); } catch (error) { console.error(error); }
+        try { await createWindow(); createOverlayWindow(); } catch (error) { console.error(error); }
       }
     });
   });
@@ -200,5 +244,3 @@ if (!gotLock) {
     if (process.platform !== 'darwin') app.quit();
   });
 }
-
-void cliScript;

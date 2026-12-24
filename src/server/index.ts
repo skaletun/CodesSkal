@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApp, createRuntime, APP_VERSION, type AppRuntime } from './app.js';
 import type { CreateRuntimeOptions } from './context.js';
+import { attachPtyWebSocket } from './pty-socket.js';
 
 export interface StartServerOptions {
   port?: number;
@@ -44,6 +45,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   const host = options.host || process.env.CODESKAL_HOST || '127.0.0.1';
   const wantedPort = options.port ?? Number(process.env.CODESKAL_PORT || 4317);
   const server = http.createServer(app);
+  const detachPty = attachPtyWebSocket(server, runtime);
   // Long-running SSE streams should not be cut by request timeouts.
   server.requestTimeout = 0;
   server.headersTimeout = 60_000;
@@ -78,6 +80,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     host,
     async close() {
       runtime.skaldeep.stop();
+      detachPty();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         // Close idle keep-alive sockets (SSE clients) so shutdown is immediate.

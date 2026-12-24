@@ -21,7 +21,7 @@ import { getGitDiff, getGitStatus } from '../core/git.js';
 import { writeFileAtomic, safeJsonParse, nowIso, truncate } from '../core/util.js';
 import { makePalette, TerminalRenderer, printApproval, toolHint, type Palette } from './ui.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function makeColors(argv: string[] = process.argv): Palette {
   const enabled = !!process.stdout.isTTY && !process.env.NO_COLOR && !argv.includes('--no-color');
@@ -716,7 +716,12 @@ async function runDoctorCommand(argv: string[], c: Palette): Promise<number> {
       git: { isRepo: git.isRepo, branch: git.branch, root: git.root },
       mcp: mcpResults,
       plugins: ctx.plugins.map((p) => ({ id: p.id, name: p.name, enabled: p.enabled })),
-      stt: { configured: Boolean(config.media.stt.baseUrl && config.media.stt.model), model: config.media.stt.model },
+        stt: (() => {
+          const engine = String(config.media.stt.engine || 'auto');
+          const remote = Boolean(config.media.stt.baseUrl && config.media.stt.model);
+          const local = engine === 'local' || (engine === 'auto' && !remote && config.provider !== 'openai');
+          return { configured: local || (engine !== 'local' && remote), model: local ? `встроенный Whisper · ${config.media.stt.localModel || 'onnx-community/whisper-tiny'}` : config.media.stt.model };
+        })(),
       hooks: ctx.hookErrors ?? [],
     };
     if (json) {

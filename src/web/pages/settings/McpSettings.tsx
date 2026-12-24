@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, Loader2, Plus, RefreshCw, Save, Server, Trash2, TriangleAlert, X } from 'lucide-react';
-import type { McpServerConfig } from '../../../core/types';
+import type { McpOAuthConfig, McpServerConfig } from '../../../core/types';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../lib/i18n';
 import { postJson, putJson, type Capabilities, type ConfigResponse } from '../../lib/api';
@@ -11,6 +11,11 @@ interface McpRow {
   command: string;
   argsText: string;
   envText: string;
+  transport: 'stdio' | 'streamable-http' | 'sse';
+  url: string;
+  headersText: string;
+  bearerToken: string;
+  oauth?: McpOAuthConfig;
   enabled: boolean;
   description: string;
 }
@@ -22,9 +27,14 @@ function rowsFromConfig(servers: Record<string, McpServerConfig> | undefined): M
   return Object.entries(servers ?? {}).map(([id, s]) => ({
     key: nextKey(),
     id,
-    command: s.command,
+    command: s.command ?? '',
     argsText: (s.args ?? []).join('\n'),
     envText: Object.entries(s.env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'),
+    transport: s.transport ?? (s.url && !s.command ? 'streamable-http' : 'stdio'),
+    url: s.url ?? '',
+    headersText: Object.entries(s.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'),
+    bearerToken: s.bearerToken ?? (s.bearerTokenEnv ? `\${${s.bearerTokenEnv}}` : ''),
+    oauth: s.oauth,
     enabled: s.enabled !== false,
     description: s.description || '',
   }));
@@ -34,14 +44,33 @@ function rowsToConfig(rows: McpRow[]): Record<string, McpServerConfig> {
   const out: Record<string, McpServerConfig> = {};
   for (const row of rows) {
     const id = row.id.trim().replace(/[^\p{L}\p{N}_-]+/gu, '-').toLowerCase();
-    if (!id || !row.command.trim()) continue;
+    if (!id) continue;
+    if (row.transport === 'stdio' && !row.command.trim()) continue;
+    if (row.transport !== 'stdio' && !/^https?:\/\//i.test(row.url.trim())) continue;
     const args = row.argsText.split(/\r?\n/).map((a) => a.trim()).filter(Boolean).map((a) => a.replace(/^"(.*)"$/, '$1'));
     const env: Record<string, string> = {};
     for (const line of row.envText.split(/\r?\n/)) {
       const idx = line.indexOf('=');
       if (idx > 0) env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
     }
-    out[id] = { command: row.command.trim(), args, env, enabled: row.enabled, ...(row.description.trim() ? { description: row.description.trim() } : {}) };
+    const headers: Record<string, string> = {};
+    for (const line of row.headersText.split(/\r?\n/)) {
+      const match = /^\s*([^:=\s][^:=]*?)\s*[:=]\s*(.+?)\s*$/.exec(line);
+      if (match) headers[match[1]] = match[2];
+    }
+    const envRef = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(row.bearerToken.trim());
+    const base = {
+      transport: row.transport,
+      enabled: row.enabled,
+      ...(row.description.trim() ? { description: row.description.trim() } : {}),
+      ...(row.transport === 'stdio' ? { command: row.command.trim(), args, env } : {
+        url: row.url.trim(),
+        ...(Object.keys(headers).length ? { headers } : {}),
+        ...(row.bearerToken.trim() ? (envRef ? { bearerTokenEnv: envRef[1] } : { bearerToken: row.bearerToken.trim() }) : {}),
+        ...(row.oauth ? { oauth: row.oauth } : {}),
+      }),
+    };
+    out[id] = base as McpServerConfig;
   }
   return out;
 }
@@ -62,12 +91,26 @@ export function McpSettings() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState<string | null>(null);
   const [results, setResults] = useState<Array<{ id: string; ok: boolean; tools?: Array<{ name: string; description?: string }>; error?: string }> | null>(null);
 
   useEffect(() => {
     if (config && !dirty) setRows(rowsFromConfig(config.mcpServers));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config?.mcpServers]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; ok?: boolean } | null;
+      if (data?.type === 'codeskal-oauth' && data.ok) {
+        setOauthBusy(null);
+        void refreshConfig();
+        toast(locale === 'en' ? 'OAuth connected. Tokens saved.' : 'OAuth подключён, токены сохранены.', 'success');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [refreshConfig, toast, locale]);
 
   const updateRow = (key: string, patch: Partial<McpRow>) => {
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -81,6 +124,11 @@ export function McpSettings() {
       command: preset?.command || '',
       argsText: preset?.argsText || '',
       envText: '',
+      transport: preset?.transport || 'stdio',
+      url: preset?.url || '',
+      headersText: '',
+      bearerToken: '',
+      oauth: undefined,
       enabled: true,
       description: preset?.description || '',
     }]);
@@ -98,6 +146,47 @@ export function McpSettings() {
     argsText: 'mcp-server-fetch',
     description: locale === 'en' ? 'Reference web-fetch MCP server (requires uv)' : 'Эталонный веб-MCP-сервер (нужен uv)',
   });
+  const quickHttp = () => addRow({
+    id: 'remote',
+    transport: 'streamable-http',
+    url: 'https://example.com/mcp',
+    description: locale === 'en' ? 'Remote MCP server over Streamable HTTP (Bearer / OAuth)' : 'Удалённый MCP-сервер по Streamable HTTP (Bearer / OAuth)',
+  });
+
+  const oauthLogin = async (row: McpRow) => {
+    const id = row.id.trim().replace(/[^\p{L}\p{N}_-]+/gu, '-').toLowerCase();
+    if (!id || !/^https?:\/\//i.test(row.url.trim())) {
+      toast(locale === 'en' ? 'Fill in the server id and URL first.' : 'Сначала укажите id и URL сервера.', 'error');
+      return;
+    }
+    setOauthBusy(id);
+    try {
+      // Persist the current row (URL, transport, clientId, etc.) before starting the redirect flow.
+      const res = await putJson<ConfigResponse>('/api/config', { mcpServers: rowsToConfig(rows) });
+      applyConfig(res.config, res.capabilities);
+      setDirty(false);
+      const redirectUri = `${window.location.origin}/api/mcp/oauth/callback`;
+      const flow = await postJson<{ authorizationUrl: string }>('/api/mcp/oauth/start', { id, redirectUri });
+      const popup = window.open(flow.authorizationUrl, 'codeskal-mcp-oauth', 'width=640,height=780,menubar=no,toolbar=no,location=yes');
+      if (!popup) {
+        setOauthBusy(null);
+        toast(locale === 'en' ? 'Allow pop-ups for CodesSkal to finish OAuth.' : 'Разрешите всплывающие окна для CodesSkal, чтобы завершить OAuth.', 'error');
+        return;
+      }
+      // If the popup is closed without a message, refresh once and clear the busy state.
+      const watch = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(watch);
+          setOauthBusy((current) => current === id ? null : current);
+          void refreshConfig();
+        }
+      }, 700);
+      window.setTimeout(() => window.clearInterval(watch), 180_000);
+    } catch (error) {
+      setOauthBusy(null);
+      toast((error as Error).message, 'error');
+    }
+  };
 
   const save = async () => {
     setSaving(true);
@@ -152,6 +241,7 @@ export function McpSettings() {
             <span className="field-label">{t('settings.mcp.quickAdd')}:</span>
             <button type="button" className="rule-chip rule-chip-btn" onClick={quickFilesystem}><Plus size={12} /> {t('settings.mcp.quickFilesystem')}</button>
             <button type="button" className="rule-chip rule-chip-btn" onClick={quickFetch}><Plus size={12} /> {t('settings.mcp.quickFetch')}</button>
+            <button type="button" className="rule-chip rule-chip-btn" onClick={quickHttp}><Plus size={12} /> {t('settings.mcp.quickHttp')}</button>
           </div>
 
           {rows.length === 0 ? (
@@ -176,19 +266,60 @@ export function McpSettings() {
                         <Trash2 size={15} />
                       </button>
                     </div>
-                    <div className="mcp-row-grid">
+                    <div className="mcp-row-grid mcp-transport-grid">
                       <div className="form-field">
-                        <label className="field-label">{t('settings.mcp.command')}</label>
-                        <input className="input input-mono input-sm" value={row.command} onChange={(e) => updateRow(row.key, { command: e.target.value })} placeholder={t('settings.mcp.commandPlaceholder')} spellCheck={false} />
+                        <label className="field-label">{t('settings.mcp.transport')}</label>
+                        <select
+                          className="input input-mono input-sm mcp-transport-select"
+                          value={row.transport}
+                          onChange={(e) => updateRow(row.key, { transport: e.target.value as McpRow['transport'], oauth: undefined })}
+                          aria-label={t('settings.mcp.transport')}
+                        >
+                          <option value="stdio">stdio · {locale === 'en' ? 'local process' : 'локальный процесс'}</option>
+                          <option value="streamable-http">Streamable HTTP · {locale === 'en' ? 'remote' : 'удалённый'}</option>
+                          <option value="sse">HTTP + SSE · legacy</option>
+                        </select>
                       </div>
-                      <div className="form-field">
-                        <label className="field-label">{t('settings.mcp.args')}</label>
-                        <textarea className="input input-mono input-sm" rows={3} value={row.argsText} onChange={(e) => updateRow(row.key, { argsText: e.target.value })} placeholder={t('settings.mcp.argsPlaceholder').replace(/\\n/g, '\n')} spellCheck={false} />
-                      </div>
-                      <div className="form-field">
-                        <label className="field-label">{t('settings.mcp.env')}</label>
-                        <textarea className="input input-mono input-sm" rows={3} value={row.envText} onChange={(e) => updateRow(row.key, { envText: e.target.value })} placeholder={t('settings.mcp.envPlaceholder')} spellCheck={false} />
-                      </div>
+                      {row.transport === 'stdio' ? (
+                        <>
+                          <div className="form-field">
+                            <label className="field-label">{t('settings.mcp.command')}</label>
+                            <input className="input input-mono input-sm" value={row.command} onChange={(e) => updateRow(row.key, { command: e.target.value })} placeholder={t('settings.mcp.commandPlaceholder')} spellCheck={false} />
+                          </div>
+                          <div className="form-field">
+                            <label className="field-label">{t('settings.mcp.args')}</label>
+                            <textarea className="input input-mono input-sm" rows={3} value={row.argsText} onChange={(e) => updateRow(row.key, { argsText: e.target.value })} placeholder={t('settings.mcp.argsPlaceholder').replace(/\\n/g, '\n')} spellCheck={false} />
+                          </div>
+                          <div className="form-field">
+                            <label className="field-label">{t('settings.mcp.env')}</label>
+                            <textarea className="input input-mono input-sm" rows={3} value={row.envText} onChange={(e) => updateRow(row.key, { envText: e.target.value })} placeholder={t('settings.mcp.envPlaceholder')} spellCheck={false} />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="form-field mcp-http-url">
+                            <label className="field-label">{t('settings.mcp.url')}</label>
+                            <input className="input input-mono input-sm" value={row.url} onChange={(e) => updateRow(row.key, { url: e.target.value, oauth: undefined })} placeholder="https://mcp.example.com/mcp" spellCheck={false} />
+                          </div>
+                          <div className="form-field mcp-http-auth">
+                            <label className="field-label">{t('settings.mcp.bearerToken')}</label>
+                            <input className="input input-mono input-sm" value={row.bearerToken} onChange={(e) => updateRow(row.key, { bearerToken: e.target.value })} placeholder={t('settings.mcp.bearerPlaceholder')} spellCheck={false} />
+                          </div>
+                          <div className="form-field mcp-http-headers">
+                            <label className="field-label">{t('settings.mcp.headers')}</label>
+                            <textarea className="input input-mono input-sm" rows={2} value={row.headersText} onChange={(e) => updateRow(row.key, { headersText: e.target.value })} placeholder={'X-API-Key: …\nX-Team: dev'} spellCheck={false} />
+                          </div>
+                          <div className="mcp-oauth-bar">
+                            <button type="button" className="btn btn-secondary btn-sm" disabled={oauthBusy === row.id || !/^https?:\/\//i.test(row.url.trim())} onClick={() => void oauthLogin(row)}>
+                              {oauthBusy === row.id ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                              {row.oauth?.accessToken ? t('settings.mcp.oauthReconnect') : t('settings.mcp.oauthLogin')}
+                            </button>
+                            <span className={`mcp-oauth-status ${row.oauth?.accessToken ? 'is-ok' : ''}`}>
+                              {row.oauth?.accessToken ? t('settings.mcp.oauthConnected') : t('settings.mcp.oauthHint')}
+                            </span>
+                          </div>
+                        </>
+                      )}
                     </div>
                     {result && (
                       <div className={`inline-result mcp-result ${result.ok ? 'is-ok' : 'is-fail'}`}>

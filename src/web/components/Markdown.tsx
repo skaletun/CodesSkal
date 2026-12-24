@@ -1,9 +1,9 @@
-import { Children, isValidElement, useState, type ReactNode } from 'react';
+import { Children, isValidElement, useEffect, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import rehypeHighlight from 'rehype-highlight';
 import { Check, Copy } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
+import { highlightCode } from '../lib/highlight';
 
 function nodeToText(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === 'boolean') return '';
@@ -20,6 +20,18 @@ function CodeBlock({ children }: { children: ReactNode }) {
   const className = codeElement?.props?.className ?? '';
   const language = /language-([\w-]+)/.exec(className)?.[1] ?? 'text';
   const rawText = nodeToText(codeElement?.props?.children ?? '').replace(/\n$/, '');
+  const [highlighted, setHighlighted] = useState<string | null>(null);
+  // Colour the block after it is already readable: highlighting is loaded lazily and never blocks the stream.
+  useEffect(() => {
+    let cancelled = false;
+    setHighlighted(null);
+    const trimmed = rawText.length > 80_000 ? rawText.slice(0, 80_000) : rawText;
+    if (!trimmed || language === 'text') return;
+    void highlightCode(trimmed, language).then((html) => {
+      if (!cancelled) setHighlighted(trimmed.length === rawText.length ? html : `${html}\n…`);
+    });
+    return () => { cancelled = true; };
+  }, [rawText, language]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(rawText);
@@ -39,7 +51,9 @@ function CodeBlock({ children }: { children: ReactNode }) {
         </button>
       </div>
       <pre>
-        <code className={className}>{codeElement?.props?.children}</code>
+        <code className={`hljs ${className}`} dangerouslySetInnerHTML={highlighted !== null ? { __html: highlighted } : undefined}>
+          {highlighted === null ? rawText : undefined}
+        </code>
       </pre>
     </div>
   );
@@ -50,7 +64,6 @@ export function Markdown({ children, className = '' }: { children: string; class
     <div className={`markdown ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
         components={{
           pre({ children: preChildren }) {
             return <CodeBlock>{preChildren}</CodeBlock>;

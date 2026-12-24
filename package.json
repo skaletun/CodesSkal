@@ -1,9 +1,13 @@
 {
   "name": "codeskal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
+  "desktopName": "codeskal.desktop",
+  "homepage": "https://github.com/codeskal/codeskal",
+  "author": "CodesSkal",
+  "license": "MIT",
   "description": "CodesSkal — локальный ИИ-агент для разработки: CLI, веб-студия, SkalDeep и мультимодальные инструменты.",
   "bin": {
     "codeskal": "dist/cli.js",
@@ -25,12 +29,17 @@
     "cli:check": "node scripts/cli-check.mjs",
     "ui:check": "npm run build && node scripts/ui-check.mjs",
     "check": "npm run typecheck && npm run build && npm test && npm run cli:check && node scripts/ui-check.mjs",
-    "package:win": "npm run build && electron-builder --win portable"
+    "dist:win": "npm run build && electron-builder --win nsis portable --x64",
+    "dist:mac": "npm run build && electron-builder --mac dmg zip",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64",
+    "package:win": "npm run dist:win"
   },
   "build": {
     "appId": "dev.codeskal.app",
     "productName": "CodesSkal",
     "asar": false,
+    "npmRebuild": false,
+    "afterPack": "scripts/after-pack.cjs",
     "directories": {
       "output": "release"
     },
@@ -46,38 +55,104 @@
     "win": {
       "target": [
         {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
           "target": "portable",
           "arch": [
             "x64"
           ]
         }
       ],
-      "icon": "desktop/icon.png"
+      "icon": "desktop/icon.png",
+      "artifactName": "CodesSkal-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "CodesSkal",
+      "uninstallDisplayName": "CodesSkal ${version}",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
+      "artifactName": "CodesSkal-Setup-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "CodesSkal-Portable-${version}-${arch}.${ext}"
     },
     "mac": {
       "target": [
-        "dmg"
+        "dmg",
+        "zip"
       ],
       "category": "public.app-category.developer-tools",
-      "icon": "desktop/icon.png"
+      "icon": "desktop/icon.png",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "identity": null,
+      "darkModeSupport": true,
+      "artifactName": "CodesSkal-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "CodesSkal ${version}",
+      "iconSize": 112,
+      "backgroundColor": "#0c0d0e",
+      "contents": [
+        {
+          "x": 140,
+          "y": 190
+        },
+        {
+          "x": 400,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
     },
     "linux": {
       "target": [
-        "AppImage"
+        "AppImage",
+        "deb"
       ],
       "category": "Development",
-      "icon": "desktop/icon.png"
+      "icon": "desktop/icon.png",
+      "maintainer": "CodesSkal <codeskal@local>",
+      "vendor": "CodesSkal",
+      "syncDesktopName": true,
+      "synopsis": "Local AI coding agent with PTY terminal and SkalDeep",
+      "description": "CodesSkal — локальный ИИ-агент для разработки: чат, инструменты, PTY-терминал, Git, плагины, MCP, SkalDeep и понимание медиа.",
+      "executableName": "codeskal",
+      "artifactName": "CodesSkal-${version}-linux-${arch}.${ext}",
+      "desktop": {
+        "entry": {
+          "Name": "CodesSkal",
+          "Comment": "Local AI coding agent",
+          "Categories": "Development;Utility;",
+          "StartupWMClass": "CodesSkal"
+        }
+      }
     }
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/manrope": "^5.3.2",
     "@fontsource/instrument-serif": "^5.3.1",
+    "@huggingface/transformers": "^3.8.1",
     "@nut-tree-fork/nut-js": "^4.2.6",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "diff": "^9.0.0",
     "express": "^5.3.0",
     "highlight.js": "^11.13.0",
     "lucide-react": "^1.96.0",
+    "node-pty": "^1.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
@@ -85,6 +160,7 @@
     "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1",
     "sharp": "^0.35.6",
+    "ws": "^8.23.4",
     "zod": "^4.6.7",
     "zustand": "^5.1.1"
   },
@@ -95,6 +171,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/supertest": "^7.2.1",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.4.0",
     "concurrently": "^10.1.0",
     "electron": "^45.8.2",

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import type {
   AppConfig,
@@ -5,6 +6,7 @@ import type {
   ProviderMessage,
   ProviderProfile,
   SkalDeepAction,
+  SkalDeepFrame,
   SkalDeepState,
   SkalDeepStatus,
   SkalDeepStep,
@@ -159,20 +161,28 @@ const COMPUTER_SYSTEM_PROMPT = [
   '9) Когда цель выполнена — обязательно включи finish с конкретным summary, а не просто остановись.',
 ].join('\n');
 
+export type SkalDeepStreamEvent = { type: 'state'; state: SkalDeepState } | { type: 'frame'; frame: SkalDeepFrame };
+
 export class SkalDeepEngine {
   private getConfig: () => AppConfig;
   private adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
   private computer: SkalDeepComputer;
   private listeners = new Set<(state: SkalDeepState) => void>();
+  private frameListeners = new Set<(event: SkalDeepStreamEvent) => void>();
   private abort?: AbortController;
-  private steerQueue: string[] = [];
+  private steerQueue: Array<{ text: string; kind: 'steer' | 'objective' }> = [];
   private state: SkalDeepState;
   private runPromise?: Promise<void>;
+  private continuous = false;
+  private frameLoopToken = 0;
+  private frameSeq = 0;
+  private wakeWatch?: () => void;
 
   constructor(options: SkalDeepEngineOptions) {
     this.getConfig = options.getConfig;
     this.adapterFactory = options.adapterFactory;
     this.computer = options.computer ?? new ComputerController();
+    this.continuous = Boolean(this.getConfig().computer?.continuous);
     this.state = this.blankState();
   }
 
@@ -185,6 +195,9 @@ export class SkalDeepEngine {
       transcript: [],
       voice,
       paused: false,
+      continuous: this.continuous,
+      frameSeq: 0,
+      frameRate: 0,
     };
   }
 
@@ -198,6 +211,13 @@ export class SkalDeepEngine {
     return () => this.listeners.delete(listener);
   }
 
+  /** Live SSE stream: state snapshots plus continuous screen frames (when continuous mode is enabled). */
+  subscribeEvents(listener: (event: SkalDeepStreamEvent) => void): () => void {
+    this.frameListeners.add(listener);
+    listener({ type: 'state', state: this.state });
+    return () => this.frameListeners.delete(listener);
+  }
+
   private publish(): void {
     for (const listener of this.listeners) {
       try {
@@ -206,11 +226,23 @@ export class SkalDeepEngine {
         // listener errors must not break the control loop
       }
     }
+    for (const listener of this.frameListeners) {
+      try {
+        listener({ type: 'state', state: this.state });
+      } catch {
+        // ignore broken SSE clients
+      }
+    }
   }
 
-  private setStatus(status: SkalDeepStatus, extra: Partial<SkalDeepState> = {}): void {
-    this.state = { ...this.state, status, ...extra };
-    this.publish();
+  private emitFrame(frame: SkalDeepFrame): void {
+    for (const listener of this.frameListeners) {
+      try {
+        listener({ type: 'frame', frame });
+      } catch {
+        // ignore broken SSE clients
+      }
+    }
   }
 
   private addTranscript(role: 'user' | 'assistant', text: string): void {
@@ -222,10 +254,83 @@ export class SkalDeepEngine {
   }
 
   isActive(): boolean {
-    return this.state.status === 'running' || this.state.status === 'paused';
+    return this.state.status === 'running' || this.state.status === 'paused' || this.state.status === 'watching';
   }
 
-  async start(goal: string, options: { voice?: boolean } = {}): Promise<SkalDeepState> {
+  setContinuous(enabled: boolean): void {
+    const next = Boolean(enabled);
+    this.continuous = next;
+    const active = this.isActive();
+    this.state = { ...this.state, continuous: next };
+    if (!active) {
+      this.frameLoopToken++;
+      this.publish();
+      return;
+    }
+    this.publish();
+    if (next && this.abort) this.startFrameLoop(this.abort.signal);
+    else if (!next) this.frameLoopToken++;
+    if (!next && this.state.status === 'watching') this.wakeWatch?.();
+  }
+
+  private startFrameLoop(signal: AbortSignal): void {
+    const token = ++this.frameLoopToken;
+    if (signal.aborted || !this.continuous) return;
+    const config = this.getConfig();
+    const fps = Math.min(10, Math.max(1, Number(config.computer.continuousFps) || 4));
+    const interval = Math.max(80, Math.round(1000 / fps));
+    const run = async () => {
+      let lastHash = '';
+      let lastEmitAt = 0;
+      let frameCounter = 0;
+      const startedAt = Date.now();
+      while (token === this.frameLoopToken && !signal.aborted && this.continuous && ['running', 'paused', 'watching'].includes(this.state.status)) {
+        const tickStart = Date.now();
+        let capture: ScreenCapture;
+        try {
+          capture = await this.computer.capture({ maxWidth: 1152, quality: 62 });
+        } catch {
+          await sleep(Math.min(1000, Math.max(interval, 250)), signal).catch(() => undefined);
+          continue;
+        }
+        if (token !== this.frameLoopToken || signal.aborted) return;
+        const hash = createHash('sha1').update(capture.jpeg).digest('hex');
+        const changed = hash !== lastHash;
+        lastHash = hash;
+        const now = Date.now();
+        if (changed || now - lastEmitAt >= 1000) {
+          lastEmitAt = now;
+          frameCounter++;
+          const elapsed = Math.max(1, now - startedAt);
+          const frame: SkalDeepFrame = {
+            dataUrl: capture.dataUrl,
+            width: capture.width,
+            height: capture.height,
+            screenWidth: capture.screenWidth,
+            screenHeight: capture.screenHeight,
+            capturedAt: capture.capturedAt,
+            changed,
+            seq: ++this.frameSeq,
+            intervalMs: elapsed / frameCounter,
+          };
+          // The live frame is stored for late subscribers/snapshot; full state snapshots are published only on control events.
+          this.state = {
+            ...this.state,
+            latestScreenshot: capture.dataUrl,
+            screen: { width: capture.screenWidth, height: capture.screenHeight },
+            frameSeq: frame.seq,
+            frameRate: Number((1000 / Math.max(1, frame.intervalMs)).toFixed(1)),
+          };
+          this.emitFrame(frame);
+        }
+        const sleepMs = Math.max(15, interval - (Date.now() - tickStart));
+        await sleep(sleepMs, signal).catch(() => undefined);
+      }
+    };
+    void run();
+  }
+
+  async start(goal: string, options: { voice?: boolean; continuous?: boolean } = {}): Promise<SkalDeepState> {
     const cleanGoal = goal.trim();
     if (!cleanGoal) throw new Error('Опишите цель для SkalDeep.');
     if (this.isActive()) throw new Error('SkalDeep уже выполняет задачу. Остановите текущую или дождитесь завершения.');
@@ -235,17 +340,23 @@ export class SkalDeepEngine {
     if (!readiness.ready) throw new Error(`Модель не готова: ${readiness.reason} Откройте Настройки → Модель и провайдеры.`);
     const visionModel = profile.visionModel || profile.model;
     if (!visionModel) throw new Error('Не указана vision-модель для SkalDeep. Настройте её в карточке провайдера.');
+    this.continuous = options.continuous ?? Boolean(config.computer.continuous);
+    this.steerQueue = [];
+    this.wakeWatch = undefined;
+    this.frameSeq = 0;
     const initial = this.blankState(options.voice ?? true);
     initial.status = 'running';
     initial.goal = cleanGoal;
     initial.startedAt = nowIso();
     initial.transcript = [{ role: 'user', text: cleanGoal, at: nowIso() }];
+    initial.continuous = this.continuous;
     this.state = initial;
-    this.steerQueue = [];
     this.abort = new AbortController();
     this.publish();
     const signal = this.abort.signal;
+    if (this.continuous) this.startFrameLoop(signal);
     this.runPromise = this.runLoop(config, profile, visionModel, cleanGoal, signal).catch((error) => {
+      this.frameLoopToken++;
       if (signal.aborted || this.state.status === 'stopped') return;
       this.state = { ...this.state, status: 'error', error: errorMessage(error), finishedAt: nowIso() };
       this.publish();
@@ -257,27 +368,33 @@ export class SkalDeepEngine {
     const clean = text.trim();
     if (!clean) return false;
     if (!this.isActive()) return false;
-    this.steerQueue.push(clean);
+    const watching = this.state.status === 'watching';
+    this.steerQueue.push({ text: clean, kind: watching ? 'objective' : 'steer' });
     this.addTranscript('user', clean);
     this.publish();
+    if (watching) this.wakeWatch?.();
     return true;
   }
 
   pause(): void {
     if (this.state.status === 'running') {
-      this.setStatus('paused', { paused: true });
+      this.state = { ...this.state, status: 'paused', paused: true };
+      this.publish();
     }
   }
 
   resume(): void {
     if (this.state.status === 'paused') {
-      this.setStatus('running', { paused: false });
+      this.state = { ...this.state, status: 'running', paused: false };
+      this.publish();
     }
   }
 
   stop(): void {
     if (!this.isActive()) return;
+    this.frameLoopToken++;
     this.abort?.abort();
+    this.wakeWatch?.();
     this.state = { ...this.state, status: 'stopped', paused: false, finishedAt: nowIso(), summary: this.state.summary || 'Остановлено пользователем.' };
     this.publish();
   }
@@ -287,9 +404,11 @@ export class SkalDeepEngine {
       this.stop();
       await this.runPromise?.catch(() => undefined);
     }
+    this.frameLoopToken++;
     const voice = this.state.voice;
     this.state = this.blankState(voice);
     this.steerQueue = [];
+    this.wakeWatch = undefined;
     this.publish();
   }
 
@@ -299,7 +418,28 @@ export class SkalDeepEngine {
     }
   }
 
-  private async runLoop(config: AppConfig, profile: ProviderProfile, visionModel: string, goal: string, signal: AbortSignal): Promise<void> {
+  private async waitForObjective(signal: AbortSignal): Promise<string | undefined> {
+    while (!signal.aborted && this.continuous && this.state.status === 'watching') {
+      if (this.steerQueue.length) return this.steerQueue.shift()!.text;
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          if (this.wakeWatch === finish) this.wakeWatch = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, 120);
+        this.wakeWatch = finish;
+        signal.addEventListener('abort', finish, { once: true });
+      });
+    }
+    return undefined;
+  }
+
+  private async runLoop(config: AppConfig, profile: ProviderProfile, visionModel: string, initialGoal: string, signal: AbortSignal): Promise<void> {
     const maxSteps = Math.min(80, Math.max(1, Math.trunc(config.computer.maxSteps || 30)));
     this.computer.configure(config.computer);
     const screen = await this.computer.screenInfo();
@@ -307,175 +447,222 @@ export class SkalDeepEngine {
     const system = `${COMPUTER_SYSTEM_PROMPT}\n\nСреда: ${os.type()} ${os.release()} (${process.platform}/${process.arch}). Размер экрана: ${screen.width}×${screen.height}. Приложение, в котором ты работаешь, находится на переднем плане; твой скриншот — это весь рабочий стол.`;
     const extraInstructions = config.computer.instructions?.trim();
     const fullSystem = extraInstructions ? `${system}\n\nЛичные инструкции пользователя для SkalDeep:\n${extraInstructions}` : system;
-    const history: ProviderMessage[] = [];
-    let consecutiveInvalid = 0;
-    let completed = false;
+    let goal = initialGoal;
 
-    for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
-      await this.waitIfPaused(signal);
-      if (signal.aborted) return;
-      if (stepIndex > 0 && config.computer.stepDelayMs > 0) {
-        await sleep(config.computer.stepDelayMs, signal).catch(() => undefined);
-      }
-      if (signal.aborted) return;
+    while (!signal.aborted) {
+      const history: ProviderMessage[] = [];
+      let consecutiveInvalid = 0;
+      let phaseEnded = false;
+      let summary = '';
 
-      let capture: ScreenCapture;
-      try {
-        capture = await this.computer.capture({ maxWidth: 1368, quality: 72 });
-      } catch (error) {
+      for (let phaseStep = 0; phaseStep < maxSteps; phaseStep++) {
+        await this.waitIfPaused(signal);
         if (signal.aborted) return;
-        throw new Error(`Не удалось получить скриншот экрана: ${errorMessage(error)}`);
-      }
-      if (signal.aborted) return;
-      this.state = {
-        ...this.state,
-        latestScreenshot: capture.dataUrl,
-        screen: { width: capture.screenWidth, height: capture.screenHeight },
-      };
-      this.publish();
-
-      const steering = this.steerQueue.splice(0);
-      const historyNote = stepIndex === 0
-        ? `Цель пользователя: «${goal}»\n\nЭто твой первый скриншот. Реши, что делать дальше.`
-        : `Шаг ${stepIndex + 1}. Вот новый скриншот — проверь результат предыдущих действий и продолжай.`;
-      const steerNote = steering.length
-        ? `\n\nНовые указания пользователя (учти их в первую очередь):\n${steering.map((s) => `- ${s}`).join('\n')}`
-        : '';
-      history.push({
-        role: 'user',
-        content: `${historyNote}${steerNote}\nВерни только JSON по схеме.`,
-        parts: [{ type: 'image', dataUrl: capture.dataUrl, mimeType: 'image/jpeg', alt: 'Скриншот рабочего стола' }],
-      });
-      // Only the last two screenshots stay attached as pixels to keep latency and cost low.
-      let imagesKept = 0;
-      for (let i = history.length - 1; i >= 0; i--) {
-        const item = history[i];
-        if (item.role === 'user' && item.parts?.some((p) => p.type === 'image')) {
-          imagesKept++;
-          if (imagesKept > 2) {
-            history[i] = { ...item, parts: item.parts.filter((p) => p.type !== 'image') };
-          }
+        if (phaseStep > 0 && config.computer.stepDelayMs > 0) {
+          await sleep(config.computer.stepDelayMs, signal).catch(() => undefined);
         }
-      }
-      while (history.length > 20) {
-        history.shift();
-        while (history.length && history[0].role !== 'user') history.shift();
-      }
+        if (signal.aborted) return;
 
-      const startedStep = Date.now();
-      let result: { text: string; reasoning: string };
-      try {
-        result = await quickCompletion(runtime, {
-          profile,
-          model: visionModel,
-          system: fullSystem,
-          messages: history,
-          maxTokens: 1200,
-          temperature: 0.1,
-          signal,
-          purpose: 'computer',
-        });
-      } catch (error) {
-        if (signal.aborted || isAbortError(error)) return;
-        throw error;
-      }
-      if (signal.aborted) return;
-
-      const parsed = parseComputerDecision(result.text);
-      if (!parsed.decision) {
-        consecutiveInvalid++;
-        history.push({ role: 'assistant', content: result.text.slice(0, 1600) });
-        if (consecutiveInvalid >= 2) {
-          throw new Error(`${parsed.error || 'Модель вернула ответ не в формате JSON.'} Проверьте, что выбрана модель с поддержкой изображений и инструкций.`);
+        let capture: ScreenCapture;
+        try {
+          capture = await this.computer.capture({ maxWidth: 1368, quality: 72 });
+        } catch (error) {
+          if (signal.aborted) return;
+          throw new Error(`Не удалось получить скриншот экрана: ${errorMessage(error)}`);
         }
+        if (signal.aborted) return;
+        this.state = {
+          ...this.state,
+          latestScreenshot: capture.dataUrl,
+          screen: { width: capture.screenWidth, height: capture.screenHeight },
+        };
+        this.publish();
+
+        const steering = this.steerQueue.splice(0).map((s) => s.text);
+        const historyNote = phaseStep === 0
+          ? `Цель пользователя: «${goal}»\n\nЭто твой первый скриншот в этом этапе. Реши, что делать дальше.`
+          : `Шаг ${phaseStep + 1}. Вот новый скриншот — проверь результат предыдущих действий и продолжай.`;
+        const steerNote = steering.length
+          ? `\n\nНовые указания пользователя (учти их в первую очередь):\n${steering.map((s) => `- ${s}`).join('\n')}`
+          : '';
         history.push({
           role: 'user',
-          content: 'Ответ не является корректным JSON. Верни СТРОГО один JSON-объект вида {"thought":"...","say":"...","actions":[...]} без markdown и комментариев.',
+          content: `${historyNote}${steerNote}\nВерни только JSON по схеме.`,
+          parts: [{ type: 'image', dataUrl: capture.dataUrl, mimeType: 'image/jpeg', alt: 'Скриншот рабочего стола' }],
         });
-        continue;
-      }
-      consecutiveInvalid = 0;
-      const decision = parsed.decision;
-      if (decision.actions.length === 0) {
-        // A pure narration step: show it and give the model one more chance to act.
-        decision.actions = [{ type: 'wait', amount: 300 }];
-      }
-      history.push({
-        role: 'assistant',
-        content: JSON.stringify({ thought: decision.thought, say: decision.say, actions: decision.actions }).slice(0, 1800),
-      });
-
-      const step: SkalDeepStep = {
-        index: stepIndex + 1,
-        at: nowIso(),
-        thought: decision.thought || undefined,
-        say: decision.say || undefined,
-        actions: decision.actions,
-        executed: [],
-        screenSize: { width: capture.screenWidth, height: capture.screenHeight },
-      };
-      const pointerAction = decision.actions.find((a) => typeof a.x === 'number' && typeof a.y === 'number');
-      if (pointerAction) step.pointer = { x: pointerAction.x!, y: pointerAction.y! };
-      this.state.steps = [...this.state.steps, step];
-      if (decision.say) this.addTranscript('assistant', decision.say);
-      this.state.pointer = step.pointer;
-      this.publish();
-
-      const executed: SkalDeepAction[] = [];
-      for (const action of decision.actions) {
-        if (signal.aborted) break;
-        await this.waitIfPaused(signal);
-        if (signal.aborted) break;
-        if (action.type === 'finish') {
-          completed = true;
-          const summary = (action.summary || decision.say || decision.thought || 'Задача выполнена.').trim();
-          this.addTranscript('assistant', summary);
-          executed.push(action);
-          this.state = {
-            ...this.state,
-            status: 'done',
-            summary,
-            finishedAt: nowIso(),
-            paused: false,
-            steps: this.state.steps.map((s) => (s.index === step.index ? { ...s, executed, durationMs: Date.now() - startedStep } : s)),
-          };
-          this.publish();
-          return;
+        // Only the last two screenshots stay attached as pixels to keep latency and cost low.
+        let imagesKept = 0;
+        for (let i = history.length - 1; i >= 0; i--) {
+          const item = history[i];
+          if (item.role === 'user' && item.parts?.some((p) => p.type === 'image')) {
+            imagesKept++;
+            if (imagesKept > 2) {
+              history[i] = { ...item, parts: item.parts.filter((p) => p.type !== 'image') };
+            }
+          }
         }
-        if (action.type === 'say') {
-          if (action.text) this.addTranscript('assistant', action.text);
-          executed.push(action);
+        while (history.length > 20) {
+          history.shift();
+          while (history.length && history[0].role !== 'user') history.shift();
+        }
+
+        const startedStep = Date.now();
+        let result: { text: string; reasoning: string };
+        try {
+          result = await quickCompletion(runtime, {
+            profile,
+            model: visionModel,
+            system: fullSystem,
+            messages: history,
+            maxTokens: 1200,
+            temperature: 0.1,
+            signal,
+            purpose: 'computer',
+          });
+        } catch (error) {
+          if (signal.aborted || isAbortError(error)) return;
+          throw error;
+        }
+        if (signal.aborted) return;
+
+        const parsed = parseComputerDecision(result.text);
+        if (!parsed.decision) {
+          consecutiveInvalid++;
+          history.push({ role: 'assistant', content: result.text.slice(0, 1600) });
+          if (consecutiveInvalid >= 2) {
+            throw new Error(`${parsed.error || 'Модель вернула ответ не в формате JSON.'} Проверьте, что выбрана модель с поддержкой изображений и инструкций.`);
+          }
+          history.push({
+            role: 'user',
+            content: 'Ответ не является корректным JSON. Верни СТРОГО один JSON-объект вида {"thought":"...","say":"...","actions":[...]} без markdown и комментариев.',
+          });
           continue;
         }
-        try {
-          await this.computer.execute(action, { signal, screen: { width: capture.screenWidth, height: capture.screenHeight } });
-          executed.push(action);
-          if (action.x !== undefined && action.y !== undefined) {
-            step.pointer = { x: action.x, y: action.y };
-            this.state.pointer = step.pointer;
-          }
-        } catch (error) {
-          if (signal.aborted || isAbortError(error)) break;
-          step.error = errorMessage(error);
+        consecutiveInvalid = 0;
+        const decision = parsed.decision;
+        if (decision.actions.length === 0) {
+          // A pure narration step: show it and give the model one more chance to act.
+          decision.actions = [{ type: 'wait', amount: 300 }];
         }
-        this.state.steps = this.state.steps.map((s) => (s.index === step.index ? { ...s, executed: [...executed], pointer: step.pointer, error: step.error } : s));
-        this.state.pointer = step.pointer ?? this.state.pointer;
+        history.push({
+          role: 'assistant',
+          content: JSON.stringify({ thought: decision.thought, say: decision.say, actions: decision.actions }).slice(0, 1800),
+        });
+
+        const step: SkalDeepStep = {
+          index: this.state.steps.length + 1,
+          at: nowIso(),
+          thought: decision.thought || undefined,
+          say: decision.say || undefined,
+          actions: decision.actions,
+          executed: [],
+          screenSize: { width: capture.screenWidth, height: capture.screenHeight },
+        };
+        const pointerAction = decision.actions.find((a) => typeof a.x === 'number' && typeof a.y === 'number');
+        if (pointerAction) step.pointer = { x: pointerAction.x!, y: pointerAction.y! };
+        this.state.steps = [...this.state.steps, step];
+        if (decision.say) this.addTranscript('assistant', decision.say);
+        this.state.pointer = step.pointer;
         this.publish();
-        if (step.error) {
-          // Report the failure back to the model in the next turn instead of crashing the run.
-          history.push({ role: 'user', content: `Действие не выполнилось: ${step.error}. Проверь состояние экрана и выбери корректное действие.` });
+
+        const executed: SkalDeepAction[] = [];
+        let finishedThisStep = false;
+        for (const action of decision.actions) {
+          if (signal.aborted) break;
+          await this.waitIfPaused(signal);
+          if (signal.aborted) break;
+          if (action.type === 'finish') {
+            summary = (action.summary || decision.say || decision.thought || 'Задача выполнена.').trim();
+            this.addTranscript('assistant', summary);
+            executed.push(action);
+            finishedThisStep = true;
+            phaseEnded = true;
+            break;
+          }
+          if (action.type === 'say') {
+            if (action.text) this.addTranscript('assistant', action.text);
+            executed.push(action);
+            continue;
+          }
+          try {
+            await this.computer.execute(action, { signal, screen: { width: capture.screenWidth, height: capture.screenHeight } });
+            executed.push(action);
+            if (action.x !== undefined && action.y !== undefined) {
+              step.pointer = { x: action.x, y: action.y };
+              this.state.pointer = step.pointer;
+            }
+          } catch (error) {
+            if (signal.aborted || isAbortError(error)) break;
+            step.error = errorMessage(error);
+          }
+          this.state.steps = this.state.steps.map((s) => (s.index === step.index ? { ...s, executed: [...executed], pointer: step.pointer, error: step.error } : s));
+          this.state.pointer = step.pointer ?? this.state.pointer;
+          this.publish();
+          if (step.error) {
+            // Report the failure back to the model in the next turn instead of crashing the run.
+            history.push({ role: 'user', content: `Действие не выполнилось: ${step.error}. Проверь состояние экрана и выбери корректное действие.` });
+            break;
+          }
+          if (this.steerQueue.length) break;
+        }
+        this.state.steps = this.state.steps.map((s) => (s.index === step.index ? { ...s, executed, pointer: step.pointer, durationMs: Date.now() - startedStep } : s));
+        if (phaseEnded) {
+          this.state = {
+            ...this.state,
+            status: this.continuous ? 'watching' : 'done',
+            summary,
+            finishedAt: nowIso(),
+            watchingSince: this.continuous ? nowIso() : undefined,
+            paused: false,
+          };
+          this.publish();
+          void finishedThisStep;
           break;
         }
-        if (this.steerQueue.length) break;
+        this.publish();
       }
-      this.state.steps = this.state.steps.map((s) => (s.index === step.index ? { ...s, executed, pointer: step.pointer, durationMs: Date.now() - startedStep } : s));
-      this.publish();
-    }
 
-    if (!completed && !signal.aborted) {
-      const summary = `Достигнут лимит шагов (${maxSteps}). Задача может быть выполнена не полностью — продолжите новым запуском.`;
-      this.addTranscript('assistant', summary);
-      this.state = { ...this.state, status: 'done', summary, finishedAt: nowIso(), paused: false };
+      if (signal.aborted) return;
+      if (!phaseEnded) {
+        summary = `Достигнут лимит шагов (${maxSteps}). Задача может быть выполнена не полностью — продолжите новым запуском или подсказкой.`;
+        this.addTranscript('assistant', summary);
+        this.state = {
+          ...this.state,
+          status: this.continuous ? 'watching' : 'done',
+          summary,
+          finishedAt: nowIso(),
+          watchingSince: this.continuous ? nowIso() : undefined,
+          paused: false,
+        };
+        this.publish();
+      }
+
+      if (!this.continuous) {
+        this.frameLoopToken++;
+        return;
+      }
+
+      // Continuous mode: stay in watch mode with the live feed active until stopped or given a new objective.
+      const nextGoal = await this.waitForObjective(signal);
+      if (signal.aborted) return;
+      if (nextGoal === undefined) {
+        if (this.state.status === 'watching') {
+          this.state = { ...this.state, status: 'done', paused: false, finishedAt: nowIso() };
+          this.publish();
+        }
+        this.frameLoopToken++;
+        return;
+      }
+      goal = nextGoal;
+      this.state = {
+        ...this.state,
+        status: 'running',
+        goal,
+        summary: undefined,
+        watchingSince: undefined,
+        finishedAt: undefined,
+        paused: false,
+      };
       this.publish();
     }
   }

@@ -6,7 +6,7 @@ import { postJson, putJson, type Capabilities } from '../../lib/api';
 import type { ModeDefinition } from '../../../core/types';
 import { Modal } from '../../components/Modal';
 import { modeIcon } from '../../components/ModeControl';
-import { SettingRow } from './controls';
+import { SettingRow, Toggle } from './controls';
 
 interface AgentForm {
   defaultMode: string;
@@ -14,6 +14,22 @@ interface AgentForm {
   maxTokens: number;
   temperature: string;
   customInstructions: string;
+  autoCompact: boolean;
+  contextBudgetTokens: number;
+  compactThresholdPercent: number;
+}
+
+function formFromConfig(config: import('../../../core/types').AppConfig): AgentForm {
+  return {
+    defaultMode: config.agent.defaultMode || 'agent',
+    maxSteps: config.agent.maxSteps ?? 24,
+    maxTokens: config.agent.maxTokens ?? 4096,
+    temperature: config.agent.temperature === null || config.agent.temperature === undefined ? '' : String(config.agent.temperature),
+    customInstructions: config.agent.customInstructions || '',
+    autoCompact: config.agent.autoCompact !== false,
+    contextBudgetTokens: config.agent.contextBudgetTokens ?? 64000,
+    compactThresholdPercent: Math.round((config.agent.compactThreshold ?? 0.72) * 100),
+  };
 }
 
 export function AgentSettings() {
@@ -27,13 +43,9 @@ export function AgentSettings() {
   const loadContext = useAppStore((s) => s.loadContext);
   const toast = useAppStore((s) => s.toast);
   const cwd = session?.cwd || workspaces?.current || '';
-  const [form, setForm] = useState<AgentForm>({
-    defaultMode: config?.agent.defaultMode || 'agent',
-    maxSteps: config?.agent.maxSteps ?? 24,
-    maxTokens: config?.agent.maxTokens ?? 4096,
-    temperature: config?.agent.temperature === null || config?.agent.temperature === undefined ? '' : String(config.agent.temperature),
-    customInstructions: config?.agent.customInstructions || '',
-  });
+  const [form, setForm] = useState<AgentForm>(() => (config ? formFromConfig(config) : {
+    defaultMode: 'agent', maxSteps: 24, maxTokens: 4096, temperature: '', customInstructions: '', autoCompact: true, contextBudgetTokens: 64000, compactThresholdPercent: 72,
+  }));
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
@@ -43,13 +55,7 @@ export function AgentSettings() {
 
   useEffect(() => {
     if (!config || dirty) return;
-    setForm({
-      defaultMode: config.agent.defaultMode || 'agent',
-      maxSteps: config.agent.maxSteps ?? 24,
-      maxTokens: config.agent.maxTokens ?? 4096,
-      temperature: config.agent.temperature === null || config.agent.temperature === undefined ? '' : String(config.agent.temperature),
-      customInstructions: config.agent.customInstructions || '',
-    });
+    setForm(formFromConfig(config));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config]);
 
@@ -70,6 +76,9 @@ export function AgentSettings() {
           maxTokens: Math.min(32_000, Math.max(256, Math.trunc(Number(form.maxTokens) || 4096))),
           temperature: temperature === null || !Number.isFinite(temperature) ? null : temperature,
           customInstructions: form.customInstructions,
+          autoCompact: form.autoCompact,
+          contextBudgetTokens: Math.min(1_000_000, Math.max(800, Math.trunc(Number(form.contextBudgetTokens) || 64000))),
+          compactThreshold: Math.min(0.95, Math.max(0.3, (Number(form.compactThresholdPercent) || 72) / 100)),
         },
       });
       applyConfig(saved.config, saved.capabilities);
@@ -135,6 +144,21 @@ export function AgentSettings() {
           </SettingRow>
           <SettingRow title={t('settings.agent.temperature')} desc={t('settings.agent.temperatureHint')}>
             <input type="number" className="input input-number" min={0} max={2} step={0.1} placeholder="auto" value={form.temperature} onChange={(e) => update('temperature', e.target.value)} aria-label={t('settings.agent.temperature')} />
+          </SettingRow>
+          <SettingRow title={t('settings.agent.autoCompactTitle')} desc={t('settings.agent.autoCompactDesc')}>
+            <div className="compact-toggle-wrap">
+              <span className={`compact-toggle-label ${form.autoCompact ? 'is-on' : ''}`}>{form.autoCompact ? t('settings.agent.autoCompactOn') : t('settings.agent.autoCompactOff')}</span>
+              <Toggle checked={form.autoCompact} onChange={(autoCompact) => update('autoCompact', autoCompact)} label={t('settings.agent.autoCompactTitle')} />
+            </div>
+          </SettingRow>
+          <SettingRow title={t('settings.agent.contextBudget')} desc={t('settings.agent.contextBudgetHint')}>
+            <input type="number" className="input input-number" min={800} max={1000000} step={1000} value={form.contextBudgetTokens} disabled={!form.autoCompact} onChange={(e) => update('contextBudgetTokens', Number(e.target.value))} aria-label={t('settings.agent.contextBudget')} />
+          </SettingRow>
+          <SettingRow title={t('settings.agent.compactThreshold')} desc={t('settings.agent.compactThresholdHint')}>
+            <div className="threshold-control">
+              <input type="range" className="range range-sm" min={30} max={95} step={1} value={form.compactThresholdPercent} disabled={!form.autoCompact} onChange={(e) => update('compactThresholdPercent', Number(e.target.value))} aria-label={t('settings.agent.compactThreshold')} />
+              <span className="threshold-value">{form.compactThresholdPercent}%</span>
+            </div>
           </SettingRow>
         </div>
       </section>

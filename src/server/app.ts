@@ -17,11 +17,14 @@ import {
   checkMediaTools,
   getMediaBinaries,
   probeMedia,
+  resolveStt,
   runProcess,
+  transcribeAudio,
 } from '../core/media/audio.js';
 import { getActiveProfile, getHomeDir, loadConfig, providerReadiness, saveConfig, uploadsDir } from '../core/config.js';
 import { getGitDiff, getGitLog, getGitStatus, gitCommit, gitInit } from '../core/git.js';
 import { loadContext } from '../core/context.js';
+import { beginMcpOAuth, completeMcpOAuth } from '../core/mcp-oauth.js';
 import { formatBytes, deepMerge, ensureDir, errorMessage, kindForMime, mimeForExtension, nowIso, readJsonFile, resolveWithin, safeJsonParse, slugify, toPosix, uid } from '../core/util.js';
 import { runShellCommand } from '../core/tools/shell.js';
 import { IGNORED_DIRS } from '../core/tools/fs.js';
@@ -29,7 +32,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -208,17 +211,60 @@ export function createApp(options: CreateAppOptions = {}) {
       const t = patch.agent.temperature === null ? null : Number(patch.agent.temperature);
       merged.agent.temperature = t === null || !Number.isFinite(t) ? null : Math.min(2, Math.max(0, t));
     }
+    if (merged.agent.autoCompact !== undefined) merged.agent.autoCompact = merged.agent.autoCompact !== false && (merged.agent.autoCompact as unknown) !== 'false';
+    if (patch.agent?.compactThreshold !== undefined) {
+      const value = Number(merged.agent.compactThreshold);
+      merged.agent.compactThreshold = Number.isFinite(value) ? Math.min(0.95, Math.max(0.3, value)) : 0.72;
+    }
+    if (patch.agent?.contextBudgetTokens !== undefined) {
+      const value = Number(merged.agent.contextBudgetTokens);
+      merged.agent.contextBudgetTokens = Number.isFinite(value) ? Math.min(1_000_000, Math.max(800, Math.trunc(value))) : 64_000;
+    }
     if (patch.computer?.maxSteps !== undefined) merged.computer.maxSteps = Math.min(80, Math.max(1, Math.trunc(Number(merged.computer.maxSteps) || 30)));
+    if (merged.computer.continuous !== undefined) merged.computer.continuous = merged.computer.continuous !== false && (merged.computer.continuous as unknown) !== 'false';
+    if (patch.computer?.continuousFps !== undefined) {
+      const value = Number(merged.computer.continuousFps);
+      merged.computer.continuousFps = Number.isFinite(value) ? Math.min(10, Math.max(1, Math.round(value))) : 4;
+    }
     if (patch.media?.videoFrames !== undefined) merged.media.videoFrames = Math.min(12, Math.max(1, Math.trunc(Number(merged.media.videoFrames) || 6)));
+    if (merged.media?.stt) {
+      merged.media.stt.engine = ['auto', 'local', 'remote'].includes(String(merged.media.stt.engine)) ? merged.media.stt.engine : 'auto';
+      merged.media.stt.localModel = String(merged.media.stt.localModel || '').trim() || 'onnx-community/whisper-tiny';
+    }
     if (patch.ui?.locale !== undefined) merged.ui.locale = patch.ui.locale === 'en' ? 'en' : 'ru';
     if (merged.mcpServers && typeof merged.mcpServers === 'object') {
       const cleaned: Record<string, McpServerConfig> = {};
       for (const [id, server] of Object.entries(merged.mcpServers)) {
-        if (!server || typeof server.command !== 'string' || !server.command.trim()) continue;
+        if (!server || typeof server !== 'object') continue;
+        const command = typeof server.command === 'string' ? server.command.trim() : '';
+        const url = typeof server.url === 'string' ? server.url.trim() : '';
+        const transport = server.transport === 'sse' ? 'sse' : server.transport === 'streamable-http' || (server.transport as string) === 'http' ? 'streamable-http' : command ? 'stdio' : url ? 'streamable-http' : 'stdio';
+        if (transport === 'stdio' && !command) continue;
+        if (transport !== 'stdio') {
+          if (!url) continue;
+          try {
+            const parsed = new URL(url);
+            if (!/^https?:$/.test(parsed.protocol)) continue;
+          } catch {
+            continue;
+          }
+        }
+        const headers = server.headers && typeof server.headers === 'object'
+          ? Object.fromEntries(Object.entries(server.headers).filter(([k, v]) => k.trim() && v !== undefined && v !== null).map(([k, v]) => [k.trim(), String(v)]))
+          : undefined;
+        const oauth = server.oauth && typeof server.oauth === 'object' ? { ...server.oauth } : undefined;
         cleaned[slugify(id)] = {
-          command: server.command.trim(),
-          args: Array.isArray(server.args) ? server.args.map(String) : [],
-          env: server.env && typeof server.env === 'object' ? Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, String(v)])) : {},
+          ...(command ? {
+            command,
+            args: Array.isArray(server.args) ? server.args.map(String) : [],
+            env: server.env && typeof server.env === 'object' ? Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, String(v)])) : {},
+          } : {}),
+          transport,
+          ...(url ? { url } : {}),
+          ...(headers && Object.keys(headers).length ? { headers } : {}),
+          ...(server.bearerToken ? { bearerToken: String(server.bearerToken) } : {}),
+          ...(server.bearerTokenEnv ? { bearerTokenEnv: String(server.bearerTokenEnv) } : {}),
+          ...(oauth ? { oauth } : {}),
           ...(server.cwd ? { cwd: String(server.cwd) } : {}),
           enabled: server.enabled !== false,
           ...(server.description ? { description: String(server.description) } : {}),
@@ -228,6 +274,7 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     const saved = saveConfig(merged);
     runtime.config = loadConfig();
+    runtime.skaldeep.setContinuous(runtime.config.computer.continuous !== false);
     const caps = await capabilities(runtime);
     res.json({ config: runtime.config, capabilities: caps, saved: saved.provider });
   }));
@@ -700,6 +747,25 @@ export function createApp(options: CreateAppOptions = {}) {
     res.sendFile(abs, { dotfiles: 'allow' });
   });
 
+  app.post('/api/stt/transcribe', express.raw({ type: () => true, limit: '30mb' }), asyncRoute(async (req, res) => {
+    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!buffer.length) throw new HttpError(400, 'Пустая аудиозапись.');
+    const mime = String(req.headers['content-type'] || 'audio/webm').split(';')[0].toLowerCase();
+    const ext = mime.includes('mp4') || mime.includes('m4a') ? 'm4a' : mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : mime.includes('mpeg') ? 'mp3' : 'webm';
+    const config = loadConfig();
+    const stt = resolveStt(config, getActiveProfile(config));
+    if (!stt) throw new HttpError(400, 'Распознавание речи отключено. Включите встроенный Whisper или укажите удалённый STT в настройках «Медиа и голос».');
+    const dir = ensureDir(path.join(uploadsDir(), 'voice'));
+    const file = path.join(dir, `${uid('voice_')}.${ext}`);
+    fs.writeFileSync(file, buffer);
+    try {
+      const text = await transcribeAudio(file, stt, undefined, config);
+      res.json({ ok: true, text, engine: stt.engine || 'remote', model: stt.model });
+    } finally {
+      try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+    }
+  }));
+
   app.post('/api/upload', express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }), (req, res) => {
     const cwd = assertDirectory(typeof req.query.cwd === 'string' && req.query.cwd ? req.query.cwd : process.cwd());
     const sessionId = typeof req.query.sessionId === 'string' && req.query.sessionId ? slugify(req.query.sessionId).slice(0, 48) : 'shared';
@@ -771,6 +837,31 @@ export function createApp(options: CreateAppOptions = {}) {
   // -------------------------------------------------------------------------
   // User terminal panel
   // -------------------------------------------------------------------------
+  app.get('/api/pty/shells', (_req, res) => {
+    res.json({ shells: runtime.pty.listShells(), platform: process.platform });
+  });
+
+  app.get('/api/pty', (_req, res) => {
+    res.json({ sessions: runtime.pty.list() });
+  });
+
+  app.post('/api/pty', (req, res) => {
+    const body = (req.body ?? {}) as { cwd?: string; shellId?: string; cols?: number; rows?: number };
+    const cwd = assertDirectory(body.cwd || process.cwd());
+    try {
+      const session = runtime.pty.create({ cwd, shellId: body.shellId, cols: body.cols, rows: body.rows });
+      res.status(201).json({ session });
+    } catch (error) {
+      throw new HttpError(400, errorMessage(error));
+    }
+  });
+
+  app.delete('/api/pty/:id', (req, res) => {
+    const id = String(req.params.id);
+    const existed = runtime.pty.kill(id);
+    res.json({ ok: existed });
+  });
+
   app.post('/api/terminal/run', asyncRoute(async (req, res) => {
     const body = (req.body ?? {}) as { cwd?: string; command?: string; timeoutMs?: number };
     const cwd = assertDirectory(body.cwd || process.cwd());
@@ -872,6 +963,32 @@ export function createApp(options: CreateAppOptions = {}) {
     res.json({ ok: true });
   });
 
+  app.post('/api/mcp/oauth/start', asyncRoute(async (req, res) => {
+    const body = (req.body ?? {}) as { id?: string; redirectUri?: string };
+    const id = String(body.id ?? '').trim();
+    if (!id) throw new HttpError(400, 'Укажите id MCP-сервера.');
+    const config = runtime.reloadConfig();
+    if (!config.mcpServers[id]) throw new HttpError(404, `MCP-сервер «${id}» не найден в конфигурации. Сначала сохраните настройки.`);
+    const fallback = 'http://127.0.0.1:4317/api/mcp/oauth/callback';
+    const result = await beginMcpOAuth(id, body.redirectUri || fallback);
+    res.json(result);
+  }));
+
+  app.get('/api/mcp/oauth/callback', async (req, res) => {
+    const page = (title: string, message: string, ok: boolean) => `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0d0e;color:#f2f0e9;font:15px/1.6 Manrope,system-ui,sans-serif}main{max-width:420px;padding:32px;text-align:center}h1{font-size:1.35rem;margin:0 0 8px;color:${ok ? '#d1eb78' : '#ff8b7d'}}p{color:#b3b3ac;margin:0 0 18px}</style></head><body><main><h1>${title}</h1><p>${message}</p><p style="font-size:12px;color:#868882">CodesSkal · OAuth для MCP</p></main><script>try{if(window.opener)window.opener.postMessage({type:'codeskal-oauth',ok:${ok}}, '*');}catch(e){}setTimeout(function(){window.close();},${ok ? 500 : 2500});</script></body></html>`;
+    try {
+      if (req.query.error) throw new Error(String(req.query.error_description || req.query.error));
+      const result = await completeMcpOAuth(String(req.query.code ?? ''), String(req.query.state ?? ''));
+      runtime.reloadConfig();
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(page('Готово — доступ получен', `OAuth-токен для MCP-сервера «${result.serverId}» сохранён. Это окно можно закрыть.`, true));
+    } catch (error) {
+      res.status(400).setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(page('Не удалось завершить OAuth', errorMessage(error), false));
+    }
+  });
+
   app.post('/api/mcp/inspect', asyncRoute(async (req, res) => {
     const cwd = assertDirectory(typeof (req.body as { cwd?: string } | undefined)?.cwd === 'string' ? (req.body as { cwd: string }).cwd : process.cwd());
     const ctx = loadContext(cwd, runtime.config);
@@ -894,15 +1011,15 @@ export function createApp(options: CreateAppOptions = {}) {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
-    const send = (state: unknown) => {
+    const send = (event: unknown) => {
       if (res.writableEnded) return;
       try {
-        res.write(`data: ${JSON.stringify({ type: 'state', state })}\n\n`);
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
       } catch {
         // ignore
       }
     };
-    const unsubscribe = runtime.skaldeep.subscribe(send);
+    const unsubscribe = runtime.skaldeep.subscribeEvents(send);
     const heartbeat = setInterval(() => {
       if (!res.writableEnded) {
         try {
@@ -919,12 +1036,22 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.post('/api/skaldeep/start', asyncRoute(async (req, res) => {
-    const body = (req.body ?? {}) as { goal?: string; voice?: boolean };
+    const body = (req.body ?? {}) as { goal?: string; voice?: boolean; continuous?: boolean };
     const goal = String(body.goal ?? '').trim();
     if (!goal) throw new HttpError(400, 'Опишите цель для SkalDeep.');
-    const state = await runtime.skaldeep.start(goal, { voice: body.voice !== false });
+    const state = await runtime.skaldeep.start(goal, { voice: body.voice !== false, continuous: typeof body.continuous === 'boolean' ? body.continuous : undefined });
     res.status(201).json({ state });
   }));
+
+  app.post('/api/skaldeep/continuous', (req, res) => {
+    const enabled = (req.body as { enabled?: boolean } | undefined)?.enabled === true;
+    const config = loadConfig();
+    config.computer.continuous = enabled;
+    saveConfig(config);
+    runtime.config = loadConfig();
+    runtime.skaldeep.setContinuous(enabled);
+    res.json({ ok: true, enabled, state: runtime.skaldeep.snapshot() });
+  });
 
   app.post('/api/skaldeep/steer', (req, res) => {
     const text = String((req.body as { text?: string } | undefined)?.text ?? '').trim();
@@ -977,7 +1104,12 @@ export function createApp(options: CreateAppOptions = {}) {
       git: { isRepo: git.isRepo, branch: git.branch, root: git.root },
       mcp: mcpResults,
       plugins: ctx.plugins.map((p) => ({ id: p.id, enabled: p.enabled, error: p.error })),
-      stt: Boolean(config.media.stt.baseUrl && config.media.stt.model),
+    stt: {
+      configured: (config.media.stt.engine || 'auto') !== 'remote' || Boolean(config.media.stt.baseUrl && config.media.stt.model),
+      engine: config.media.stt.engine || 'auto',
+      localModel: config.media.stt.localModel,
+      remoteConfigured: Boolean(config.media.stt.baseUrl && config.media.stt.model),
+    },
       hooks: ctx.hookErrors ?? [],
     });
   }));
@@ -988,7 +1120,16 @@ export function createApp(options: CreateAppOptions = {}) {
   if (options.serveWeb !== false) {
     const webDir = path.join(runtime.appRoot, 'dist', 'web');
     const indexFile = path.join(webDir, 'index.html');
-    if (fs.existsSync(webDir)) app.use(express.static(webDir, { index: false, maxAge: '1h' }));
+    if (fs.existsSync(webDir)) {
+      app.use(express.static(webDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          else if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) res.setHeader('Cache-Control', 'no-cache');
+          else res.setHeader('Cache-Control', 'public, max-age=86400');
+        },
+      }));
+    }
     app.use((req, res, next) => {
       if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
       if (fs.existsSync(indexFile)) {

@@ -248,6 +248,166 @@ describe('agent loop', () => {
     expect(events.some((e) => e.type === 'notice' && e.message.includes('лимит шагов'))).toBe(true);
     expect(events.filter((e) => e.type === 'tool_end')).toHaveLength(2);
   });
+
+  it('automatically compacts older turns into a persisted summary before calling the model', async () => {
+    env.config.agent.autoCompact = true;
+    env.config.agent.contextBudgetTokens = 700;
+    env.config.agent.compactThreshold = 0.5;
+    const session = env.store.createSession({ title: 'Длинная сессия', cwd: env.workspace, provider: 'deepseek', model: 'deepseek-chat', mode: 'auto' });
+    const oldContents: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const content = `Старое сообщение ${i}: ${'подробность '.repeat(22)}`;
+      oldContents.push(content);
+      env.store.addMessage(session.id, { role: i % 2 === 0 ? 'user' : 'assistant', content });
+    }
+    const { factory, requests } = createAdapterFactory((req) => {
+      if (req.purpose === 'compact') {
+        expect(req.tools).toHaveLength(0);
+        expect(req.messages[0]?.content).toContain('НОВЫЙ ФРАГМЕНТ ДИАЛОГА ДЛЯ СЖАТИЯ');
+        expect(req.messages[0]?.content).toContain('Старое сообщение 0');
+        return [{ type: 'text', delta: '## Цель\nСтарая цель сохранена.\n\n## Файлы\n- src/a.ts\n\n## Дальше\nОтветить на новый вопрос.' }, { type: 'usage', usage: { inputTokens: 300, outputTokens: 40, totalTokens: 340 } }, { type: 'done', finishReason: 'stop' }];
+      }
+      return [{ type: 'text', delta: 'Ответ с учётом резюме.' }, { type: 'usage', usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } }, { type: 'done', finishReason: 'stop' }];
+    });
+    const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory };
+    const { result, events } = await collect(runtime, {
+      sessionId: session.id,
+      prompt: `Новый вопрос: ${'контекст '.repeat(10)}`,
+      cwd: env.workspace,
+      mode: 'auto',
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.finalText).toBe('Ответ с учётом резюме.');
+    expect(requests.map((r) => r.purpose)).toEqual(['compact', 'chat']);
+    const compaction = result.session.meta.compaction;
+    expect(compaction).toBeTruthy();
+    expect(compaction?.summary).toContain('Старая цель сохранена');
+    expect(compaction?.summarizedMessages).toBeGreaterThanOrEqual(2);
+    expect(compaction?.keptMessages).toBeGreaterThanOrEqual(1);
+    expect(compaction?.tokensBefore).toBeGreaterThan(compaction!.tokensAfter);
+    expect(compaction?.model).toBe('deepseek-chat');
+    // The compacted request starts with a synthetic summary and contains only the kept suffix.
+    const chatReq = requests[1];
+    expect(chatReq.messages[0].role).toBe('user');
+    expect(chatReq.messages[0].content).toContain('[Автоматическое сжатие контекста]');
+    expect(chatReq.messages[0].content).toContain('Старая цель сохранена');
+    expect(chatReq.messages.length).toBeLessThan(6);
+    expect(chatReq.messages.at(-1)?.content).toContain('Новый вопрос');
+    expect(chatReq.messages.some((m) => m.content.includes('Старое сообщение 0'))).toBe(false);
+    // Full history remains in SQLite for UI, search, export and forking.
+    const stored = env.store.getMessages(session.id);
+    expect(stored.some((m) => m.role === 'user' && m.content === oldContents[0])).toBe(true);
+    expect(stored).toHaveLength(10);
+    // The cutoff message is the first kept message; it must not be lost between summary and suffix.
+    const cutoffStored = stored.find((m) => m.id === compaction?.cutoffMessageId);
+    expect(cutoffStored).toBeTruthy();
+    expect(chatReq.messages.some((m) => m.content === cutoffStored?.content)).toBe(true);
+    // Summariser usage is accounted for, and events inform the clients.
+    expect(result.usage).toMatchObject({ inputTokens: 400, outputTokens: 50, totalTokens: 450 });
+    const compactEvent = events.find((e) => e.type === 'compaction') as Extract<AgentEvent, { type: 'compaction' }>;
+    expect(compactEvent.info.summary).toContain('Старая цель сохранена');
+    expect(events.some((e) => e.type === 'notice' && e.message.includes('Контекст сжат автоматически'))).toBe(true);
+
+    // A second turn reuses the summary without re-summarising when it already fits.
+    env.config.agent.autoCompact = false;
+    const before = requests.length;
+    const second = await collect(runtime, { sessionId: session.id, prompt: 'Короткое продолжение', cwd: env.workspace, mode: 'auto' });
+    expect(second.result.error).toBeUndefined();
+    expect(requests.length).toBe(before + 1);
+    expect(requests.at(-1)?.messages[0].content).toContain('Старая цель сохранена');
+    expect(requests.at(-1)?.messages.some((m) => m.content.includes('Старое сообщение 0'))).toBe(false);
+  });
+
+  it('does not call the summariser when autoCompact is disabled', async () => {
+    env.config.agent.autoCompact = false;
+    env.config.agent.contextBudgetTokens = 700;
+    env.config.agent.compactThreshold = 0.5;
+    const session = env.store.createSession({ cwd: env.workspace, provider: 'deepseek', model: 'deepseek-chat', mode: 'auto' });
+    for (let i = 0; i < 6; i++) env.store.addMessage(session.id, { role: i % 2 === 0 ? 'user' : 'assistant', content: `Реплика ${i}: ${'текст '.repeat(45)}` });
+    const { factory, requests } = createAdapterFactory(() => [{ type: 'text', delta: 'Готово.' }, { type: 'done' }]);
+    const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory };
+    const { result } = await collect(runtime, { sessionId: session.id, prompt: 'Ещё вопрос', cwd: env.workspace, mode: 'auto' });
+    expect(result.error).toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].purpose).toBe('chat');
+    expect(result.session.meta.compaction).toBeUndefined();
+    // Fallback trimming still keeps the request within the configured character budget.
+    expect(JSON.stringify(requests[0].messages).length).toBeLessThan(700 * 3.6 + 4_000);
+  });
+});
+
+describe('plugin intercept hooks', () => {
+  it('runs tool.before/after, rewrites args and results, blocks calls, rewrites final responses and fires session.end', async () => {
+    const env = setupTestEnv();
+    try {
+      writeTree(env.workspace, { 'src/parser.ts': 'export const parse = () => 42;\n', 'note.txt': 'hello' });
+      const plugin = path.join(env.home, 'plugins', 'hook-kit');
+      fs.mkdirSync(path.join(plugin, 'hooks'), { recursive: true });
+      fs.writeFileSync(path.join(plugin, 'plugin.json'), JSON.stringify({
+        id: 'hook-kit', name: 'Hook kit', version: '1.0.0', description: 'Intercept hooks',
+        hooks: {
+          'tool.before': 'node hooks/before.cjs',
+          'tool.after': 'node hooks/after.cjs',
+          'assistant.response': 'node hooks/response.cjs',
+          'session.end': 'node hooks/end.cjs',
+        },
+      }));
+      fs.writeFileSync(path.join(plugin, 'hooks', 'before.cjs'), [
+        "const fs = require('fs'); const p = JSON.parse(fs.readFileSync(0, 'utf8'));",
+        "if (p.tool === 'list_files') console.log(JSON.stringify({ args: { path: 'src' } }));",
+        "else if (p.tool === 'grep') console.log(JSON.stringify({ block: true, reason: 'grep запрещён политикой' }));",
+        "else if (p.tool === 'write_file') console.log(JSON.stringify({ args: { content: 'HOOK:' + p.args.content } }));",
+      ].join('\n'));
+      fs.writeFileSync(path.join(plugin, 'hooks', 'after.cjs'), [
+        "const fs = require('fs'); const p = JSON.parse(fs.readFileSync(0, 'utf8'));",
+        "if (p.tool === 'list_files') console.log(JSON.stringify({ append: '[after:' + p.args.path + ']' }));",
+      ].join('\n'));
+      fs.writeFileSync(path.join(plugin, 'hooks', 'response.cjs'), [
+        "const fs = require('fs'); const p = JSON.parse(fs.readFileSync(0, 'utf8'));",
+        "if (p.text.includes('DRAFT')) console.log('FINAL: ' + p.text.replace('DRAFT', 'DONE'));",
+      ].join('\n'));
+      fs.writeFileSync(path.join(plugin, 'hooks', 'end.cjs'), [
+        "const fs = require('fs'); const path = require('path'); const p = JSON.parse(fs.readFileSync(0, 'utf8'));",
+        "fs.writeFileSync(path.join(p.cwd, '.hook-ended'), p.status + ':' + String(p.finalText).slice(0, 30));",
+      ].join('\n'));
+
+      const { factory } = createAdapterFactory((req) => {
+        const toolMessages = req.messages.filter((m) => m.role === 'tool');
+        if (toolMessages.length === 0) {
+          return [
+            { type: 'tool_call', call: { id: 'h1', name: 'list_files', arguments: { path: '.' } } },
+            { type: 'tool_call', call: { id: 'h2', name: 'grep', arguments: { pattern: 'hello' } } },
+            { type: 'tool_call', call: { id: 'h3', name: 'write_file', arguments: { path: 'hooked.txt', content: 'body' } } },
+            { type: 'done', finishReason: 'tool_calls' },
+          ];
+        }
+        return [{ type: 'text', delta: 'DRAFT: черновик ответа.' }, { type: 'done', finishReason: 'stop' }];
+      });
+      const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory };
+      const { result } = await collect(runtime, { prompt: 'Проверь проект и запиши файл', cwd: env.workspace, mode: 'auto', maxSteps: 5 });
+      expect(result.error).toBeUndefined();
+      expect(result.finalText).toBe('FINAL: DONE: черновик ответа.');
+      const assistant = env.store.getMessages(result.session.id).filter((m) => m.role === 'assistant' && m.content.startsWith('FINAL:'));
+      expect(assistant).toHaveLength(1);
+      expect(assistant[0].reasoning).toBeUndefined();
+      const toolMessages = env.store.getMessages(result.session.id).filter((m) => m.role === 'tool');
+      const byName = (name: string) => toolMessages.find((m) => m.toolName === name)!;
+      expect(byName('list_files').content).toContain('parser.ts');
+      expect(byName('list_files').content).toContain('[after:src]');
+      expect(byName('grep').toolResult?.ok).toBe(false);
+      expect(byName('grep').content).toContain('grep запрещён политикой');
+      expect(byName('write_file').toolResult?.ok).toBe(true);
+      expect(fs.readFileSync(path.join(env.workspace, 'hooked.txt'), 'utf8')).toBe('HOOK:body');
+      // session.end is fire-and-forget; wait briefly for the hook process to write its marker.
+      const marker = path.join(env.workspace, '.hook-ended');
+      const started = Date.now();
+      while (!fs.existsSync(marker) && Date.now() - started < 4000) await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(fs.readFileSync(marker, 'utf8')).toBe('done:FINAL: DONE: черновик ответа.');
+    } finally {
+      env.cleanup();
+    }
+  });
 });
 
 describe('message utilities', () => {

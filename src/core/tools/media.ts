@@ -34,8 +34,8 @@ export const listenAudioTool: ToolDefinition = {
     if (stt && bool(args, 'transcribe', true)) {
       try {
         const language = str(args, 'language') || stt.language || undefined;
-        transcript = await transcribeAudio(abs, { ...stt, language }, ctx.signal);
-        transcriptSource = `${stt.source === 'config' ? 'STT' : 'OpenAI Whisper'} · ${stt.model}`;
+        transcript = await transcribeAudio(abs, { ...stt, language }, ctx.signal, ctx.config);
+        transcriptSource = stt.engine === 'local' ? `встроенный Whisper (локально) · ${stt.model}` : `${stt.source === 'config' ? 'STT' : 'OpenAI Whisper'} · ${stt.model}`;
       } catch (error) {
         transcriptSource = `ошибка STT: ${(error as Error).message}`;
       }
@@ -57,7 +57,7 @@ export const listenAudioTool: ToolDefinition = {
         nativeNote = `\n\n(Не удалось прикрепить аудио напрямую: ${(error as Error).message})`;
       }
     } else {
-      nativeNote = '\n\nПрямое аудио-вложение не подключено: вывод основан на реальном анализе сигнала' + (transcript ? ' и расшифровке речи.' : '. Для распознавания речи настройте STT, для «нативного слуха» — аудиомодель в настройках провайдера.');
+      nativeNote = '\n\nПрямое аудио-вложение не подключено: вывод основан на реальном анализе сигнала' + (transcript ? ' и расшифровке речи.' : '. Включите распознавание речи в настройках или укажите аудиомодель провайдера для нативного слуха.');
     }
     if (transcriptSource && !transcript) nativeNote += `\nРаспознавание речи: ${transcriptSource}`;
     const output = `${analysis.report}${nativeNote}`;
@@ -130,13 +130,13 @@ export const watchVideoTool: ToolDefinition = {
         let transcript = '';
         if (stt) {
           try {
-            transcript = await transcribeAudio(abs, stt, ctx.signal);
+            transcript = await transcribeAudio(abs, stt, ctx.signal, ctx.config);
           } catch (error) {
             audioSummary += `ошибка STT (${(error as Error).message.slice(0, 160)})`;
           }
         }
         if (transcript) audioSummary += transcript || '(тишина / речь не распознана)';
-        else if (!stt) audioSummary += 'STT не настроен — речь не расшифрована; доступен акустический анализ.';
+        else if (!stt) audioSummary += 'STT отключён — речь не расшифрована; доступен акустический анализ.';
       } catch (error) {
         audioSummary = `\n\nЗВУКОВАЯ ДОРОЖКА: анализ не удался (${(error as Error).message.slice(0, 200)})`;
       }

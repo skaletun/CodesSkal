@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { AlertTriangle, AudioLines, Check, Copy, FileText, GitFork, Image as ImageIcon, Play, Sparkles, X } from 'lucide-react';
 import type { Attachment, ChatMessage, ContentPart, ToolCall } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 import { formatBytes, formatTime } from '../lib/format';
 import { mediaUrl } from '../lib/api';
-import { Markdown } from './Markdown';
+import { Markdown } from './LazyMarkdown';
 import { ToolCard, toolTitle } from './ToolCard';
 import { LogoMark } from './Logo';
 
@@ -140,10 +140,10 @@ interface MessageViewProps {
   message: ChatMessage;
   callMap: Map<string, ToolCall>;
   isStreamingAnchor?: boolean;
-  onFork?: () => void;
+  onForkMessage?: (message: ChatMessage) => void;
 }
 
-export function MessageView({ message, callMap, onFork }: MessageViewProps) {
+export const MessageView = memo(function MessageView({ message, callMap, onForkMessage }: MessageViewProps) {
   const { t, locale } = useI18n();
   const prefs = useAppStore((s) => s.prefs);
   const toast = useAppStore((s) => s.toast);
@@ -232,8 +232,8 @@ export function MessageView({ message, callMap, onFork }: MessageViewProps) {
                   {copied ? <Check size={13} /> : <Copy size={13} />}
                   <span>{copied ? t('chat.copied') : t('common.copy')}</span>
                 </button>
-                {onFork && (
-                  <button type="button" className="msg-action" onClick={onFork} title={t('chat.forkHere')}>
+                {onForkMessage && (
+                  <button type="button" className="msg-action" onClick={() => onForkMessage(message)} title={t('chat.forkHere')}>
                     <GitFork size={13} />
                     <span>{t('chat.forkHere')}</span>
                   </button>
@@ -250,7 +250,7 @@ export function MessageView({ message, callMap, onFork }: MessageViewProps) {
       </div>
     </div>
   );
-}
+});
 
 export function StreamingMessage({ text, reasoning }: { text: string; reasoning: string }) {
   const { t } = useI18n();

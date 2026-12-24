@@ -476,22 +476,28 @@ export function loadContext(cwd: string, config: AppConfig): LoadedContext {
     mcpServers,
   };
 
-  if (allHooks.length) {
-    const hookErrors: string[] = [];
-    ctx.hookErrors = hookErrors;
-    ctx.hookRunner = async (event, payload) => {
-      const chunks: string[] = [];
-      for (const hook of allHooks) {
-        const prefix = `__EVENT__:${event}::`;
-        if (!hook.command.startsWith(prefix)) continue;
-        const script = hook.command.slice(prefix.length);
-        const out = await runHookCommand(script, event, { ...payload, pluginId: hook.pluginId }, root);
-        if (out) chunks.push(`[${hook.pluginId}] ${out}`);
-        if (out.startsWith('[hook') && out.includes('таймаут')) hookErrors.push(out);
-      }
-      return chunks.join('\n');
-    };
-  }
+ if (allHooks.length) {
+   const hookErrors: string[] = [];
+   ctx.hookErrors = hookErrors;
+   const runEvent = async (event: string, payload: Record<string, unknown>): Promise<Array<{ pluginId: string; output: string }>> => {
+     const results: Array<{ pluginId: string; output: string }> = [];
+     for (const hook of allHooks) {
+       const prefix = `__EVENT__:${event}::`;
+       if (!hook.command.startsWith(prefix)) continue;
+       const script = hook.command.slice(prefix.length);
+       const out = await runHookCommand(script, event, { ...payload, pluginId: hook.pluginId }, root);
+       const output = out.trim();
+       if (output) results.push({ pluginId: hook.pluginId, output });
+       if (out.startsWith('[hook') && out.includes('таймаут')) hookErrors.push(out);
+     }
+     return results;
+   };
+   ctx.hookResults = runEvent;
+   ctx.hookRunner = async (event, payload) => {
+     const results = await runEvent(event, payload);
+     return results.filter((r) => r.output).map((r) => `[${r.pluginId}] ${r.output}`).join('\n');
+   };
+ }
   return ctx;
 }
 

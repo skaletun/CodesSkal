@@ -31,6 +31,8 @@ export function setupTestEnv(configure?: (config: AppConfig) => void, prefix = '
   delete process.env.OPENROUTER_BASE_URL;
   delete process.env.OLLAMA_BASE_URL;
   const config = defaultConfig();
+  // Keep unit tests deterministic/offline by default; local Whisper is opted into explicitly in its own test.
+  config.media.stt.engine = 'remote';
   configure?.(config);
   saveConfig(config);
   const store = new CodesSkalStore();

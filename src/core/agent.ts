@@ -8,6 +8,7 @@ import type {
   Attachment,
   AudioPart,
   ChatMessage,
+  CompactionInfo,
   ContentPart,
   ImagePart,
   ModeDefinition,
@@ -211,6 +212,72 @@ export function trimProviderMessages(messages: ProviderMessage[], budgetChars = 
   return sliced;
 }
 
+/** Provider messages with an active automatic-compaction summary injected before the kept suffix. */
+export function buildProviderMessagesWithCompaction(stored: ChatMessage[], meta?: { compaction?: CompactionInfo }): ProviderMessage[] {
+  const compaction = meta?.compaction;
+  if (compaction?.summary && compaction.cutoffMessageId) {
+    const cutoffIndex = stored.findIndex((m) => m.id === compaction.cutoffMessageId);
+    if (cutoffIndex >= 0) {
+      const kept = buildProviderMessages(stored.slice(cutoffIndex));
+      const summaryMessage: ProviderMessage = {
+        role: 'user',
+        content: `[Автоматическое сжатие контекста] Краткое резюме предыдущей части сессии. Эти факты и договорённости извлечены из реальной истории; опирайся на них и не переспрашивай уже известное:\n\n${compaction.summary}`,
+      };
+      return [summaryMessage, ...kept];
+    }
+  }
+  return buildProviderMessages(stored);
+}
+
+export function estimateProviderMessageTokens(message: ProviderMessage): number {
+  let tokens = message.content.length / 3.6 + 6;
+  if (message.toolCalls?.length) tokens += JSON.stringify(message.toolCalls).length / 3.6;
+  for (const part of message.parts ?? []) {
+    if (part.type === 'image') tokens += 1100;
+    else if (part.type === 'audio') tokens += 1500;
+    else tokens += part.text.length / 3.6;
+  }
+  return Math.ceil(tokens);
+}
+
+export function estimateContextTokens(system: string, tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>, messages: ProviderMessage[]): number {
+  const systemTokens = Math.ceil(system.length / 3.6);
+  const toolTokens = Math.ceil(JSON.stringify(tools).length / 3.6);
+  return systemTokens + toolTokens + messages.reduce((sum, m) => sum + estimateProviderMessageTokens(m), 0);
+}
+
+const AUTO_COMPACT_SYSTEM_PROMPT = [
+  'Ты — механизм автоматического сжатия контекста инженерного агента CodesSkal.',
+  'На вход подаётся предыдущее резюме (если оно есть) и фрагмент реального диалога «Пользователь / Агент / Результаты инструментов».',
+  'Сделай новое компактное, но полное рабочее резюме на языке диалога, которое заменит эти сообщения в контексте модели.',
+  'Обязательно сохрани: исходную цель и все уточнения пользователя; принятые решения и договорённости; изменённые/созданные/прочитанные файлы (точные пути); важные факты из кода и данных; выполненные команды и результаты проверок (что прошло, что упало); возникшие ошибки и как их обходили; ограничения и предпочтения пользователя; что осталось сделать и следующие шаги.',
+  'Не выдумывай факты, которых нет во фрагменте. Если что-то не было проверено — так и напиши. Не пересказывай рассуждения агента дословно; оставляй результат и существенные причины решений.',
+  'Формат: короткие разделы с маркерами (Цель, Сделано, Файлы, Проверки, Открытые вопросы / дальше). Без вступлений и заключений. Объём — до 350 слов.',
+].join('\n');
+
+function stripLeadingSummary(text: string): string {
+  return text.replace(/^\[[^\]]+\]\s*/, '').trim();
+}
+
+/** Render provider-format dialogue into a compact transcript for the summariser. */
+export function renderTranscriptForCompaction(messages: ProviderMessage[], maxChars = 36_000): string {
+  const pieces: string[] = [];
+  for (const m of messages) {
+    const role = m.role === 'user' ? 'ПОЛЬЗОВАТЕЛЬ' : m.role === 'assistant' ? 'АГЕНТ' : `РЕЗУЛЬТАТ ИНСТРУМЕНТА${m.toolName ? ` (${m.toolName})` : ''}`;
+    let body = m.content || '';
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      const calls = m.toolCalls.map((c) => `${c.name}(${truncate(JSON.stringify(c.arguments ?? {}), 380, '…')})`).join('; ');
+      body = `${body ? `${body}\n` : ''}Вызваны инструменты: ${calls}`;
+    }
+    const visual = m.parts?.filter((p) => p.type !== 'text').map((p) => (p.type === 'image' ? `[изображение: ${(p as ImagePart).alt || 'без названия'}]` : `[аудио: ${(p as AudioPart).alt || 'без названия'}]`)).join(' ') ?? '';
+    if (visual) body = `${body}\n${visual}`;
+    if (!body.trim()) continue;
+    pieces.push(`${role}:\n${truncate(body.trim(), 5000, '\n… [фрагмент сокращён]')}`);
+  }
+  // Keep the beginning and the end if the transcript is too long for one summary call.
+  return truncate(pieces.join('\n\n'), maxChars, '\n… [часть диалога опущена]');
+}
+
 function resolveMessageModel(profile: ProviderProfile, defaultModel: string, override?: string): string {
   return override || defaultModel || profile.model;
 }
@@ -256,6 +323,32 @@ async function buildUserTurn(
     }
   }
   return { parts, notes, modelOverride };
+}
+
+interface InterceptHookResult {
+  pluginId: string;
+  output: string;
+  json?: Record<string, unknown>;
+}
+
+/** Run plugin hooks that may return a JSON decision object; plain-text outputs stay informational. */
+async function runInterceptHooks(context: LoadedContext, event: string, payload: Record<string, unknown>): Promise<InterceptHookResult[]> {
+  if (!context.hookResults) return [];
+  try {
+    const runs = await context.hookResults(event, payload);
+    return runs.map((run) => {
+      let json: Record<string, unknown> | undefined;
+      try {
+        const parsed = JSON.parse(run.output) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) json = parsed as Record<string, unknown>;
+      } catch {
+        // plain-text hook feedback is not a structured decision
+      }
+      return { ...run, json };
+    });
+  } catch {
+    return [];
+  }
 }
 
 export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Promise<RunAgentResult> {
@@ -380,6 +473,13 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
 
   const finish = (extra: Partial<RunAgentResult> = {}): RunAgentResult => {
     const finalSession = store.getSession(sessionId) ?? session!;
+    void context.hookRunner?.('session.end', {
+      sessionId,
+      cwd,
+      status: errorText ? 'error' : aborted ? 'aborted' : 'done',
+      finalText: extra.finalText ?? lastAssistant?.content ?? '',
+      usage: cumulativeUsage,
+    }).catch(() => undefined);
     emit({ type: 'done', sessionId, messageId: lastAssistant?.id, usage: cumulativeUsage });
     return {
       session: finalSession,
@@ -394,22 +494,114 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   };
 
   try {
+    let compactionsThisRun = 0;
     for (let step = 0; step < maxSteps; step++) {
       if (input.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const allStored = store.getMessages(sessionId);
-      const rawMessages = buildProviderMessages(allStored);
-      const allProviderMessages = trimProviderMessages(rawMessages, 360_000);
       const stepModel = resolveMessageModel(profile, model, modelOverride);
       const callTools = getAvailableTools({
         cwd, config, store, context, sessionId, profile, mode, model: stepModel, depth,
         adapterFactory, extraTools, approvedTools,
       });
+      const toolSpecs = callTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+      const budgetTokens = Math.min(1_000_000, Math.max(800, Math.trunc(config.agent.contextBudgetTokens || 64_000)));
+      const thresholdTokens = Math.max(400, Math.floor(budgetTokens * Math.min(0.95, Math.max(0.3, config.agent.compactThreshold || 0.72))));
+      let allStored = store.getMessages(sessionId);
+      let currentMeta = store.getSession(sessionId)?.meta ?? session.meta;
+      let rawMessages = buildProviderMessagesWithCompaction(allStored, currentMeta);
+      let estimate = estimateContextTokens(baseSystem, toolSpecs, rawMessages);
+
+      // Automatic context compaction: summarise older complete turns when approaching the budget.
+      if (config.agent.autoCompact && estimate > thresholdTokens && compactionsThisRun < 3) {
+        const keepBudgetTokens = Math.max(160, Math.floor(budgetTokens * 0.3));
+        const previousCompaction = currentMeta.compaction;
+        const previousCutoff = previousCompaction?.cutoffMessageId;
+        const cutoffStoredIndex = previousCutoff ? allStored.findIndex((m) => m.id === previousCutoff) : -1;
+        const freshStart = cutoffStoredIndex >= 0 ? cutoffStoredIndex : 0;
+        const freshStored = allStored.slice(freshStart);
+        let chosen: { boundary: number; keptStored: ChatMessage[]; keptProvider: ProviderMessage[] } | undefined;
+        for (let boundary = 1; boundary < freshStored.length; boundary++) {
+          const candidate = freshStored[boundary];
+          if (candidate.role !== 'user' || candidate.meta?.toolMedia) continue;
+          const keptStored = freshStored.slice(boundary);
+          const keptProvider = buildProviderMessages(keptStored);
+          if (!keptProvider.length || keptProvider[0].role !== 'user') continue;
+          const keptTokens = keptProvider.reduce((sum, m) => sum + estimateProviderMessageTokens(m), 0);
+          if (keptTokens <= keepBudgetTokens || boundary === freshStored.length - 1) {
+            chosen = { boundary, keptStored, keptProvider };
+            break;
+          }
+        }
+        if (chosen) {
+          const prefixStored = freshStored.slice(0, chosen.boundary);
+          const prefixProvider = buildProviderMessages(prefixStored);
+          const previousSummary = previousCompaction?.summary?.trim();
+          const transcript = renderTranscriptForCompaction(prefixProvider, 34_000);
+          if (transcript.trim()) {
+            try {
+              const summaryMessages: ProviderMessage[] = [{
+                role: 'user',
+                content: `${previousSummary ? `ПРЕДЫДУЩЕЕ РЕЗЮМЕ (объедини с новыми данными, не теряя факты):\n${previousSummary}\n\n` : ''}НОВЫЙ ФРАГМЕНТ ДИАЛОГА ДЛЯ СЖАТИЯ:\n${transcript}\n\nВерни только обновлённое резюме.`,
+              }];
+              const compactSystem = AUTO_COMPACT_SYSTEM_PROMPT;
+              const compactMaxTokens = Math.min(2200, Math.max(600, Math.floor(budgetTokens * 0.25)));
+              const summaryResult = await quickCompletion(
+                { config, adapterFactory },
+                {
+                  profile,
+                  model: stepModel,
+                  system: compactSystem,
+                  messages: summaryMessages,
+                  maxTokens: compactMaxTokens,
+                  temperature: 0.15,
+                  signal: input.signal,
+                  purpose: 'compact',
+                },
+              );
+              const summaryText = summaryResult.text.trim();
+              if (!summaryText) throw new Error('Модель вернула пустое резюме.');
+              const cutoffMessageId = chosen.keptStored[0].id;
+              const synthetic: ProviderMessage = {
+                role: 'user',
+                content: `[Автоматическое сжатие контекста] Краткое резюме предыдущей части сессии. Эти факты и договорённости извлечены из реальной истории; опирайся на них и не переспрашивай уже известное:\n\n${summaryText}`,
+              };
+              const afterHash = estimateContextTokens(baseSystem, toolSpecs, [synthetic, ...chosen.keptProvider]);
+              const info: CompactionInfo = {
+                summary: summaryText,
+                cutoffMessageId,
+                createdAt: nowIso(),
+                summarizedMessages: (previousCompaction?.summarizedMessages ?? 0) + prefixStored.length,
+                keptMessages: chosen.keptStored.length,
+                tokensBefore: estimate,
+                tokensAfter: afterHash,
+                model: stepModel,
+              };
+              store.updateSession(sessionId, { meta: { compaction: info } }, false);
+              updateUsage(summaryResult.usage, { system: compactSystem, messages: summaryMessages }, summaryText);
+              emit({ type: 'compaction', info });
+              emit({
+                type: 'notice',
+                message: `Контекст сжат автоматически: ${info.summarizedMessages} сообщ. → резюме, оценка ${info.tokensBefore.toLocaleString('ru-RU')} → ${info.tokensAfter.toLocaleString('ru-RU')} токенов.`,
+                level: 'info',
+              });
+              compactionsThisRun++;
+              currentMeta = store.getSession(sessionId)?.meta ?? currentMeta;
+              allStored = store.getMessages(sessionId);
+              rawMessages = buildProviderMessagesWithCompaction(allStored, currentMeta);
+              estimate = estimateContextTokens(baseSystem, toolSpecs, rawMessages);
+            } catch (error) {
+              if (isAbortError(error) || input.signal?.aborted) throw error;
+              emit({ type: 'notice', message: `Автосжатие контекста не удалось: ${errorMessage(error)}. Продолжаю с усечением истории.`, level: 'warn' });
+            }
+          }
+        }
+      }
+      const allProviderMessages = trimProviderMessages(rawMessages, Math.max(14_000, Math.floor(budgetTokens * 3.6)));
       const providerRequest = {
         profile,
         model: stepModel,
         system: baseSystem,
         messages: allProviderMessages,
-        tools: callTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
+        tools: toolSpecs,
         temperature: config.agent.temperature,
         maxTokens: config.agent.maxTokens,
         signal: input.signal,
@@ -471,6 +663,14 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         throw streamError;
       }
 
+      // Plugins can rewrite a final answer (style, redaction, formatting) before it is persisted and emitted.
+      if (!toolCalls.length && text.trim()) {
+        const responseHooks = await runInterceptHooks(context, 'assistant.response', { sessionId, cwd, text, model: stepModel, step });
+        for (const run of responseHooks) {
+          if (typeof run.json?.text === 'string' && run.json.text.trim()) text = run.json.text;
+          else if (!run.json && run.output.trim()) text = run.output;
+        }
+      }
       const assistantMessage = store.addMessage(sessionId, {
         id: messageId,
         role: 'assistant',
@@ -556,13 +756,30 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       const runSingleTool = async (call: ToolCall): Promise<{ call: ToolCall; result: ToolResult; message: ChatMessage }> => {
         const tool = [...getAvailableTools(toolCtx)].find((t) => t.name === call.name);
         let result: ToolResult;
-        const needs = !!tool && requiresApproval(tool, toolCtx) && !approvedTools.has(tool.name);
+        // tool.before hooks may rewrite arguments ({"args":{…}}) or block the call ({"block":true,"reason":"…"}).
+        let blockedReason: string | undefined;
+        if (tool) {
+          const nextArgs: Record<string, unknown> = { ...(call.arguments ?? {}) };
+          const beforeHooks = await runInterceptHooks(context, 'tool.before', { sessionId, cwd, tool: call.name, args: nextArgs, callId: call.id });
+          for (const run of beforeHooks) {
+            if (!run.json) continue;
+            if (run.json.block === true || run.json.allow === false) {
+              blockedReason = typeof run.json.reason === 'string' && run.json.reason.trim() ? run.json.reason : `заблокировано плагином ${run.pluginId}`;
+            } else if (run.json.args && typeof run.json.args === 'object' && !Array.isArray(run.json.args)) {
+              Object.assign(nextArgs, run.json.args as Record<string, unknown>);
+            }
+          }
+          call.arguments = nextArgs;
+        }
+        const needs = !!tool && !blockedReason && requiresApproval(tool, toolCtx) && !approvedTools.has(tool.name);
         emit({ type: 'tool_start', call, approvalRequired: needs });
         if (!tool) {
           result = fail(
             `Инструмент «${call.name}» недоступен в режиме «${mode.name}». Доступны: ${getAvailableTools(toolCtx).map((t) => t.name).join(', ')}.`,
             { summary: `Инструмент недоступен: ${call.name}` },
           );
+        } else if (blockedReason) {
+          result = fail(`Вызов инструмента заблокирован плагином: ${blockedReason}`, { summary: 'Заблокировано плагином' });
         } else {
           if (needs) {
             const described = describeApproval(tool, call, cwd, mode);
@@ -599,6 +816,16 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
             }
           } else {
             result = await executeTool(call.name, call.arguments ?? {}, toolCtx);
+          }
+        }
+        // tool.after hooks may rewrite the output ({"output":"…"}) or append to it ({"append":"…"}).
+        if (tool && !blockedReason) {
+          const afterHooks = await runInterceptHooks(context, 'tool.after', {
+            sessionId, cwd, tool: call.name, args: call.arguments ?? {}, callId: call.id, ok: result.ok, output: result.output, summary: result.summary,
+          });
+          for (const run of afterHooks) {
+            if (typeof run.json?.output === 'string') result = { ...result, output: run.json.output };
+            else if (typeof run.json?.append === 'string') result = { ...result, output: `${result.output}${result.output ? '\n' : ''}${run.json.append}` };
           }
         }
         const toolMessage = store.addMessage(sessionId, {

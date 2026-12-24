@@ -71,7 +71,7 @@ export const DEFAULT_PREFS: UiPrefs = {
   showUsage: true,
   showToolArgs: false,
   codeWrap: false,
-  grain: true,
+  grain: false,
   sendOnEnter: true,
   autoScroll: true,
   sidebarOpen: true,
@@ -483,6 +483,35 @@ export const useAppStore = create<AppState>((set, get) => ({
       messages: [...state.messages, optimistic],
     });
     let hadErrorMessage = false;
+    // Batch high-frequency token deltas into ~40 fps store updates instead of re-rendering on every token.
+    let pendingText = '';
+    let pendingReasoning = '';
+    let flushTimer: number | undefined;
+    const clearPending = () => {
+      if (flushTimer !== undefined) {
+        window.clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      pendingText = '';
+      pendingReasoning = '';
+    };
+    const flushDeltas = () => {
+      flushTimer = undefined;
+      if (token !== streamToken) {
+        pendingText = '';
+        pendingReasoning = '';
+        return;
+      }
+      if (!pendingText && !pendingReasoning) return;
+      const textDelta = pendingText;
+      const reasoningDelta = pendingReasoning;
+      pendingText = '';
+      pendingReasoning = '';
+      set({ streamText: get().streamText + textDelta, streamReasoning: get().streamReasoning + reasoningDelta });
+    };
+    const scheduleFlush = () => {
+      if (flushTimer === undefined) flushTimer = window.setTimeout(flushDeltas, 24);
+    };
     const patchSession = (patch: Partial<Session>) => {
       const session = get().session;
       if (session) set({ session: { ...session, ...patch } });
@@ -505,16 +534,20 @@ export const useAppStore = create<AppState>((set, get) => ({
           break;
         case 'message_start': {
           hadErrorMessage = false;
+          clearPending();
           set({ streamMessageId: event.messageId, streamText: '', streamReasoning: '' });
           break;
         }
         case 'text_delta':
-          set({ streamText: get().streamText + event.delta });
+          pendingText += event.delta;
+          scheduleFlush();
           break;
         case 'reasoning_delta':
-          set({ streamReasoning: get().streamReasoning + event.delta });
+          pendingReasoning += event.delta;
+          scheduleFlush();
           break;
         case 'message_end': {
+          clearPending();
           const message = event.message;
           if (message.meta?.error) hadErrorMessage = true;
           const exists = get().messages.some((m) => m.id === message.id);
@@ -583,6 +616,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           patchSession({ meta: { ...(get().session?.meta ?? {}), plan: event.items } });
           break;
         }
+        case 'compaction': {
+          patchSession({ meta: { ...(get().session?.meta ?? {}), compaction: event.info } });
+          break;
+        }
         case 'usage': {
           set({ liveUsage: event.usage });
           patchSession({ meta: { ...(get().session?.meta ?? {}), usage: event.usage } });
@@ -628,6 +665,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
     } finally {
+      clearPending();
       if (token === streamToken) {
         set({
           streaming: false,

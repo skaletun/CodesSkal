@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -23,7 +23,7 @@ import {
   Waves,
   type LucideIcon,
 } from 'lucide-react';
-import type { SkalDeepAction, SkalDeepState, SkalDeepStatus, SkalDeepStep } from '../../core/types';
+import type { SkalDeepAction, SkalDeepFrame, SkalDeepState, SkalDeepStatus, SkalDeepStep } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 import { getJson, postJson, putJson, type ConfigResponse } from '../lib/api';
@@ -56,6 +56,7 @@ const STATUS_ICONS: Record<SkalDeepStatus, LucideIcon> = {
   idle: Circle,
   running: Loader2,
   paused: Pause,
+  watching: Eye,
   done: Check,
   stopped: Square,
   error: Eye,
@@ -90,6 +91,7 @@ export function SkalDeepPage() {
   const config = useAppStore((s) => s.config);
   const capabilities = useAppStore((s) => s.capabilities);
   const applyConfig = useAppStore((s) => s.applyConfig);
+  const refreshConfig = useAppStore((s) => s.refreshConfig);
   const toast = useAppStore((s) => s.toast);
   const [state, setState] = useState<SkalDeepState | null>(null);
   const [connected, setConnected] = useState(false);
@@ -98,11 +100,15 @@ export function SkalDeepPage() {
   const [starting, setStarting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [interim, setInterim] = useState('');
   const [voiceSupported, setVoiceSupported] = useState(true);
   const [localSpeak, setLocalSpeak] = useState<boolean | null>(null);
   const [lastAnimationKey, setLastAnimationKey] = useState(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaChunksRef = useRef<Blob[]>([]);
   const listeningRef = useRef(false);
   const stateRef = useRef<SkalDeepState | null>(null);
   const speakRef = useRef(true);
@@ -118,11 +124,14 @@ export function SkalDeepPage() {
   const speakEnabled = localSpeak ?? config?.computer.voiceAutoSpeak ?? true;
   speakRef.current = speakEnabled;
   const status: SkalDeepStatus = state?.status || 'idle';
-  const isActive = status === 'running' || status === 'paused';
+  const isWorking = status === 'running' || status === 'paused';
+  const isWatching = status === 'watching';
+  const isActive = isWorking || isWatching;
+  const continuous = state?.continuous ?? config?.computer.continuous ?? false;
   const steps = state?.steps ?? [];
   const transcript = state?.transcript ?? [];
   const lastAssistant = [...transcript].reverse().find((entry) => entry.role === 'assistant');
-  const caption = state?.status === 'error' ? state.error : lastAssistant?.text || (state?.status === 'done' ? state.summary : '');
+  const caption = state?.status === 'error' ? state.error : lastAssistant?.text || (state?.status === 'done' || state?.status === 'watching' ? state.summary : '');
   const currentStep = steps[steps.length - 1];
   const suggestions = list('quickSkalDeep');
 
@@ -132,9 +141,20 @@ export function SkalDeepPage() {
     source.onopen = () => setConnected(true);
     source.onmessage = (event) => {
       try {
-        const payload = JSON.parse(event.data) as { type?: string; state?: SkalDeepState };
+        const payload = JSON.parse(event.data) as { type?: string; state?: SkalDeepState; frame?: SkalDeepFrame };
         if (payload.type === 'state' && payload.state) {
           setState(payload.state);
+          setConnected(true);
+        } else if (payload.type === 'frame' && payload.frame) {
+          const frame = payload.frame;
+          // Live frames update only the screenshot and counters; step objects keep their identity for memoised rows.
+          setState((prev) => prev ? {
+            ...prev,
+            latestScreenshot: frame.dataUrl,
+            screen: { width: frame.screenWidth, height: frame.screenHeight },
+            frameSeq: frame.seq,
+            frameRate: Number((1000 / Math.max(1, frame.intervalMs)).toFixed(1)),
+          } : prev);
           setConnected(true);
         }
       } catch {
@@ -156,6 +176,13 @@ export function SkalDeepPage() {
   useEffect(() => {
     setErrorMsg('');
   }, [state?.id]);
+
+  // When a continuous phase finishes, clear the goal field so the next objective starts from a blank prompt.
+  const previousStatusRef = useRef<SkalDeepStatus>('idle');
+  useEffect(() => {
+    if (status === 'watching' && previousStatusRef.current !== 'watching') setGoal('');
+    previousStatusRef.current = status;
+  }, [status]);
 
   // Keep the activity feed scrolled to the newest step when it grows.
   useEffect(() => {
@@ -199,6 +226,17 @@ export function SkalDeepPage() {
   }, [state?.transcript, speak]);
 
   const stopListening = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      listeningRef.current = false;
+      setListening(false);
+      setInterim('…');
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        setInterim('');
+      }
+      return;
+    }
     listeningRef.current = false;
     setListening(false);
     setInterim('');
@@ -271,13 +309,93 @@ export function SkalDeepPage() {
     }
   }, [locale, t, toast]);
 
+  // Built-in microphone path: record a clip and transcribe it through the local/remote STT endpoint.
+  // Used in the desktop app (Web Speech service is unavailable in Electron) and wherever SpeechRecognition is missing.
+  const startLocalListening = useCallback(async () => {
+    if (listeningRef.current) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceSupported(false);
+      toast(t('skaldeep.voiceUnsupported'), 'warn');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const preferred = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((mime) => MediaRecorder.isTypeSupported(mime));
+      const recorder = preferred ? new MediaRecorder(stream, { mimeType: preferred }) : new MediaRecorder(stream);
+      mediaStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+      mediaChunksRef.current = [];
+      recorder.ondataavailable = (event) => { if (event.data.size > 0) mediaChunksRef.current.push(event.data); };
+      recorder.onerror = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+        listeningRef.current = false;
+        setListening(false);
+        setInterim('');
+        toast(t('skaldeep.voiceError'), 'error');
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+        const blob = new Blob(mediaChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        mediaChunksRef.current = [];
+        listeningRef.current = false;
+        setListening(false);
+        if (blob.size < 600) {
+          setInterim('');
+          return;
+        }
+        setTranscribing(true);
+        setInterim(t('skaldeep.transcribing'));
+        try {
+          const response = await fetch('/api/stt/transcribe', { method: 'POST', headers: { 'content-type': recorder.mimeType || 'audio/webm' }, body: blob });
+          const data = (await response.json().catch(() => ({}))) as { text?: string; error?: { message?: string } | string };
+          if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : data.error?.message || `HTTP ${response.status}`);
+          const text = String(data.text || '').trim();
+          if (text) {
+            setInterim(text);
+            voiceHandlerRef.current(text);
+          } else {
+            setInterim('');
+            toast(t('skaldeep.voiceEmpty'), 'info');
+          }
+        } catch (error) {
+          setInterim('');
+          toast(`${t('skaldeep.voiceError')}: ${(error as Error).message}`, 'error');
+        } finally {
+          setTranscribing(false);
+        }
+      };
+      recorder.start();
+      listeningRef.current = true;
+      setVoiceSupported(true);
+      setListening(true);
+      setInterim(t('skaldeep.listening'));
+    } catch (error) {
+      setListening(false);
+      listeningRef.current = false;
+      toast(`${t('skaldeep.micDenied')} ${(error as Error).message}`, 'error');
+    }
+  }, [t, toast]);
+
   const toggleListening = () => {
     if (listeningRef.current) stopListening();
-    else startListening();
+    else if (window.codeskalDesktop?.isDesktop || !((window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition)) {
+      void startLocalListening();
+    } else startListening();
   };
 
   useEffect(() => () => {
     listeningRef.current = false;
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      }
+    } catch {
+      // ignore
+    }
+    try { mediaStreamRef.current?.getTracks().forEach((track) => track.stop()); } catch { /* ignore */ }
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -301,7 +419,7 @@ export function SkalDeepPage() {
     setStarting(true);
     setErrorMsg('');
     try {
-      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/start', { goal: clean, voice: voiceOverride ?? (listeningRef.current || speakEnabled) });
+      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/start', { goal: clean, voice: voiceOverride ?? (listeningRef.current || speakEnabled), continuous });
       setState(res.state);
       transcriptCursorRef.current = 0;
     } catch (error) {
@@ -310,13 +428,13 @@ export function SkalDeepPage() {
     } finally {
       setStarting(false);
     }
-  }, [goal, starting, t, toast, speakEnabled]);
+  }, [goal, starting, t, toast, speakEnabled, continuous]);
 
   const steer = useCallback(async (textOverride?: string) => {
     const clean = (textOverride ?? steerText).trim();
     if (!clean) return;
     const current = stateRef.current;
-    if (current && (current.status === 'running' || current.status === 'paused')) {
+    if (current && (current.status === 'running' || current.status === 'paused' || current.status === 'watching')) {
       try {
         const res = await postJson<{ ok: boolean; state: SkalDeepState }>('/api/skaldeep/steer', { text: clean });
         setState(res.state);
@@ -335,7 +453,7 @@ export function SkalDeepPage() {
   useEffect(() => {
     voiceHandlerRef.current = (text: string) => {
       const current = stateRef.current;
-      if (current && (current.status === 'running' || current.status === 'paused')) {
+      if (current && (current.status === 'running' || current.status === 'paused' || current.status === 'watching')) {
         void steer(text);
       } else {
         setGoal(text);
@@ -392,7 +510,7 @@ export function SkalDeepPage() {
       if (event.key !== 'Escape') return;
       if (event.target instanceof HTMLElement && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA')) return;
       const now = Date.now();
-      if (now - lastEscRef.current < 1000 && stateRef.current && (stateRef.current.status === 'running' || stateRef.current.status === 'paused')) {
+      if (now - lastEscRef.current < 1000 && stateRef.current && (stateRef.current.status === 'running' || stateRef.current.status === 'paused' || stateRef.current.status === 'watching')) {
         lastEscRef.current = 0;
         void stop();
       } else {
@@ -408,6 +526,18 @@ export function SkalDeepPage() {
     try {
       const res = await putJson<ConfigResponse>('/api/config', { computer: patch });
       applyConfig(res.config, res.capabilities);
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+
+  const toggleContinuous = async () => {
+    const next = !continuous;
+    try {
+      const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/continuous', { enabled: next });
+      setState(res.state);
+      await refreshConfig();
+      toast(next ? t('skaldeep.continuousOn') : t('skaldeep.continuousOff'), 'info');
     } catch (error) {
       toast((error as Error).message, 'error');
     }
@@ -473,14 +603,14 @@ export function SkalDeepPage() {
               value={goal}
               onChange={(event) => { setGoal(event.target.value); setErrorMsg(''); }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !isActive) {
+                if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && (!isActive || isWatching)) {
                   event.preventDefault();
-                  void start();
+                  if (isWatching) { if (goal.trim()) { setGoal(''); void steer(goal); } } else void start();
                 }
               }}
               placeholder={t('skaldeep.goalPlaceholder')}
               rows={3}
-              disabled={isActive}
+              disabled={isWorking}
               spellCheck={false}
             />
             {interim && <div className="deep-interim"><Mic size={13} /> <span>{interim}</span></div>}
@@ -491,6 +621,13 @@ export function SkalDeepPage() {
                   {starting ? <Loader2 size={16} className="spin" /> : <Play size={16} fill="currentColor" />}
                   <span>{starting ? t('skaldeep.starting') : t('skaldeep.start')}</span>
                 </button>
+              ) : isWatching ? (
+                <>
+                  <button type="button" className="btn btn-primary deep-ctrl" disabled={!goal.trim()} onClick={() => { const next = goal.trim(); if (next) { setGoal(''); setErrorMsg(''); void steer(next); } }}>
+                    <Play size={15} fill="currentColor" /> {t('skaldeep.newObjective')}
+                  </button>
+                  <button type="button" className="btn btn-secondary deep-ctrl deep-stop" onClick={() => void stop()}><Square size={13} fill="currentColor" /> {t('skaldeep.stop')}</button>
+                </>
               ) : (
                 <>
                   {status === 'running' ? (
@@ -506,15 +643,16 @@ export function SkalDeepPage() {
                 className={`mic-btn ${listening ? 'is-listening' : ''}`}
                 onClick={toggleListening}
                 aria-pressed={listening}
-                title={listening ? t('skaldeep.voiceStop') : t('skaldeep.voiceStart')}
+                disabled={transcribing}
+                title={transcribing ? t('skaldeep.transcribing') : listening ? t('skaldeep.voiceStop') : t('skaldeep.voiceStart')}
               >
-                {listening ? <Mic size={16} /> : voiceSupported ? <Mic size={16} /> : <MicOff size={16} />}
-                <span>{listening ? t('skaldeep.voiceStop') : t('skaldeep.voiceStart')}</span>
+                {transcribing ? <Loader2 size={16} className="spin" /> : listening ? <Mic size={16} /> : voiceSupported ? <Mic size={16} /> : <MicOff size={16} />}
+                <span>{transcribing ? t('skaldeep.transcribing') : listening ? t('skaldeep.voiceStop') : t('skaldeep.voiceStart')}</span>
                 <span className={`mic-bars ${listening ? 'is-on' : ''}`} aria-hidden="true"><i /><i /><i /><i /></span>
               </button>
             </div>
             <div className="deep-voice-note">
-              {listening ? t('skaldeep.voiceHint') : voiceSupported ? t('skaldeep.voiceHintOff') : t('skaldeep.voiceUnsupported')}
+              {transcribing ? t('skaldeep.transcribingHint') : listening ? t('skaldeep.voiceHint') : voiceSupported ? t('skaldeep.voiceHintOff') : t('skaldeep.voiceUnsupported')}
             </div>
             <p className="deep-local-note">{t('skaldeep.localNote')}</p>
           </div>
@@ -523,7 +661,17 @@ export function SkalDeepPage() {
             <div className="deep-section-label">{t('skaldeep.quickTitle')}</div>
             <div className="deep-quick-list">
               {suggestions.map((suggestion, index) => (
-                <button type="button" key={suggestion} className="deep-quick-item" disabled={isActive} onClick={() => { setGoal(suggestion); setErrorMsg(''); goalInputRef.current?.focus(); }}>
+                <button
+                  type="button"
+                  key={suggestion}
+                  className="deep-quick-item"
+                  disabled={isWorking}
+                  onClick={() => {
+                    setErrorMsg('');
+                    if (isWatching) { setGoal(''); void steer(suggestion); }
+                    else { setGoal(suggestion); goalInputRef.current?.focus(); }
+                  }}
+                >
                   <span className="deep-quick-index">0{index + 1}</span>
                   <span>{suggestion}</span>
                   <ArrowRight size={14} />
@@ -535,7 +683,7 @@ export function SkalDeepPage() {
           <div className="deep-status-card">
             <div className="deep-status-row">
               <span className={`deep-status-pill status-${status}`}>
-                {status === 'running' ? <Loader2 size={13} className="spin" /> : status === 'paused' ? <Pause size={13} /> : status === 'done' ? <Check size={13} /> : status === 'error' ? <Eye size={13} /> : status === 'stopped' ? <Square size={11} /> : <Circle size={12} />}
+                {status === 'running' ? <Loader2 size={13} className="spin" /> : status === 'paused' ? <Pause size={13} /> : status === 'watching' ? <Eye size={13} /> : status === 'done' ? <Check size={13} /> : status === 'error' ? <Eye size={13} /> : status === 'stopped' ? <Square size={11} /> : <Circle size={12} />}
                 {t(`skaldeep.status.${status}`)}
               </span>
               <span className="deep-model-chip" title={connectedModel}><Gauge size={13} /> {model}</span>
@@ -558,6 +706,11 @@ export function SkalDeepPage() {
                 {speakEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
                 <span>{locale === 'en' ? 'Voice' : 'Озвучка'}</span>
               </button>
+              <button type="button" className={`deep-pref-toggle deep-continuous-toggle ${continuous ? 'is-on' : ''}`} onClick={() => void toggleContinuous()} aria-pressed={continuous} title={continuous ? t('skaldeep.continuousOn') : t('skaldeep.continuousOff')}>
+                <span className={`continuous-dot ${continuous ? 'is-on' : ''}`} />
+                <Waves size={14} />
+                <span>{t('skaldeep.continuousShort')}</span>
+              </button>
               <button type="button" className="icon-btn icon-btn-sm" onClick={() => navigate('/settings/skaldeep')} title={t('common.settings')} aria-label={t('common.settings')}>
                 <Settings2 size={15} />
               </button>
@@ -568,8 +721,8 @@ export function SkalDeepPage() {
                 <span className="deep-esc-hint">{t('skaldeep.escHint')}</span>
               </div>
             )}
-            {state?.status === 'done' && state.summary && (
-              <div className="deep-done-note">
+            {(state?.status === 'done' || state?.status === 'watching') && state.summary && (
+              <div className={`deep-done-note ${state.status === 'watching' ? 'is-watching' : ''}`}>
                 <Check size={14} /><span>{state.summary}</span>
               </div>
             )}
@@ -579,15 +732,24 @@ export function SkalDeepPage() {
         <main className="deep-stage-col">
           <div className="deep-stage-wrap">
             <div className="deep-stage-top">
-              <span className={`deep-live-tag ${status === 'running' ? 'is-live' : ''} ${isActive ? 'is-active' : ''}`}>
+              <span className={`deep-live-tag ${status === 'running' || status === 'watching' ? 'is-live' : ''} ${isActive ? 'is-active' : ''}`}>
                 <span className="deep-live-dot" aria-hidden="true" />
-                {status === 'running' ? t('skaldeep.live') : t(`skaldeep.status.${status}`)}
+                {status === 'running' ? t('skaldeep.live') : status === 'watching' ? t('skaldeep.status.watching') : t(`skaldeep.status.${status}`)}
               </span>
               <div className="deep-stage-meta">
                 <span>{model}</span>
                 <span className="deep-meta-dot">·</span>
                 <span>{connected ? t('skaldeep.connected') : t('skaldeep.connecting')}</span>
-                {isActive && <><span className="deep-meta-dot">·</span><span className="deep-running-label"><span className="stream-pulse" /> {t('skaldeep.runningNote')}</span></>}
+                {continuous && isActive && (
+                  <>
+                    <span className="deep-meta-dot">·</span>
+                    <span className="deep-fps-chip" title={t('skaldeep.liveFrameHint')}>
+                      <span className="stream-pulse" />
+                      {state?.frameRate ? t('skaldeep.fps', { n: state.frameRate }) : t('skaldeep.frameStream')}
+                    </span>
+                  </>
+                )}
+                {isWorking && <><span className="deep-meta-dot">·</span><span className="deep-running-label"><span className="stream-pulse" /> {t('skaldeep.runningNote')}</span></>}
               </div>
             </div>
 
@@ -617,6 +779,15 @@ export function SkalDeepPage() {
                   {status === 'paused' && (
                     <div className="deep-paused-overlay"><Pause size={26} /><span>{t('skaldeep.status.paused')}</span></div>
                   )}
+                  {isWatching && (
+                    <div className="deep-watch-banner">
+                      <span className="deep-watch-pip" aria-hidden="true" />
+                      <div>
+                        <strong>{t('skaldeep.watchingTitle')}</strong>
+                        <span>{t('skaldeep.watchingDesc')}</span>
+                      </div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="deep-screen-empty">
@@ -627,11 +798,13 @@ export function SkalDeepPage() {
               )}
               <div className="deep-screen-foot">
                 <span className="deep-screen-foot-text">
-                  {status === 'running'
+                  {isWatching
+                    ? t('skaldeep.watchingHint')
+                    : status === 'running'
                     ? (steps.length === 0 ? t('skaldeep.awaiting') : `${t('skaldeep.stepsCount', { n: steps.length })} · ${t('skaldeep.stageHint')}`)
                     : state?.latestScreenshot ? t('skaldeep.stageHint') : t('skaldeep.connecting')}
                 </span>
-                <span className="deep-screen-dims">{state?.screen ? `${state.screen.width}×${state.screen.height}` : '—'} · jpeg</span>
+                <span className="deep-screen-dims">{state?.screen ? `${state.screen.width}×${state.screen.height}` : '—'} · jpeg{continuous && isActive && state?.frameRate ? ` · ${t('skaldeep.fps', { n: state.frameRate })}` : ''}</span>
               </div>
             </div>
 
@@ -648,12 +821,12 @@ export function SkalDeepPage() {
                       void steer();
                     }
                   }}
-                  placeholder={t('skaldeep.steerPlaceholder')}
-                  aria-label={t('skaldeep.steerPlaceholder')}
+                  placeholder={isWatching ? `${t('skaldeep.newObjective')}…` : t('skaldeep.steerPlaceholder')}
+                  aria-label={isWatching ? t('skaldeep.newObjective') : t('skaldeep.steerPlaceholder')}
                   spellCheck={false}
                 />
                 <button type="button" className="deep-steer-btn" disabled={!steerText.trim()} onClick={() => void steer()}>
-                  <SendHorizontal size={14} /><span>{t('skaldeep.steer')}</span>
+                  <SendHorizontal size={14} /><span>{isWatching ? t('skaldeep.newObjective') : t('skaldeep.steer')}</span>
                 </button>
               </div>
               {isActive ? (
@@ -700,7 +873,7 @@ function TranscriptStepCount(state: SkalDeepState): number {
   return state.steps.length;
 }
 
-function StepCard({ step }: { step: SkalDeepStep }) {
+const StepCard = memo(function StepCard({ step }: { step: SkalDeepStep }) {
   const { locale, t } = useI18n();
   const [showThought, setShowThought] = useState(false);
   const time = new Date(step.at).toLocaleTimeString(locale === 'en' ? 'en-US' : 'ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -743,4 +916,4 @@ function StepCard({ step }: { step: SkalDeepStep }) {
       </div>
     </article>
   );
-}
+});

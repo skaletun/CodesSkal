@@ -216,4 +216,96 @@ describe('SkalDeep engine', () => {
     expect(failed.status).toBe('error');
     expect(failed.error).toContain('JSON');
   });
+
+  it('continuous mode streams live frames, stays in watch mode, accepts new objectives and can toggle off', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.continuousFps = 8;
+    config.computer.continuous = true;
+    saveConfig(config);
+    const jpeg = Buffer.from(TINY_JPEG_DATA_URL.split(',')[1], 'base64');
+    let captures = 0;
+    const variedComputer: SkalDeepComputer = {
+      configure() {},
+      async screenInfo() { return { width: 1280, height: 720 }; },
+      async capture() {
+        captures++;
+        const dynamic = Buffer.concat([jpeg, Buffer.from(`frame-${captures}`)]);
+        const base64 = dynamic.toString('base64');
+        return { dataUrl: `data:image/jpeg;base64,${base64}`, base64, jpeg: dynamic, screenWidth: 1280, screenHeight: 720, width: 1280, height: 720, capturedAt: new Date().toISOString() };
+      },
+      async execute() { await new Promise((resolve) => setTimeout(resolve, 15)); },
+    };
+    const requests: ProviderRequest[] = [];
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream(req) {
+        requests.push(req);
+        if (requests.length === 1) {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', say: 'Первый этап завершён.', actions: [{ type: 'finish', summary: 'Первый этап завершён.' }] }) };
+        } else if (requests.length === 2) {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Вижу новую цель', say: 'Беру новую цель.', actions: [{ type: 'wait', amount: 5 }] }) };
+        } else {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', say: 'Второй этап завершён.', actions: [{ type: 'finish', summary: 'Второй этап завершён.' }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer: variedComputer });
+    const frames: number[] = [];
+    const eventTypes: string[] = [];
+    const unsubscribe = engine.subscribeEvents((event) => {
+      eventTypes.push(event.type);
+      if (event.type === 'frame') frames.push(event.frame.seq);
+    });
+    const started = await engine.start('Наблюдай за экраном', { voice: false });
+    expect(started.continuous).toBe(true);
+    const watching = await waitFor(engine, (s) => s.status === 'watching', 5000);
+    expect(watching.summary).toBe('Первый этап завершён.');
+    expect(engine.isActive()).toBe(true);
+    expect(watching.transcript.some((t) => t.role === 'assistant' && t.text === 'Первый этап завершён.')).toBe(true);
+    const capturesAtWatch = captures;
+    await new Promise((resolve) => setTimeout(resolve, 360));
+    const afterWatch = engine.snapshot();
+    expect(captures).toBeGreaterThan(capturesAtWatch + 1);
+    expect(afterWatch.status).toBe('watching');
+    expect(frames.length).toBeGreaterThanOrEqual(2);
+    expect(afterWatch.frameSeq).toBeGreaterThanOrEqual(2);
+    expect(afterWatch.frameRate).toBeGreaterThan(0);
+    expect(afterWatch.latestScreenshot).toContain('data:image/jpeg;base64,');
+    expect(engine.steer('Открой калькулятор')).toBe(true);
+    // The engine leaves watch mode, starts a fresh phase and finishes it.
+    const second = await waitFor(engine, (s) => s.status === 'watching' && s.goal === 'Открой калькулятор' && s.summary === 'Второй этап завершён.', 5000);
+    expect(second.steps.map((s) => s.index)).toEqual([1, 2, 3]);
+    expect(second.summary).toBe('Второй этап завершён.');
+    expect(second.transcript.some((t) => t.role === 'user' && t.text === 'Открой калькулятор')).toBe(true);
+    expect(requests[1].messages.at(-1)?.content).toContain('Открой калькулятор');
+    expect(eventTypes.filter((t) => t === 'frame').length).toBeGreaterThanOrEqual(2);
+    // Turning continuous off in watch mode gracefully finishes the run.
+    engine.setContinuous(false);
+    const ended = await waitFor(engine, (s) => s.status === 'done', 2000);
+    expect(ended.continuous).toBe(false);
+    expect(engine.isActive()).toBe(false);
+    unsubscribe();
+
+    // A new continuous run can be enabled from options even if config says false.
+    config.computer.continuous = false;
+    saveConfig(config);
+    const engine2 = new SkalDeepEngine({ getConfig: () => config, adapterFactory: () => ({
+      async *stream() { yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Готово.' }] }) }; yield { type: 'done' }; },
+    }), computer: variedComputer });
+    const started2 = await engine2.start('Проверка переключателя', { voice: false, continuous: true });
+    expect(started2.continuous).toBe(true);
+    await waitFor(engine2, (s) => s.status === 'watching');
+    const beforeStop = captures;
+    engine2.stop();
+    expect(engine2.snapshot().status).toBe('stopped');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const afterStop = captures;
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    expect(captures).toBe(afterStop);
+    expect(afterStop).toBeGreaterThanOrEqual(beforeStop);
+  });
 });

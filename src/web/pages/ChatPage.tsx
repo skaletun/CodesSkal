@@ -11,6 +11,7 @@ import {
   GitFork,
   Image as ImageIcon,
   Map as MapIcon,
+  Minimize2,
   Sparkles,
   Video,
   Zap,
@@ -18,7 +19,7 @@ import {
 import type { ChatMessage, ToolCall } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
-import { basename, formatDateTime } from '../lib/format';
+import { basename, formatDateTime, formatTokens } from '../lib/format';
 import { MessageView, StreamingMessage } from '../components/MessageView';
 import { Composer } from '../components/Composer';
 import { ApprovalCard } from '../components/ApprovalCard';
@@ -26,6 +27,7 @@ import { RightPanel } from '../components/RightPanel';
 import { LogoMark } from '../components/Logo';
 import { ToolCard } from '../components/ToolCard';
 import { modeIcon } from '../components/ModeControl';
+import { Markdown as LazyMarkdown } from '../components/LazyMarkdown';
 
 export function ChatPage() {
   const { id } = useParams<{ id: string }>();
@@ -61,6 +63,7 @@ export function ChatPage() {
   const atBottomRef = useRef(true);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
+  const [showCompactionSummary, setShowCompactionSummary] = useState(false);
 
   // Keep the URL in sync with a freshly created session.
   useEffect(() => {
@@ -103,6 +106,10 @@ export function ChatPage() {
       return () => document.removeEventListener('keydown', onKey);
     }
   }, [streaming, stopStreaming]);
+
+  useEffect(() => {
+    setShowCompactionSummary(false);
+  }, [activeSessionId]);
 
   const cwd = session?.cwd || workspaces?.current || '';
   const mode = context?.modes.find((m) => m.id === (session?.mode || selectedMode));
@@ -164,17 +171,18 @@ export function ChatPage() {
     window.dispatchEvent(new CustomEvent('codeskal:compose', { detail: suggestion }));
   };
 
-  const onForkMessage = async (message: ChatMessage) => {
+  const onForkMessage = useCallback(async (message: ChatMessage) => {
     const fork = await forkSession(message.id);
     if (fork) {
       toast(t('chat.branchCreated'), 'success');
       navigate(`/chat/${fork.id}`);
     }
-  };
+  }, [forkSession, navigate, toast, t]);
 
   const exportHref = session ? `/api/sessions/${encodeURIComponent(session.id)}/export?format=md` : undefined;
   const suggestions = list('suggestions');
   const ModeIcon = modeIcon(mode?.id || selectedMode, mode?.icon);
+  const compaction = session?.meta?.compaction;
 
   return (
     <div className="chat-workspace">
@@ -250,9 +258,14 @@ export function ChatPage() {
               <div className="hero-suggestions" role="group" aria-label={locale === 'en' ? 'Prompt ideas' : 'Идеи запросов'}>
                 {suggestions.map((suggestion, index) => (
                   <button type="button" key={suggestion} className="hero-suggestion" onClick={() => useSuggestion(suggestion)}>
-                    <span className="suggestion-index">0{index + 1}</span>
-                    <span className="suggestion-text">{suggestion}</span>
-                    <ArrowRight size={16} className="suggestion-arrow" />
+                    <span className="suggestion-meta">
+                      <span className="suggestion-index">0{index + 1}</span>
+                      <span className="suggestion-tag">{t(`chat.suggestionTag.${index}`)}</span>
+                    </span>
+                    <span className="suggestion-body">
+                      <span className="suggestion-text">{suggestion}</span>
+                      <ArrowRight size={15} className="suggestion-arrow" />
+                    </span>
                   </button>
                 ))}
               </div>
@@ -281,6 +294,26 @@ export function ChatPage() {
             </div>
           ) : (
             <div className="messages-column">
+              {compaction && (
+                <div className="compaction-banner" role="status">
+                  <span className="compaction-icon"><Minimize2 size={15} /></span>
+                  <div className="compaction-text">
+                    <strong>{t('chat.compactedTitle')}</strong>
+                    <span>
+                      {t('chat.compactedMeta', {
+                        summarized: compaction.summarizedMessages,
+                        kept: compaction.keptMessages,
+                        before: formatTokens(compaction.tokensBefore),
+                        after: formatTokens(compaction.tokensAfter),
+                      })}
+                    </span>
+                    {showCompactionSummary && <div className="compaction-summary"><LazyMarkdown>{compaction.summary}</LazyMarkdown></div>}
+                  </div>
+                  <button type="button" className="link-btn compaction-toggle" onClick={() => setShowCompactionSummary((v) => !v)} aria-expanded={showCompactionSummary}>
+                    {showCompactionSummary ? t('chat.compactedHide') : t('chat.compactedShow')}
+                  </button>
+                </div>
+              )}
               {messages.map((message, index) => {
                 const prev = messages[index - 1];
                 const showDay = index === 0 || new Date(prev.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
@@ -296,7 +329,7 @@ export function ChatPage() {
                     <MessageView
                       message={message}
                       callMap={callMap}
-                      onFork={isAssistant ? () => void onForkMessage(message) : undefined}
+                      onForkMessage={isAssistant ? onForkMessage : undefined}
                     />
                   </div>
                 );

@@ -22,6 +22,8 @@ export function SkalDeepSettings() {
     stepDelayMs: config?.computer.stepDelayMs ?? 180,
     instructions: config?.computer.instructions || '',
     voiceAutoSpeak: config?.computer.voiceAutoSpeak ?? true,
+    continuous: config?.computer.continuous ?? false,
+    continuousFps: config?.computer.continuousFps ?? 4,
   });
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -36,6 +38,8 @@ export function SkalDeepSettings() {
       stepDelayMs: config.computer.stepDelayMs,
       instructions: config.computer.instructions || '',
       voiceAutoSpeak: config.computer.voiceAutoSpeak,
+      continuous: config.computer.continuous ?? false,
+      continuousFps: config.computer.continuousFps ?? 4,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config]);
@@ -52,6 +56,8 @@ export function SkalDeepSettings() {
           stepDelayMs: Math.min(5000, Math.max(0, Math.trunc(Number(form.stepDelayMs) || 0))),
           instructions: form.instructions,
           voiceAutoSpeak: form.voiceAutoSpeak,
+          continuous: form.continuous,
+          continuousFps: Math.min(10, Math.max(1, Math.round(Number(form.continuousFps) || 4))),
         },
       });
       applyConfig(res.config, res.capabilities);
@@ -121,6 +127,14 @@ export function SkalDeepSettings() {
           )}
           <div className="form-section-rule" />
           <div className="form-section-title">{t('settings.skaldeep.behaviorTitle')}</div>
+          <SettingRow title={t('settings.skaldeep.continuous')} desc={t('settings.skaldeep.continuousHint')}>
+            <button type="button" role="switch" aria-checked={form.continuous} aria-label={t('settings.skaldeep.continuous')} className={`toggle ${form.continuous ? 'is-on' : ''}`} onClick={() => update('continuous', !form.continuous)}>
+              <span className="toggle-knob" />
+            </button>
+          </SettingRow>
+          <SettingRow title={t('settings.skaldeep.continuousFps')} desc={t('settings.skaldeep.continuousFpsHint')}>
+            <input type="number" className="input input-number" min={1} max={10} step={1} value={form.continuousFps} disabled={!form.continuous} onChange={(e) => update('continuousFps', Number(e.target.value))} aria-label={t('settings.skaldeep.continuousFps')} />
+          </SettingRow>
           <SettingRow title={t('settings.skaldeep.maxSteps')} desc={t('settings.skaldeep.maxStepsHint')}>
             <input type="number" className="input input-number" min={1} max={80} value={form.maxSteps} onChange={(e) => update('maxSteps', Number(e.target.value))} aria-label={t('settings.skaldeep.maxSteps')} />
           </SettingRow>
@@ -162,8 +176,10 @@ export function MediaSettings() {
     videoFrames: config?.media.videoFrames ?? 6,
     sttBaseUrl: config?.media.stt.baseUrl || '',
     sttKey: config?.media.stt.apiKey || '',
-    sttModel: config?.media.stt.model || 'whisper-1',
-    sttLanguage: config?.media.stt.language || '',
+  sttModel: config?.media.stt.model || 'whisper-1',
+  sttLanguage: config?.media.stt.language || '',
+  sttEngine: (config?.media.stt.engine || 'auto') as 'auto' | 'local' | 'remote',
+  sttLocalModel: config?.media.stt.localModel || 'onnx-community/whisper-tiny',
   });
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -176,8 +192,10 @@ export function MediaSettings() {
       videoFrames: config.media.videoFrames ?? 6,
       sttBaseUrl: config.media.stt.baseUrl || '',
       sttKey: config.media.stt.apiKey || '',
-      sttModel: config.media.stt.model || 'whisper-1',
-      sttLanguage: config.media.stt.language || '',
+    sttModel: config.media.stt.model || 'whisper-1',
+    sttLanguage: config.media.stt.language || '',
+    sttEngine: (config.media.stt.engine || 'auto') as 'auto' | 'local' | 'remote',
+    sttLocalModel: config.media.stt.localModel || 'onnx-community/whisper-tiny',
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config]);
@@ -193,11 +211,13 @@ export function MediaSettings() {
           ffmpegPath: form.ffmpegPath.trim(),
           ffprobePath: form.ffprobePath.trim(),
           videoFrames: Math.min(12, Math.max(1, Math.trunc(Number(form.videoFrames) || 6))),
-          stt: {
-            baseUrl: form.sttBaseUrl.trim(),
-            apiKey: form.sttKey,
-            model: form.sttModel.trim() || 'whisper-1',
-            language: form.sttLanguage.trim(),
+  stt: {
+  engine: form.sttEngine,
+  baseUrl: form.sttBaseUrl.trim(),
+  apiKey: form.sttKey,
+  model: form.sttModel.trim() || 'whisper-1',
+  language: form.sttLanguage.trim(),
+  localModel: form.sttLocalModel.trim() || 'onnx-community/whisper-tiny',
           },
         },
       });
@@ -271,10 +291,22 @@ export function MediaSettings() {
         </div>
         <div className="settings-section-body">
           <div className="form-field">
+            <label className="field-label" htmlFor="stt-engine">{t('settings.media.sttEngine')}</label>
+            <select id="stt-engine" className="input stt-engine-select" value={form.sttEngine} onChange={(e) => update('sttEngine', e.target.value as typeof form.sttEngine)}>
+              <option value="auto">{t('settings.media.sttEngineAuto')}</option>
+              <option value="local">{t('settings.media.sttEngineLocal')}</option>
+              <option value="remote">{t('settings.media.sttEngineRemote')}</option>
+            </select>
+            <span className="field-help">{t('settings.media.sttEngineHint')}</span>
+          </div>
+          {form.sttEngine !== 'local' && (
+          <div className="form-field">
             <label className="field-label" htmlFor="stt-baseurl">{t('settings.media.sttBaseUrl')}</label>
             <input id="stt-baseurl" className="input input-mono" value={form.sttBaseUrl} onChange={(e) => update('sttBaseUrl', e.target.value)} placeholder={t('settings.media.sttBaseUrlHint')} spellCheck={false} autoComplete="off" />
             <span className="field-help">{t('settings.media.sttHint')}</span>
           </div>
+          )}
+          {form.sttEngine !== 'local' && (
           <div className="form-grid">
             <div className="form-field">
               <label className="field-label" htmlFor="stt-key">{t('settings.media.sttKey')}</label>
@@ -285,6 +317,14 @@ export function MediaSettings() {
               <input id="stt-model" className="input input-mono" value={form.sttModel} onChange={(e) => update('sttModel', e.target.value)} placeholder="whisper-1" spellCheck={false} />
             </div>
           </div>
+          )}
+          {form.sttEngine !== 'remote' && (
+          <div className="form-field">
+            <label className="field-label" htmlFor="stt-local-model">{t('settings.media.sttLocalModel')}</label>
+            <input id="stt-local-model" className="input input-mono" value={form.sttLocalModel} onChange={(e) => update('sttLocalModel', e.target.value)} placeholder="onnx-community/whisper-tiny" spellCheck={false} />
+            <span className="field-help">{t('settings.media.sttLocalModelHint')}</span>
+          </div>
+          )}
           <div className="form-field">
             <label className="field-label" htmlFor="stt-lang">{t('settings.media.sttLanguage')} <span className="field-optional">{t('common.optional')}</span></label>
             <input id="stt-lang" className="input input-mono input-short" value={form.sttLanguage} onChange={(e) => update('sttLanguage', e.target.value)} placeholder="ru / en / auto" spellCheck={false} />

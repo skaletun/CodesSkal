@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
@@ -8,13 +8,14 @@ import { CommandPalette } from './components/CommandPalette';
 import { Toasts } from './components/Toasts';
 import { LogoMark } from './components/Logo';
 import { ChatPage } from './pages/ChatPage';
-import { SkalDeepPage } from './pages/SkalDeepPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+const SkalDeepPage = lazy(() => import('./pages/SkalDeepPage').then((m) => ({ default: m.SkalDeepPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 const THEME_COLORS: Record<string, string> = {
-  obsidian: '#111311',
-  paper: '#f4f0e6',
-  midnight: '#0a0e16',
+  obsidian: '#0c0d0e',
+  paper: '#f4f1e9',
+  midnight: '#080b11',
 };
 
 export default function App() {
@@ -89,8 +90,9 @@ export default function App() {
         state.openPalette(false);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // Capture phase so app shortcuts (Ctrl+K, Ctrl+N, …) still work while xterm or another widget has focus.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [navigate]);
 
   // Desktop shell: global shortcut / tray navigation requests.
@@ -133,14 +135,16 @@ export default function App() {
       <div className="app-main">
         <Topbar />
         <div className="app-body">
-          <Routes>
-            <Route path="/" element={<ChatPage />} />
-            <Route path="/chat/:id" element={<ChatPage />} />
-            <Route path="/skaldeep" element={<SkalDeepPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/settings/:section" element={<SettingsPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <Suspense fallback={<div className="route-loading"><LogoMark size={28} /><span>Загрузка раздела…</span></div>}>
+            <Routes>
+              <Route path="/" element={<ChatPage />} />
+              <Route path="/chat/:id" element={<ChatPage />} />
+              <Route path="/skaldeep" element={<SkalDeepPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/settings/:section" element={<SettingsPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
         </div>
       </div>
       <CommandPalette />

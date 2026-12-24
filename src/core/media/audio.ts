@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppConfig, AudioAnalysis, MediaProbe, ProviderProfile, SttConfig } from '../types.js';
 import { mimeForExtension } from '../util.js';
+import { getHomeDir } from '../config.js';
 
 export interface MediaBinaries {
   ffmpeg: string;
@@ -593,21 +594,80 @@ function buildAudioReport(a: AudioAnalysis, truncatedAudio: boolean, analyzedSec
 }
 
 export interface ResolvedStt extends SttConfig {
-  source: 'config' | 'profile';
+  source: 'config' | 'profile' | 'local';
+  engine?: 'remote' | 'local';
 }
 
 export function resolveStt(config: AppConfig, profile: ProviderProfile): ResolvedStt | undefined {
-  if (config.media.stt.baseUrl && config.media.stt.model) {
-    return { ...config.media.stt, source: 'config' };
+  const stt = config.media.stt;
+  const local = (): ResolvedStt => ({ ...stt, model: stt.localModel || 'onnx-community/whisper-tiny', engine: 'local', source: 'local' });
+  const mode = stt.engine || 'auto';
+  if (mode === 'local') return local();
+  const remoteConfigured = Boolean(stt.baseUrl && stt.model);
+  if (remoteConfigured) return { ...stt, source: 'config', engine: 'remote' };
+  // An OpenAI profile with a key can still be used as a zero-config remote fallback in auto mode.
+  if (mode === 'auto' && profile.id === 'openai' && profile.apiKey) {
+    return { baseUrl: 'https://api.openai.com/v1', apiKey: profile.apiKey, model: 'whisper-1', source: 'profile', engine: 'remote' };
   }
-  // If an OpenAI profile has a key and no separate STT is configured, whisper-1 works out of the box.
-  if (profile.id === 'openai' && profile.apiKey) {
-    return { baseUrl: 'https://api.openai.com/v1', apiKey: profile.apiKey, model: 'whisper-1', source: 'profile' };
-  }
-  return undefined;
+  if (mode === 'remote') return undefined;
+  // Built-in local Whisper (Transformers.js + onnxruntime): works offline after the one-time model download.
+  return local();
 }
 
-export async function transcribeAudio(file: string, stt: ResolvedStt, signal?: AbortSignal): Promise<string> {
+type LocalTranscriber = (audio: Float32Array, options?: Record<string, unknown>) => Promise<{ text?: string } | Array<{ text?: string }>>;
+const localTranscribers = new Map<string, Promise<LocalTranscriber>>();
+
+async function loadLocalTranscriber(modelId: string): Promise<LocalTranscriber> {
+  let pending = localTranscribers.get(modelId);
+  if (!pending) {
+    pending = (async () => {
+      const { pipeline, env } = await import('@huggingface/transformers');
+      env.cacheDir = path.join(getHomeDir(), 'models', 'transformers');
+      env.allowLocalModels = true;
+      env.allowRemoteModels = true;
+      const instance = await pipeline('automatic-speech-recognition', modelId, { dtype: 'q8' });
+      return instance as unknown as LocalTranscriber;
+    })();
+    localTranscribers.set(modelId, pending);
+    pending.catch(() => { localTranscribers.delete(modelId); });
+  }
+  return pending;
+}
+
+/**
+ * Built-in speech recognition: decode any audio/video file with ffmpeg into 16 kHz mono PCM,
+ * run multilingual Whisper through Transformers.js (ONNX Runtime), return text. The model is
+ * cached under ~/.codeskal/models/transformers after a one-time download.
+ */
+export async function transcribeAudioLocal(file: string, stt: ResolvedStt, config?: AppConfig, signal?: AbortSignal): Promise<string> {
+  const ffmpeg = config?.media.ffmpegPath || process.env.CODESKAL_FFMPEG_PATH || 'ffmpeg';
+  const decoded = await runProcess(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1'], { signal, timeoutMs: 180_000, maxBytes: 16_000 * 2 * 60 * 30 });
+  if (decoded.error || decoded.code !== 0 || decoded.stdout.length < 2) {
+    throw new Error(`Локальный STT: не удалось декодировать аудио (${decoded.error || decoded.stderr.slice(0, 240) || `код ${decoded.code}`}).`);
+  }
+  const pcm = decoded.stdout;
+  const available = pcm.length - (pcm.length % 2);
+  const samples = new Float32Array(available / 2);
+  for (let i = 0; i < samples.length; i++) samples[i] = pcm.readInt16LE(i * 2) / 32768;
+  const modelId = stt.localModel || 'onnx-community/whisper-tiny';
+  const transcriber = await loadLocalTranscriber(modelId);
+  const language = stt.language?.trim().toLowerCase();
+  const languageName = language === 'ru' ? 'russian' : language === 'en' ? 'english' : language || undefined;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const output = await transcriber(samples, {
+    task: 'transcribe',
+    ...(languageName ? { language: languageName } : {}),
+    chunk_length_s: 30,
+    stride_length_s: 5,
+    return_timestamps: false,
+  });
+  const text = Array.isArray(output) ? output.map((part) => part.text ?? '').join(' ') : output.text ?? '';
+  return text.trim();
+}
+
+export async function transcribeAudio(file: string, stt: ResolvedStt, signal?: AbortSignal, config?: AppConfig): Promise<string> {
+  if (stt.engine === 'local') return transcribeAudioLocal(file, stt, config, signal);
+  if (!stt.baseUrl) throw new Error('STT: не задан адрес удалённого сервиса.');
   const buffer = fs.readFileSync(file);
   const mimeType = mimeForExtension(file);
   const form = new FormData();

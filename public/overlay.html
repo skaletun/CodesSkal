@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CodesSkal · SkalDeep overlay</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; pointer-events: none; user-select: none; }
+    body { font-family: 'Manrope Variable', 'Segoe UI', system-ui, sans-serif; opacity: 0; transition: opacity .18s ease; }
+    body.is-visible { opacity: 1; }
+    #stage { position: fixed; inset: 0; }
+    svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    .shape { fill: none; stroke: #d1eb78; stroke-width: 2.5; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)); }
+    .shape.click { animation: ringPulse 1.1s ease-out both; }
+    .shape.mark { opacity: .9; }
+    .shape.ghost { opacity: .35; stroke-dasharray: 5 5; }
+    .label { position: absolute; transform: translate(-50%, 0); padding: 5px 9px; border-radius: 6px; background: rgba(8, 11, 8, .88); color: #f0f4e6; font-size: 12px; line-height: 1.35; font-weight: 600; white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; border: 1px solid rgba(209, 235, 120, .32); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+    .pointer { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; transition: left .26s cubic-bezier(.2,.8,.2,1), top .26s cubic-bezier(.2,.8,.2,1); }
+    .pointer::before { content: ''; position: absolute; inset: 6px; border-radius: 50%; background: #d1eb78; border: 2px solid #111507; box-shadow: 0 0 0 3px rgba(209, 235, 120, .28), 0 2px 8px rgba(0,0,0,.4); }
+    .pointer.rippling::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid #d1eb78; animation: ripple .55s ease-out both; }
+    .caption { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; max-width: min(680px, 76vw); padding: 9px 14px; border-radius: 11px; background: rgba(8, 11, 8, .9); border: 1px solid rgba(209, 235, 120, .26); color: #f1f4e9; font-size: 14px; line-height: 1.45; font-weight: 560; box-shadow: 0 10px 32px rgba(0,0,0,.42); backdrop-filter: blur(10px); }
+    .caption .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #d1eb78; box-shadow: 0 0 0 3px rgba(209,235,120,.17); animation: blink 1.6s ease-in-out infinite; }
+    .caption span:last-child { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .mode { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px; background: rgba(8, 11, 8, .82); border: 1px solid rgba(209,235,120,.22); color: #d1eb78; font-family: 'JetBrains Mono Variable', Consolas, monospace; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+    .mode i { width: 5px; height: 5px; border-radius: 50%; background: #d1eb78; animation: blink 1.3s ease-in-out infinite; }
+    @keyframes ripple { from { transform: scale(.4); opacity: 1; } to { transform: scale(2.6); opacity: 0; } }
+    @keyframes ringPulse { 0% { stroke-width: 3.5; opacity: 1; } 100% { stroke-width: 1.5; opacity: .82; } }
+    @keyframes blink { 50% { opacity: .35; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <svg id="svg" aria-hidden="true"></svg>
+    <div id="pointer" class="pointer" style="display:none"></div>
+    <div id="labels"></div>
+    <div id="mode" class="mode" style="display:none"><i></i><span id="modeText"></span></div>
+    <div id="caption" class="caption" style="display:none"><span class="dot"></span><span id="captionText"></span></div>
+  </div>
+  <script>
+    (function () {
+      'use strict';
+      var state = null;
+      var shapes = [];           // recent annotations {id, html, expiresAt, kind}
+      var lastPointerKey = '';
+      var lastStepKey = '';
+      var pointerEl = document.getElementById('pointer');
+      var svg = document.getElementById('svg');
+      var labels = document.getElementById('labels');
+      var body = document.body;
+      var ph = function (x, y) { return { x: Math.max(0, Math.min(100, Number(x) / 10)) + '%', y: Math.max(0, Math.min(100, Number(y) / 10)) + '%' }; };
+      function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+      function actionLabel(a) {
+        if (!a) return '';
+        if (a.type === 'drag') return 'drag';
+        if (a.type === 'scroll') return 'scroll ' + (a.direction || 'down');
+        if (a.type === 'type') return 'type «' + String(a.text || '').slice(0, 48) + '»';
+        if (a.type === 'hotkey') return (a.keys || []).join(' + ');
+        if (a.type === 'key') return String(a.key || '');
+        return a.type || '';
+      }
+      function addShapesForStep(step) {
+        if (!step) return;
+        var now = Date.now();
+        var actions = step.actions || [];
+        var markIndex = 0;
+        actions.forEach(function (a) {
+          if (typeof a.x !== 'number' || typeof a.y !== 'number') return;
+          var p = ph(a.x, a.y);
+          if (a.type === 'drag' && typeof a.toX === 'number' && typeof a.toY === 'number') {
+            var to = ph(a.toX, a.toY);
+            var id = 'drag-' + step.index + '-' + (markIndex++);
+            var html = '<line class="shape mark" x1="' + p.x + '" y1="' + p.y + '" x2="' + to.x + '" y2="' + to.y + '" stroke-dasharray="7 5" />' +
+              '<polygon points="' + to.x + ',' + to.y + '" fill="#d1eb78" stroke="none" />' +
+              '<circle class="shape mark" cx="' + p.x + '" cy="' + p.y + '" r="15" />';
+            shapes.push({ id: id, kind: 'drag', html: html, label: { x: p.x, y: p.y, text: 'drag →' }, expiresAt: now + 2600 });
+          } else if (a.type === 'click' || a.type === 'double_click' || a.type === 'right_click' || a.type === 'middle_click') {
+            var cid = 'click-' + step.index + '-' + (markIndex++);
+            var ring = '<circle class="shape ' + (a.type === 'click' ? 'click' : 'mark') + '" cx="' + p.x + '" cy="' + p.y + '" r="24" />' +
+              (a.type === 'double_click' ? '<circle class="shape mark" cx="' + p.x + '" cy="' + p.y + '" r="34" />' : '');
+            shapes.push({ id: cid, kind: 'click', html: ring, label: { x: p.x, y: p.y, text: actionLabel(a) }, expiresAt: now + 2300 });
+          } else if (a.type === 'type') {
+            var tid = 'type-' + step.index + '-' + (markIndex++);
+            shapes.push({ id: tid, kind: 'text', html: '', label: { x: p.x, y: p.y, text: actionLabel(a) }, expiresAt: now + 2600 });
+          }
+        });
+        if (shapes.length > 10) shapes = shapes.slice(shapes.length - 10);
+      }
+      function render() {
+        if (!state) return;
+        var active = state.status === 'running' || state.status === 'paused' || state.status === 'watching';
+        body.classList.toggle('is-visible', active);
+        if (!active) { svg.innerHTML = ''; labels.innerHTML = ''; pointerEl.style.display = 'none'; document.getElementById('caption').style.display = 'none'; document.getElementById('mode').style.display = 'none'; return; }
+        var now = Date.now();
+        shapes = shapes.filter(function (s) { return s.expiresAt > now; });
+        svg.innerHTML = shapes.map(function (s) { return s.html ? '<g data-id="' + s.id + '">' + s.html + '</g>' : ''; }).join('');
+        var labelHtml = '';
+        shapes.forEach(function (s) {
+          if (!s.label) return;
+          labelHtml += '<div class="label" style="left:' + s.label.x + ';top:calc(' + s.label.y + ' + 26px)">' + esc(s.label.text) + '</div>';
+        });
+        labels.innerHTML = labelHtml;
+        // Pointer marker with ripple on movement.
+        if (state.pointer) {
+          var p = ph(state.pointer.x, state.pointer.y);
+          var key = p.x + '/' + p.y + '/' + (state.steps ? state.steps.length : 0);
+          pointerEl.style.display = 'block';
+          pointerEl.style.left = p.x; pointerEl.style.top = p.y;
+          if (key !== lastPointerKey) {
+            lastPointerKey = key;
+            pointerEl.classList.remove('rippling');
+            void pointerEl.offsetWidth;
+            pointerEl.classList.add('rippling');
+          }
+        } else pointerEl.style.display = 'none';
+        // Mode badge.
+        var mode = document.getElementById('mode');
+        mode.style.display = 'flex';
+        document.getElementById('modeText').textContent = state.status === 'watching' ? 'SkalDeep · watching' : state.status === 'paused' ? 'SkalDeep · paused' : 'SkalDeep · action';
+        // Caption: latest utterance or watch hint.
+        var steps = state.steps || [];
+        var step = steps[steps.length - 1];
+        var transcript = state.transcript || [];
+        var last = transcript[transcript.length - 1];
+        var caption = state.status === 'watching' ? (state.summary || 'Наблюдаю за экраном — жду новую цель.') : (step && (step.say || step.thought)) || (last && last.text) || '';
+        var cap = document.getElementById('caption');
+        if (caption) { cap.style.display = 'flex'; document.getElementById('captionText').textContent = String(caption).slice(0, 240); } else cap.style.display = 'none';
+      }
+      // Add annotations only when a new executed action appears, so repeated state publishes do not duplicate shapes.
+      function syncAnnotations() {
+        if (!state) return;
+        var steps = state.steps || [];
+        var step = steps[steps.length - 1];
+        if (!step) return;
+        var executed = step.executed || [];
+        var key = step.index + ':' + executed.length + ':' + (state.status === 'running' ? 'r' : state.status);
+        if (key === lastStepKey) return;
+        lastStepKey = key;
+        if (state.status === 'running' && executed.length > 0) {
+          var lastAction = executed[executed.length - 1];
+          if (['click','double_click','right_click','middle_click','drag','type'].indexOf(lastAction.type) >= 0) {
+            addShapesForStep({ index: step.index, actions: [lastAction] });
+          }
+        }
+      }
+      var source = new EventSource('/api/skaldeep/events');
+      source.onmessage = function (event) {
+        try {
+          var payload = JSON.parse(event.data);
+          if (payload.type === 'state' && payload.state) {
+            state = payload.state;
+            syncAnnotations();
+            lastStepKey = (state.steps && state.steps.length ? state.steps[state.steps.length - 1].index + ':' + ((state.steps[state.steps.length - 1].executed || []).length) + ':' + state.status : '');
+            render();
+          }
+        } catch (e) { /* ignore keep-alive */ }
+      };
+      setInterval(function () {
+        if (!state) return;
+        var before = shapes.length;
+        shapes = shapes.filter(function (s) { return s.expiresAt > Date.now(); });
+        if (before !== shapes.length) render();
+      }, 220);
+      window.addEventListener('resize', render);
+    })();
+  </script>
+</body>
+</html>

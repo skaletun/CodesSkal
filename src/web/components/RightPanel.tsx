@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AudioLines,
@@ -42,6 +42,8 @@ import { Modal } from './Modal';
 import { modeIcon } from './ModeControl';
 import { toolTitle } from './ToolCard';
 
+const TerminalTab = lazy(() => import('./TerminalTab'));
+
 const TABS: Array<{ id: RightTab; icon: LucideIcon }> = [
   { id: 'overview', icon: CircleDot },
   { id: 'files', icon: FolderOpen },
@@ -62,6 +64,13 @@ export function RightPanel() {
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const rightTab = useAppStore((s) => s.rightTab);
   const setRightTab = useAppStore((s) => s.setRightTab);
+  const session = useAppStore((s) => s.session);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const cwd = session?.cwd || workspaces?.current || '';
+  const [terminalMounted, setTerminalMounted] = useState(false);
+  useEffect(() => {
+    if (rightTab === 'console') setTerminalMounted(true);
+  }, [rightTab]);
   const close = () => updatePrefs({ rightPanelOpen: false });
   useEffect(() => {
     const onTab = (event: Event) => {
@@ -95,10 +104,16 @@ export function RightPanel() {
           </button>
         </header>
         <div className={`right-body tab-${rightTab}`} role="tabpanel">
-          {rightTab === 'overview' && <OverviewTab />}
-          {rightTab === 'files' && <FilesTab />}
-          {rightTab === 'git' && <GitTab />}
-          {rightTab === 'console' && <ConsoleTab />}
+          {rightTab === 'overview' && <div className="rp-pane is-active"><OverviewTab /></div>}
+          {rightTab === 'files' && <div className="rp-pane is-active"><FilesTab /></div>}
+          {rightTab === 'git' && <div className="rp-pane is-active"><GitTab /></div>}
+          {terminalMounted && (
+            <div className={`rp-pane ${rightTab === 'console' ? 'is-active' : ''}`}>
+              <Suspense fallback={<div className="rp-loading"><Loader2 size={15} className="spin" /> {t('common.loading')}</div>}>
+                <TerminalTab active={rightTab === 'console'} cwd={cwd} />
+              </Suspense>
+            </div>
+          )}
         </div>
       </aside>
     </>

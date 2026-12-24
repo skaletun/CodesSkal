@@ -158,6 +158,15 @@ function decide(body) {
     const decision = computerDecision(messages);
     return { kind: 'computer', text: JSON.stringify(decision), reasoning: '', tools: [], done: true };
   }
+  if (system.includes('механизм автоматического сжатия контекста')) {
+    return {
+      kind: 'compact',
+      text: '## Цель\nПодготовить заметки о релизе Aurora Notes 0.4.0.\n\n## Сделано\nИзучены README, CHANGELOG, структура `src/`; создан `RELEASE_NOTES.md`; preflight-проверка прошла.\n\n## Файлы\n- `RELEASE_NOTES.md` — черновик заметок о релизе.\n- `src/parser.ts`, `src/store.ts`, `src/cli.ts`, `tests/parser.test.mjs` — изучены.\n\n## Проверки\n- `git status`: рабочая копия была чистой до создания заметок.\n- preflight: `README ok, changelog ok`, `release notes ready`.\n\n## Дальше\nВычитать формулировки, при необходимости добавить ссылки на задачи и обновить версию в `package.json`.',
+      reasoning: '',
+      tools: [],
+      done: true,
+    };
+  }
   const info = toolCallsSinceLastUser(messages);
   if (/релиз|release|заметк.*релиз/i.test(info.userText) || info.names.some((n) => ['list_files', 'update_plan', 'write_file'].includes(n))) {
     const turn = releaseTurn(messages);

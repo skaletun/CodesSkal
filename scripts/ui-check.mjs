@@ -165,6 +165,16 @@ try {
   await page.waitForTimeout(350);
   await shot('01-hero');
   check('hero rendered', await page.locator('.hero-title').isVisible());
+  const swRegistered = await page.evaluate(async () => {
+    if (!('serviceWorker' in navigator)) return false;
+    for (let i = 0; i < 24; i++) {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      if (registrations.length > 0) return true;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    return false;
+  });
+  check('PWA service worker registered for offline shell', swRegistered);
   check('no setup warning after mock provider config', (await page.locator('.setup-banner').count()) === 0);
   check('Russian UI by default', (await page.locator('.new-session-btn').innerText()).includes('Новая сессия'));
   check('no horizontal overflow on desktop', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
@@ -209,6 +219,22 @@ try {
   check('plan is shown in inspector', (await page.locator('.plan-item.status-done').count()) === 3);
   await shot('03-chat');
 
+  // Automatic context compaction: lower the budget for this session and send one more message.
+  await api('/api/config', 'PUT', { agent: { autoCompact: true, contextBudgetTokens: 900, compactThreshold: 0.4 } });
+  await page.locator('.composer-input').fill('Кратко повтори, что уже сделано');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForSelector('.compaction-banner', { timeout: 20000 });
+  await page.waitForFunction(() => !document.querySelector('.composer .stop-btn') && !document.querySelector('.chat-loading'), null, { timeout: 20000 });
+  await page.waitForTimeout(500);
+  await page.locator('.compaction-toggle').click();
+  const compactionText = await page.locator('.compaction-banner').innerText();
+  check('automatic compaction banner is shown with a real summary', compactionText.includes('Контекст сжат автоматически') && compactionText.includes('Старая') === false && compactionText.includes('RELEASE_NOTES.md'));
+  await page.locator('.messages-scroll').evaluate((el) => el.scrollTo({ top: 0 }));
+  await page.waitForTimeout(220);
+  await shot('03b-compaction');
+  await api('/api/config', 'PUT', { agent: { contextBudgetTokens: 64000, compactThreshold: 0.72 } });
+  await page.locator('.messages-scroll').evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+
   // Git tab and diff.
   await page.locator('.right-tab', { hasText: 'Git' }).click();
   await page.waitForSelector('.git-file-row', { timeout: 8000 });
@@ -229,12 +255,17 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForSelector('.file-preview-modal', { state: 'detached', timeout: 4000 });
 
-  // Console tab.
-  await page.locator('.right-tab', { hasText: 'Консоль' }).click();
-  await page.locator('.console-input').fill('node -e "console.log(\'UI console works: 6*7=\' + 6*7)"');
-  await page.locator('.console-input').press('Enter');
-  await page.waitForSelector('.console-exit', { timeout: 8000 });
-  check('console runs commands', (await page.locator('.console-output').innerText()).includes('UI console works: 6*7=42'));
+  // Real PTY terminal (xterm.js + node-pty over WebSocket).
+  await page.locator('.right-tab', { hasText: 'Терминал' }).click();
+  await page.waitForSelector('.terminal-toolbar', { timeout: 12000 });
+  await page.waitForSelector('.terminal-status-dot.status-connected', { timeout: 20000 });
+  await page.waitForTimeout(400);
+  await page.locator('.terminal-host').click({ position: { x: 110, y: 90 } });
+  await page.keyboard.type('node -e "console.log([\'UI\', \'PTY\', 6*7].join(\'_\'))"');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (document.querySelector('.terminal-host')?.textContent || '').includes('UI_PTY_42'), null, { timeout: 15000 });
+  check('PTY terminal executes interactive input', true);
+  await shot('05b-terminal');
 
   // Command palette.
   await page.keyboard.press('Control+k');
@@ -275,8 +306,26 @@ try {
   await page.waitForTimeout(260);
   await shot('11-diagnostics');
   check('diagnostics runs', (await page.locator('.doctor-row').count()) >= 4);
+  // MCP remote transports and OAuth controls.
+  await page.locator('.settings-nav-item', { hasText: 'MCP-серверы' }).click();
+  await page.waitForSelector('.mcp-quick-add');
+  await page.locator('.mcp-quick-add .rule-chip-btn', { hasText: 'HTTP / SSE' }).click();
+  await page.waitForSelector('.mcp-oauth-bar');
+  check('MCP settings expose HTTP/SSE transport and OAuth flow', (await page.locator('.mcp-transport-select').inputValue()) === 'streamable-http' && (await page.locator('.mcp-oauth-bar .btn').count()) === 1);
+  await page.locator('.mcp-oauth-bar').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(180);
+  await shot('11b-settings-mcp');
+  // Built-in local STT option.
+  await page.locator('.settings-nav-item', { hasText: 'Медиа и голос' }).click();
+  await page.waitForSelector('#stt-engine');
+  check('media settings offer built-in local Whisper', (await page.locator('#stt-engine option[value="local"]').count()) === 1 && (await page.locator('#stt-engine').inputValue()) === 'auto');
+  await page.locator('#stt-engine').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(180);
+  await shot('11c-settings-stt');
 
   // English locale switch then back to Russian for SkalDeep.
+  await page.locator('.settings-nav-item', { hasText: 'Система и данные' }).click();
+  await page.waitForSelector('.data-language');
   await page.locator('.data-language .segment', { hasText: 'EN' }).click();
   await page.waitForTimeout(320);
   check('English locale applied', (await page.locator('.settings-nav-item').first().innerText()).includes('Appearance'));
@@ -291,6 +340,11 @@ try {
   await page.waitForSelector('.deep-page');
   await page.waitForTimeout(300);
   await shot('13-skaldeep-idle');
+  const continuousToggle = page.locator('.deep-continuous-toggle');
+  if ((await continuousToggle.getAttribute('aria-pressed')) !== 'true') {
+    await continuousToggle.click();
+    await page.waitForFunction(() => document.querySelector('.deep-continuous-toggle')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  }
   await page.locator('#deep-goal').fill('Открой окно новой заметки в Aurora Notes');
   await page.locator('.deep-start').click();
   await page.waitForSelector('.deep-action-chip', { timeout: 12000 });
@@ -299,9 +353,21 @@ try {
   await page.waitForSelector('.deep-done-note', { timeout: 20000 });
   await page.waitForTimeout(260);
   await shot('15-skaldeep-done');
+  await page.waitForSelector('.deep-watch-banner', { timeout: 5000 });
   const deepText = await page.locator('.deep-page').innerText();
   check('SkalDeep finishes with a summary', deepText.includes('Открыто окно создания заметки'));
   check('SkalDeep shows timeline steps', (await page.locator('.deep-step').count()) === 3, `steps=${await page.locator('.deep-step').count()}`);
+  check('continuous SkalDeep stays in watch mode after finish', deepText.toLowerCase().includes('наблюдает') && (await page.locator('.deep-watch-banner').count()) === 1 && (await page.locator('.deep-continuous-toggle').getAttribute('aria-pressed')) === 'true');
+  // New objective in watch mode starts a fresh phase in the same session.
+  await page.locator('.deep-steer-input').fill('Теперь открой настройки');
+  await page.locator('.deep-steer-input').press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.deep-step').length >= 6 && !!document.querySelector('.deep-watch-banner'), null, { timeout: 20000 });
+  await page.waitForTimeout(250);
+  check('new objective continues the continuous session', (await page.locator('.deep-step').count()) === 6, `steps=${await page.locator('.deep-step').count()}`);
+  await shot('15b-skaldeep-watch');
+  await page.locator('.deep-reset-btn').click();
+  await page.waitForSelector('.deep-status-pill.status-stopped', { timeout: 5000 });
+  check('Stop ends continuous SkalDeep', (await page.locator('.deep-status-pill.status-stopped').count()) === 1);
 
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -338,4 +404,5 @@ try {
 }
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} UI checks passed. Screenshots: ${shotsDir}`);
-if (failed.length) process.exitCode = 1;
+// Child PTY/handles may outlive the assertions briefly; exit explicitly so CI and `npm run check` never hang.
+process.exit(failed.length || process.exitCode ? 1 : 0);

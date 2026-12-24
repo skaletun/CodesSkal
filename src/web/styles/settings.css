@@ -132,6 +132,14 @@
 .inline-confirm { display: inline-flex; align-items: center; gap: 5px; }
 .model-suggestion-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .model-chip-static { cursor: default; }
+.compact-toggle-wrap { display: inline-flex; align-items: center; gap: 9px; }
+.compact-toggle-label { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-4); white-space: nowrap; }
+.compact-toggle-label.is-on { color: var(--accent-text); }
+.compact-toggle-wrap .toggle { margin: 0; }
+.threshold-control { display: inline-flex; align-items: center; gap: 9px; }
+.range-sm { width: 130px; }
+.range:disabled { opacity: 0.45; cursor: not-allowed; }
+.threshold-value { min-width: 36px; text-align: right; font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 
 /* Agent */
 .modes-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -179,6 +187,12 @@
 .mcp-row-grid .form-field { margin: 0; min-width: 0; }
 .mcp-row-grid .field-label { font-size: 0.6rem; margin-bottom: 5px; }
 .mcp-row-grid textarea.input { min-height: 74px; resize: vertical; line-height: 1.55; }
+.mcp-row-grid.mcp-transport-grid { grid-template-columns: 0.85fr 1.05fr 1.05fr 1.05fr; }
+.mcp-transport-select { height: 32px; cursor: pointer; }
+.mcp-http-url { grid-column: span 1; }
+.mcp-oauth-bar { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 1px; }
+.mcp-oauth-status { font-size: 0.7rem; line-height: 1.45; color: var(--text-4); }
+.mcp-oauth-status.is-ok { color: var(--green); }
 .mcp-result { margin-top: 1px; }
 .mcp-tools-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .mcp-tools-list .rule-chip { background: var(--surface); font-size: 0.63rem; padding: 2px 6px; }

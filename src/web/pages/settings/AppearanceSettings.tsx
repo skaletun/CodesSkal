@@ -8,9 +8,9 @@ const ACCENTS: AccentName[] = ['lime', 'amber', 'coral', 'cobalt', 'mint', 'rose
 const DENSITIES: DensityName[] = ['compact', 'cozy', 'spacious'];
 
 const THEME_SWATCHES: Record<ThemeName, { bg: string; surface: string; text: string; muted: string }> = {
-  obsidian: { bg: '#111311', surface: '#1a1c1a', text: '#f1f0e7', muted: '#8d9189' },
-  paper: { bg: '#f4f0e6', surface: '#fbf9f3', text: '#1c1d19', muted: '#77776d' },
-  midnight: { bg: '#0a0e16', surface: '#111827', text: '#e7edf9', muted: '#7f8da8' },
+  obsidian: { bg: '#0c0d0e', surface: '#191b1d', text: '#f2f0e9', muted: '#868882' },
+  paper: { bg: '#f4f1e9', surface: '#fbfaf6', text: '#1d1c18', muted: '#77766d' },
+  midnight: { bg: '#080b11', surface: '#151c29', text: '#eef1f7', muted: '#7d8aa3' },
 };
 
 export function AppearanceSettings() {

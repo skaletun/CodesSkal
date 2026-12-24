@@ -76,7 +76,7 @@ export function SettingsPage() {
           ))}
           <div className="settings-nav-foot">
             <span>CodesSkal</span>
-            <span className="settings-nav-version">v0.1.0</span>
+            <span className="settings-nav-version">v0.2.0</span>
           </div>
         </nav>
         <div className="settings-content" key={section}>
