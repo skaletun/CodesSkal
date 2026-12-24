@@ -5,27 +5,82 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CodesSkal · SkalDeep overlay</title>
   <style>
+    :root { color-scheme: dark; --paper: #f3f0e8; --muted: #a7abb4; --faint: #7e8591; --accent: #8fb2ff; --accent-strong: #4b78e6; --good: #7bd5a3; --warn: #f0bd6d; --danger: #f08c86; --hud: rgba(22, 25, 31, .93); --line: rgba(255, 255, 255, .13); }
     html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; pointer-events: none; user-select: none; }
     body { font-family: 'Manrope Variable', 'Segoe UI', system-ui, sans-serif; opacity: 0; transition: opacity .18s ease; }
-    body.is-visible { opacity: 1; }
+    body.is-lit { opacity: 1; }
     #stage { position: fixed; inset: 0; }
     svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-    .shape { fill: none; stroke: #d1eb78; stroke-width: 2.5; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)); }
+    .shape { fill: none; stroke: #9db8ff; stroke-width: 2.5; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)); }
     .shape.click { animation: ringPulse 1.1s ease-out both; }
     .shape.mark { opacity: .9; }
-    .shape.ghost { opacity: .35; stroke-dasharray: 5 5; }
-    .label { position: absolute; transform: translate(-50%, 0); padding: 5px 9px; border-radius: 6px; background: rgba(8, 11, 8, .88); color: #f0f4e6; font-size: 12px; line-height: 1.35; font-weight: 600; white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; border: 1px solid rgba(209, 235, 120, .32); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+    .label { position: absolute; transform: translate(-50%, 0); padding: 5px 9px; border-radius: 8px; background: rgba(22, 25, 31, .94); color: #f3f0e8; font-size: 12px; line-height: 1.35; font-weight: 600; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; border: 1px solid rgba(143,178,255,.34); box-shadow: 0 5px 16px rgba(0,0,0,.35); }
     .pointer { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; transition: left .26s cubic-bezier(.2,.8,.2,1), top .26s cubic-bezier(.2,.8,.2,1); }
-    .pointer::before { content: ''; position: absolute; inset: 6px; border-radius: 50%; background: #d1eb78; border: 2px solid #111507; box-shadow: 0 0 0 3px rgba(209, 235, 120, .28), 0 2px 8px rgba(0,0,0,.4); }
-    .pointer.rippling::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid #d1eb78; animation: ripple .55s ease-out both; }
-    .caption { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; max-width: min(680px, 76vw); padding: 9px 14px; border-radius: 11px; background: rgba(8, 11, 8, .9); border: 1px solid rgba(209, 235, 120, .26); color: #f1f4e9; font-size: 14px; line-height: 1.45; font-weight: 560; box-shadow: 0 10px 32px rgba(0,0,0,.42); backdrop-filter: blur(10px); }
-    .caption .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #d1eb78; box-shadow: 0 0 0 3px rgba(209,235,120,.17); animation: blink 1.6s ease-in-out infinite; }
-    .caption span:last-child { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-    .mode { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px; background: rgba(8, 11, 8, .82); border: 1px solid rgba(209,235,120,.22); color: #d1eb78; font-family: 'JetBrains Mono Variable', Consolas, monospace; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
-    .mode i { width: 5px; height: 5px; border-radius: 50%; background: #d1eb78; animation: blink 1.3s ease-in-out infinite; }
+    .pointer::before { content: ''; position: absolute; inset: 6px; border-radius: 50%; background: #9db8ff; border: 2px solid #111622; box-shadow: 0 0 0 3px rgba(157,184,255,.28), 0 2px 8px rgba(0,0,0,.4); }
+    .pointer.rippling::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid #9db8ff; animation: ripple .55s ease-out both; }
     @keyframes ripple { from { transform: scale(.4); opacity: 1; } to { transform: scale(2.6); opacity: 0; } }
     @keyframes ringPulse { 0% { stroke-width: 3.5; opacity: 1; } 100% { stroke-width: 1.5; opacity: .82; } }
-    @keyframes blink { 50% { opacity: .35; } }
+    @keyframes blink { 50% { opacity: .3; } }
+    .mode { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 99px; background: var(--hud); border: 1px solid var(--line); color: var(--paper); font-family: 'JetBrains Mono Variable', Consolas, monospace; font-size: 10px; letter-spacing: .09em; text-transform: uppercase; box-shadow: 0 6px 22px rgba(0,0,0,.3); backdrop-filter: blur(14px); }
+    .mode i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: blink 1.3s ease-in-out infinite; }
+
+    /* Normal interactive HUD — clicks pass through everywhere except these controls. */
+    .hud { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(740px, calc(100vw - 40px)); display: none; flex-direction: column; gap: 8px; padding: 12px 13px 10px; border-radius: 17px; background: var(--hud); border: 1px solid var(--line); color: var(--paper); box-shadow: 0 18px 55px rgba(0,0,0,.46), 0 2px 8px rgba(0,0,0,.28); backdrop-filter: blur(20px) saturate(1.25); pointer-events: auto; user-select: text; }
+    body.is-active .hud { display: flex; }
+    .hud-head { display: flex; align-items: center; gap: 8px; min-height: 24px; user-select: none; }
+    .hud-brand { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 11.5px; font-weight: 700; letter-spacing: -.01em; }
+    .hud-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgba(123,213,163,.14); }
+    .hud-dot.is-paused { background: var(--warn); box-shadow: 0 0 0 3px rgba(240,189,109,.14); }
+    .hud-dot.is-approval { background: var(--accent); box-shadow: 0 0 0 3px rgba(143,178,255,.16); animation: blink 1s ease-in-out infinite; }
+    .hud-status { color: var(--paper); }
+    .hud-mode-chip { padding: 1px 6px; border-radius: 5px; background: rgba(143,178,255,.14); color: var(--accent); font-size: 10px; font-weight: 650; }
+    .hud-goal { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; font-weight: 520; }
+    .hud-open { flex: none; display: grid; place-items: center; width: 27px; height: 27px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+    .hud-open:hover { background: rgba(255,255,255,.09); color: var(--paper); }
+    .hud-caption { display: none; padding: 1px 2px 2px; font-size: 13.5px; line-height: 1.47; font-weight: 520; color: var(--paper); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; user-select: text; }
+    .hud-caption.is-empty { display: none; }
+    .hud-approval { display: none; align-items: center; gap: 9px; flex-wrap: wrap; padding: 9px 10px; border-radius: 11px; background: rgba(75,120,230,.16); border: 1px solid rgba(143,178,255,.28); }
+    .hud-approval.is-visible { display: flex; }
+    .hud-approval-text { flex: 1; min-width: 160px; display: flex; flex-direction: column; gap: 1px; }
+    .hud-approval-text strong { font-size: 12px; font-weight: 680; color: var(--paper); }
+    .hud-approval-text span { font-size: 11px; line-height: 1.4; color: var(--muted); }
+    .hud-approval-btns { display: flex; gap: 5px; flex: none; }
+    .hud-pill { height: 29px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--paper); font: inherit; font-size: 11.5px; font-weight: 620; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+    .hud-pill:hover { background: rgba(255,255,255,.12); }
+    .hud-pill.primary { background: var(--accent); border-color: var(--accent); color: #101b33; }
+    .hud-pill.primary:hover { background: #a9c2ff; }
+    .hud-controls { display: flex; align-items: center; gap: 6px; user-select: none; }
+    .hud-icon-btn { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,.055); color: var(--muted); cursor: pointer; transition: background .14s, color .14s, border-color .14s; }
+    .hud-icon-btn:hover { background: rgba(255,255,255,.12); color: var(--paper); }
+    .hud-icon-btn.is-on { background: rgba(123,213,163,.16); border-color: rgba(123,213,163,.38); color: var(--good); }
+    .hud-icon-btn.is-busy { color: var(--accent); border-color: rgba(143,178,255,.4); }
+    .hud-icon-btn:disabled { opacity: .45; cursor: default; }
+    .hud-icon-btn svg { width: 17px; height: 17px; }
+    .hud-input-wrap { flex: 1; min-width: 120px; display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 4px 0 12px; border-radius: 11px; border: 1px solid var(--line); background: rgba(255,255,255,.06); }
+    .hud-input-wrap:focus-within { border-color: rgba(143,178,255,.6); background: rgba(255,255,255,.085); }
+    .hud-input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--paper); font: inherit; font-size: 12.5px; }
+    .hud-input::placeholder { color: var(--faint); }
+    .hud-send { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 8px; background: var(--accent); color: #101b33; cursor: pointer; }
+    .hud-send svg { width: 14px; height: 14px; }
+    .hud-btn { flex: none; height: 36px; padding: 0 11px; display: inline-flex; align-items: center; gap: 6px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,.055); color: var(--paper); font: inherit; font-size: 12px; font-weight: 620; cursor: pointer; white-space: nowrap; }
+    .hud-btn:hover { background: rgba(255,255,255,.12); }
+    .hud-btn svg { width: 13px; height: 13px; }
+    .hud-btn.stop { color: var(--danger); border-color: rgba(240,140,134,.26); }
+    .hud-btn.stop:hover { background: rgba(240,140,134,.14); }
+    .hud-foot { display: flex; align-items: center; gap: 8px; padding: 0 2px; min-height: 14px; font-size: 10.5px; color: var(--faint); user-select: none; }
+    .hud-voice { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 62%; }
+    .hud-voice.is-on { color: var(--good); }
+    .hud-voice.is-busy { color: var(--accent); }
+    .hud-tip { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Small ambient pill while the SkalDeep studio is open and listening, but no task is running yet. */
+    .wake { position: fixed; right: 20px; bottom: 20px; display: none; align-items: center; gap: 8px; height: 35px; padding: 0 8px 0 12px; border-radius: 99px; background: var(--hud); border: 1px solid var(--line); color: var(--muted); font-size: 11.5px; font-weight: 560; box-shadow: 0 8px 24px rgba(0,0,0,.34); pointer-events: auto; user-select: none; backdrop-filter: blur(16px); }
+    body.is-wake .wake { display: inline-flex; }
+    .wake i { width: 6px; height: 6px; border-radius: 50%; background: var(--good); animation: blink 1.6s ease-in-out infinite; }
+    .wake button { width: 25px; height: 25px; display: grid; place-items: center; border: 0; border-radius: 50%; background: rgba(255,255,255,.07); color: var(--good); cursor: pointer; }
+    .wake button.is-off { color: var(--faint); }
+    .wake button svg { width: 13px; height: 13px; }
+    @media (max-width: 640px) { .hud { bottom: 10px; width: calc(100vw - 16px); padding: 10px; } .hud-tip, .hud-btn .label-wide { display: none; } .hud-btn { padding: 0 9px; } }
     @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
   </style>
 </head>
@@ -35,21 +90,63 @@
     <div id="pointer" class="pointer" style="display:none"></div>
     <div id="labels"></div>
     <div id="mode" class="mode" style="display:none"><i></i><span id="modeText"></span></div>
-    <div id="caption" class="caption" style="display:none"><span class="dot"></span><span id="captionText"></span></div>
+
+    <div id="hud" class="hud" role="region" aria-label="Управление SkalDeep">
+      <div class="hud-head">
+        <span class="hud-brand"><span id="hudDot" class="hud-dot"></span><span id="hudStatus" class="hud-status">SkalDeep</span><span id="hudModeChip" class="hud-mode-chip" style="display:none"></span></span>
+        <span id="hudGoal" class="hud-goal"></span>
+        <button id="hudOpen" class="hud-open" title="Открыть CodesSkal" aria-label="Открыть CodesSkal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
+      </div>
+      <div id="captionText" class="hud-caption"></div>
+      <div id="approvalRow" class="hud-approval">
+        <div class="hud-approval-text"><strong id="approvalTitle">Нужно подтверждение</strong><span id="approvalDetail"></span></div>
+        <div class="hud-approval-btns">
+          <button id="approveBtn" class="hud-pill primary">Разрешить</button>
+          <button id="approveAllBtn" class="hud-pill" title="Разрешать дальнейшие действия в этой задаче">Всегда</button>
+          <button id="rejectBtn" class="hud-pill">Отклонить</button>
+        </div>
+      </div>
+      <div class="hud-controls">
+        <button id="micBtn" class="hud-icon-btn is-on" title="Выключить микрофон" aria-label="Выключить микрофон" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button>
+        <div class="hud-input-wrap"><input id="hudInput" class="hud-input" placeholder="Скажите или напишите SkalDeep…" autocomplete="off" spellcheck="false" aria-label="Сообщение для SkalDeep" /><button id="sendBtn" class="hud-send" title="Отправить" aria-label="Отправить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button></div>
+        <button id="pauseBtn" class="hud-btn" title="Пауза / продолжить"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg><span class="label-wide">Пауза</span></button>
+        <button id="stopBtn" class="hud-btn stop" title="Остановить SkalDeep"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg><span class="label-wide">Стоп</span></button>
+      </div>
+      <div class="hud-foot"><span id="hudVoice" class="hud-voice">Слушаю…</span><span id="hudTip" class="hud-tip">Говорите в любой момент — можно направлять, уточнять и отменять</span></div>
+    </div>
+
+    <div id="wake" class="wake"><i></i><span id="wakeText">SkalDeep слушает</span><button id="wakeMic" title="Выключить микрофон" aria-label="Выключить микрофон"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button></div>
   </div>
+  <script src="/skaldeep-voice.js"></script>
   <script>
     (function () {
       'use strict';
       var state = null;
-      var shapes = [];           // recent annotations {id, html, expiresAt, kind}
+      var shapes = [];
       var lastPointerKey = '';
       var lastStepKey = '';
       var pointerEl = document.getElementById('pointer');
       var svg = document.getElementById('svg');
       var labels = document.getElementById('labels');
       var body = document.body;
-      var ph = function (x, y) { return { x: Math.max(0, Math.min(100, Number(x) / 10)) + '%', y: Math.max(0, Math.min(100, Number(y) / 10)) + '%' }; };
+      var hud = document.getElementById('hud');
+      var hudInput = document.getElementById('hudInput');
+      var voice = null;
+      var speech = null;
+      var micWanted = readBool('codeskal.skaldeep.mic', true);
+      var pageVisible = false;
+      var speaking = false;
+      var transcriptCursor = null;
+      var isActive = false;
+      var interactive = false;
+      var channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('codeskal-skaldeep') : null;
+      var ACTIVE = { running: 1, paused: 1, awaiting_approval: 1, watching: 1 };
+      function readBool(key, fallback) { try { var v = localStorage.getItem(key); return v === null ? fallback : v !== '0'; } catch (e) { return fallback; } }
+      function writeBool(key, value) { try { localStorage.setItem(key, value ? '1' : '0'); } catch (e) { /* ignore */ } }
+      function ph(x, y) { return { x: Math.max(0, Math.min(100, Number(x) / 10)) + '%', y: Math.max(0, Math.min(100, Number(y) / 10)) + '%' }; }
       function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+      function speakLang() { var l = ''; try { l = localStorage.getItem('codeskal.skaldeep.lang') || ''; } catch (e) { /* ignore */ } return l === 'en' ? 'en-US' : 'ru-RU'; }
+      function speechEnabled() { return readBool('codeskal.skaldeep.tts', true); }
       function actionLabel(a) {
         if (!a) return '';
         if (a.type === 'drag') return 'drag';
@@ -71,7 +168,7 @@
             var to = ph(a.toX, a.toY);
             var id = 'drag-' + step.index + '-' + (markIndex++);
             var html = '<line class="shape mark" x1="' + p.x + '" y1="' + p.y + '" x2="' + to.x + '" y2="' + to.y + '" stroke-dasharray="7 5" />' +
-              '<polygon points="' + to.x + ',' + to.y + '" fill="#d1eb78" stroke="none" />' +
+              '<polygon points="' + to.x + ',' + to.y + '" fill="#9db8ff" stroke="none" />' +
               '<circle class="shape mark" cx="' + p.x + '" cy="' + p.y + '" r="15" />';
             shapes.push({ id: id, kind: 'drag', html: html, label: { x: p.x, y: p.y, text: 'drag →' }, expiresAt: now + 2600 });
           } else if (a.type === 'click' || a.type === 'double_click' || a.type === 'right_click' || a.type === 'middle_click') {
@@ -86,73 +183,266 @@
         });
         if (shapes.length > 10) shapes = shapes.slice(shapes.length - 10);
       }
+      function statusLabel(st) {
+        if (!state) return 'SkalDeep';
+        if (st === 'awaiting_approval') return 'Ждёт подтверждения';
+        if (st === 'paused') return 'Пауза';
+        if (st === 'watching') return 'Наблюдает';
+        if (st === 'running') return 'Действует';
+        return 'SkalDeep';
+      }
+      function syncVoice() {
+        var Ctor = window.SkalDeepVoice;
+        var want = micWanted && (isActive || pageVisible);
+        // Narration is independent of the microphone: muting the mic must never silence SkalDeep.
+        if (!speech && window.SkalDeepSpeech) {
+          speech = new window.SkalDeepSpeech({
+            lang: speakLang(),
+            onSpeaking: function (value) {
+              speaking = value;
+              if (voice) voice.setPaused(value);
+              updateVoiceUi(voice ? voice.state : 'idle', '');
+            }
+          });
+          speech.setEnabled(speechEnabled());
+        }
+        if (want && Ctor && Ctor.isSupported()) {
+          if (!voice) {
+            voice = new Ctor({
+              lang: speakLang(),
+              sttUrl: '/api/stt/transcribe',
+              silenceMs: 700,
+              onStateChange: function (info) {
+                var on = info.state === 'listening' || info.state === 'speech' || info.state === 'transcribing';
+                updateVoiceUi(info.state, info.error);
+                if (channel) { try { channel.postMessage({ type: 'voice-state', state: info.state, error: info.error || '' }); } catch (e) { /* ignore */ } }
+                if (info.state === 'transcribing' && voice.lastText) {
+                  if (channel) { try { channel.postMessage({ type: 'voice-heard', text: voice.lastText }); } catch (e) { /* ignore */ } }
+                }
+              },
+              onFinal: function (text) { handleVoiceFinal(text); },
+              onError: function () { /* keep listening after transient STT errors */ }
+            });
+            voice.start().catch(function (error) {
+              updateVoiceUi('error', String(error && error.message || error));
+              if (channel) { try { channel.postMessage({ type: 'voice-state', state: 'error', error: String(error && error.message || error) }); } catch (e) { /* ignore */ } }
+            });
+          } else {
+            voice.setLanguage(speakLang());
+            if (!voice.running) voice.start().catch(function () { /* shown in UI */ });
+            if (speech) speech.setLanguage(speakLang());
+          }
+          if (voice) voice.setPaused(speaking);
+        } else if (!want && voice) {
+          voice.stop(); voice = null; speaking = false;
+          if (channel) { try { channel.postMessage({ type: 'voice-state', state: micWanted ? 'waiting' : 'off', error: '' }); } catch (e) { /* ignore */ } }
+        }
+        updateVoiceUi(voice ? voice.state : 'idle', '');
+      }
+      function updateVoiceUi(voiceState, error) {
+        var micBtn = document.getElementById('micBtn');
+        var on = micWanted && voice && voice.running;
+        micBtn.classList.toggle('is-on', !!on);
+        micBtn.classList.toggle('is-busy', voiceState === 'speech' || voiceState === 'transcribing');
+        micBtn.title = micWanted ? 'Выключить микрофон' : 'Включить микрофон';
+        micBtn.setAttribute('aria-label', micBtn.title);
+        micBtn.setAttribute('aria-pressed', micWanted ? 'true' : 'false');
+        var wakeMic = document.getElementById('wakeMic');
+        wakeMic.classList.toggle('is-off', !micWanted);
+        wakeMic.title = micWanted ? 'Выключить микрофон' : 'Включить микрофон';
+        var voiceEl = document.getElementById('hudVoice');
+        var text = 'Микрофон выключен';
+        var cls = '';
+        if (micWanted) {
+          if (voiceState === 'speech') { text = 'Слышу вас…'; cls = 'is-on'; }
+          else if (voiceState === 'transcribing') { text = 'Распознаю…'; cls = 'is-busy'; }
+          else if (voiceState === 'error') { text = 'Микрофон: ' + (error || 'недоступен'); }
+          else if (voice && voice.running && speaking) { text = 'SkalDeep говорит…'; cls = 'is-on'; }
+          else if (on) { text = 'Слушаю…'; cls = 'is-on'; }
+          else { text = 'Подключаю микрофон…'; }
+        }
+        voiceEl.textContent = text; voiceEl.className = 'hud-voice ' + cls;
+        document.getElementById('wakeText').textContent = micWanted ? (on ? 'SkalDeep слушает' : 'SkalDeep · микрофон…') : 'Микрофон SkalDeep выключен';
+      }
+      function broadcastHeard(text) { if (channel) { try { channel.postMessage({ type: 'voice-heard', text: text }); } catch (e) { /* ignore */ } } }
+      function handleVoiceFinal(text) {
+        var clean = String(text || '').trim();
+        if (!clean) return;
+        broadcastHeard(clean);
+        var st = state ? state.status : 'idle';
+        if (st === 'awaiting_approval' && state && state.pendingApproval) {
+          var low = clean.toLowerCase().replace(/[.!?,]+$/g, '').trim();
+          if (/^(да|разрешить|разрешаю|подтверждаю|подтверди|ок|хорошо|agree|approve|allow|yes|ok|confirm)$/.test(low)) { void api('/api/skaldeep/approve', { approved: true }); return; }
+          if (/^(нет|отклонить|отклоняю|отменить|не надо|reject|deny|no|cancel)$/.test(low)) { void api('/api/skaldeep/approve', { approved: false }); return; }
+        }
+        if (st === 'running' || st === 'paused' || st === 'awaiting_approval' || st === 'watching') {
+          void api('/api/skaldeep/steer', { text: clean });
+          return;
+        }
+        if (window.codeskalDesktop && window.codeskalDesktop.isDesktop) {
+          void api('/api/skaldeep/start', { goal: clean, voice: true });
+        }
+      }
+      async function api(url, body) {
+        try {
+          var response = await fetch(url, { method: body === undefined ? 'GET' : 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+          var data = await response.json().catch(function () { return {}; });
+          if (data && data.state) { state = data.state; render(); }
+          return data;
+        } catch (e) { return {}; }
+      }
+      function toggleMic() {
+        micWanted = !micWanted;
+        writeBool('codeskal.skaldeep.mic', micWanted);
+        if (channel) { try { channel.postMessage({ type: 'mic', value: micWanted }); } catch (e) { /* ignore */ } }
+        syncVoice();
+      }
+      function sendHudInput() {
+        var text = String(hudInput.value || '').trim();
+        if (!text) return;
+        hudInput.value = '';
+        handleVoiceFinal(text);
+      }
+      function setInteractive(next) {
+        if (interactive === next) return;
+        interactive = next;
+        try { if (window.codeskalDesktop && window.codeskalDesktop.setOverlayInteractive) window.codeskalDesktop.setOverlayInteractive(next); } catch (e) { /* ignore */ }
+      }
       function render() {
         if (!state) return;
-        var active = state.status === 'running' || state.status === 'paused' || state.status === 'awaiting_approval' || state.status === 'watching';
-        body.classList.toggle('is-visible', active);
-        if (!active) { svg.innerHTML = ''; labels.innerHTML = ''; pointerEl.style.display = 'none'; document.getElementById('caption').style.display = 'none'; document.getElementById('mode').style.display = 'none'; return; }
+        isActive = !!ACTIVE[state.status];
+        body.classList.toggle('is-lit', true);
+        body.classList.toggle('is-active', isActive);
+        body.classList.toggle('is-wake', !isActive && micWanted && pageVisible);
+        if (!isActive) { svg.innerHTML = ''; labels.innerHTML = ''; pointerEl.style.display = 'none'; document.getElementById('mode').style.display = 'none'; setInteractive(false); syncVoice(); return; }
         var now = Date.now();
         shapes = shapes.filter(function (s) { return s.expiresAt > now; });
         svg.innerHTML = shapes.map(function (s) { return s.html ? '<g data-id="' + s.id + '">' + s.html + '</g>' : ''; }).join('');
         var labelHtml = '';
-        shapes.forEach(function (s) {
-          if (!s.label) return;
-          labelHtml += '<div class="label" style="left:' + s.label.x + ';top:calc(' + s.label.y + ' + 26px)">' + esc(s.label.text) + '</div>';
-        });
+        shapes.forEach(function (s) { if (!s.label) return; labelHtml += '<div class="label" style="left:' + s.label.x + ';top:calc(' + s.label.y + ' + 26px)">' + esc(s.label.text) + '</div>'; });
         labels.innerHTML = labelHtml;
-        // Pointer marker with ripple on movement.
         if (state.pointer) {
           var p = ph(state.pointer.x, state.pointer.y);
           var key = p.x + '/' + p.y + '/' + (state.steps ? state.steps.length : 0);
-          pointerEl.style.display = 'block';
-          pointerEl.style.left = p.x; pointerEl.style.top = p.y;
-          if (key !== lastPointerKey) {
-            lastPointerKey = key;
-            pointerEl.classList.remove('rippling');
-            void pointerEl.offsetWidth;
-            pointerEl.classList.add('rippling');
-          }
+          pointerEl.style.display = 'block'; pointerEl.style.left = p.x; pointerEl.style.top = p.y;
+          if (key !== lastPointerKey) { lastPointerKey = key; pointerEl.classList.remove('rippling'); void pointerEl.offsetWidth; pointerEl.classList.add('rippling'); }
         } else pointerEl.style.display = 'none';
-        // Mode badge.
-        var mode = document.getElementById('mode');
-        mode.style.display = 'flex';
-        document.getElementById('modeText').textContent = state.status === 'awaiting_approval'
-          ? 'SkalDeep · confirmation'
-          : state.status === 'watching'
-            ? 'SkalDeep · watching'
-            : state.status === 'paused'
-              ? (state.mode === 'dry-run' ? 'SkalDeep · dry-run' : state.mode === 'guide' ? 'SkalDeep · guide' : 'SkalDeep · paused')
-              : state.mode === 'dry-run' ? 'SkalDeep · dry-run' : state.mode === 'guide' ? 'SkalDeep · guide' : 'SkalDeep · action';
-        // Caption: latest utterance or watch hint.
+
+        var modeName = state.mode === 'dry-run' ? 'dry-run' : state.mode === 'guide' ? 'guide' : '';
+        document.getElementById('modeText').textContent = state.status === 'awaiting_approval' ? 'SkalDeep · confirmation' : state.status === 'watching' ? 'SkalDeep · watching' : state.status === 'paused' ? 'SkalDeep · ' + (modeName || 'paused') : modeName ? 'SkalDeep · ' + modeName : 'SkalDeep · action';
+        document.getElementById('mode').style.display = 'flex';
+        hud.classList.toggle('is-visible', true);
+
+        var dot = document.getElementById('hudDot');
+        dot.className = 'hud-dot' + (state.status === 'awaiting_approval' ? ' is-approval' : state.status === 'paused' ? ' is-paused' : '');
+        document.getElementById('hudStatus').textContent = 'SkalDeep · ' + statusLabel(state.status);
+        var chip = document.getElementById('hudModeChip');
+        chip.style.display = modeName ? 'inline-block' : 'none'; chip.textContent = modeName;
+        var goalText = state.goal || '';
+        var goalEl = document.getElementById('hudGoal');
+        goalEl.textContent = goalText; goalEl.title = goalText;
+
         var steps = state.steps || [];
         var step = steps[steps.length - 1];
         var transcript = state.transcript || [];
         var last = transcript[transcript.length - 1];
         var caption = state.status === 'awaiting_approval' && state.pendingApproval
           ? ('Подтверждение · ' + (state.pendingApproval.detail || state.pendingApproval.title))
-          : state.status === 'watching'
-            ? (state.summary || 'Наблюдаю за экраном — жду новую цель.')
-            : (step && (step.say || step.thought)) || (last && last.text) || '';
-        var cap = document.getElementById('caption');
-        if (caption) { cap.style.display = 'flex'; document.getElementById('captionText').textContent = String(caption).slice(0, 240); } else cap.style.display = 'none';
+          : state.status === 'watching' ? (state.summary || 'Наблюдаю за экраном — жду новую цель.')
+            : (step && (step.say || step.thought)) || (last && last.text) || (state.summary || '');
+        var cap = document.getElementById('captionText');
+        cap.textContent = caption ? String(caption).slice(0, 420) : ''; cap.classList.toggle('is-empty', !caption);
+
+        var approvalRow = document.getElementById('approvalRow');
+        if (state.pendingApproval) {
+          approvalRow.classList.add('is-visible');
+          document.getElementById('approvalTitle').textContent = state.pendingApproval.title || 'Нужно подтверждение';
+          document.getElementById('approvalDetail').textContent = [state.pendingApproval.reason, state.pendingApproval.detail].filter(Boolean).join(' · ').slice(0, 260);
+        } else approvalRow.classList.remove('is-visible');
+
+        var pauseBtn = document.getElementById('pauseBtn');
+        pauseBtn.style.display = (state.status === 'running' || state.status === 'paused') ? 'inline-flex' : 'none';
+        pauseBtn.querySelector('.label-wide').textContent = state.status === 'paused' ? 'Продолжить' : 'Пауза';
+        pauseBtn.querySelector('svg').innerHTML = state.status === 'paused'
+          ? '<path d="M7 4l13 8-13 8V4Z"/>'
+          : '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
+        pauseBtn.title = state.status === 'paused' ? 'Продолжить' : 'Пауза';
+        updateVoiceUi(voice ? voice.state : 'idle', voice ? voice.lastError : '');
+        syncVoice();
+        autoSpeak(transcript);
       }
-      // Add annotations only when a new executed action appears, so repeated state publishes do not duplicate shapes.
+      function autoSpeak(transcript) {
+        if (!speech) return;
+        if (transcriptCursor === null) { transcriptCursor = transcript.length; return; }
+        if (transcript.length < transcriptCursor) transcriptCursor = transcript.length;
+        if (transcript.length > transcriptCursor) {
+          var fresh = transcript.slice(transcriptCursor);
+          transcriptCursor = transcript.length;
+          if (!speechEnabled()) return;
+          speech.setEnabled(true);
+          fresh.forEach(function (entry) {
+            if (entry.role === 'assistant' && entry.text) speech.speak(entry.text);
+          });
+        }
+      }
       function syncAnnotations() {
         if (!state) return;
         var steps = state.steps || [];
         var step = steps[steps.length - 1];
         if (!step) return;
         var executed = step.executed || [];
-        var key = step.index + ':' + executed.length + ':' + (state.status === 'running' ? 'r' : state.status);
+        var key = step.index + ':' + executed.length + ':' + state.status;
         if (key === lastStepKey) return;
         lastStepKey = key;
         if (state.status === 'running' && executed.length > 0) {
           var lastAction = executed[executed.length - 1];
-          if (['click','double_click','right_click','middle_click','drag','type'].indexOf(lastAction.type) >= 0) {
-            addShapesForStep({ index: step.index, actions: [lastAction] });
-          }
+          if (['click','double_click','right_click','middle_click','drag','type'].indexOf(lastAction.type) >= 0) addShapesForStep({ index: step.index, actions: [lastAction] });
         }
       }
+      // Mouse forwarding: overlay is click-through except while the pointer is over the HUD or wake pill.
+      window.addEventListener('mousemove', function (event) {
+        if (interactive) {
+          if (!document.elementFromPoint(event.clientX, event.clientY) || !event.target.closest || !event.target.closest('.hud,.wake')) {
+            if (event.target === document.body || event.target === document.documentElement || event.target === svg) setInteractive(false);
+          }
+          return;
+        }
+        var targets = [hud, document.getElementById('wake')];
+        for (var i = 0; i < targets.length; i++) {
+          var el = targets[i]; if (!el || getComputedStyle(el).display === 'none') continue;
+          var r = el.getBoundingClientRect();
+          if (event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom) { setInteractive(true); return; }
+        }
+      });
+      document.addEventListener('mouseleave', function () { setInteractive(false); });
+      hud.addEventListener('mouseleave', function (event) { if (!hud.contains(event.relatedTarget)) setInteractive(false); });
+      document.getElementById('wake').addEventListener('mouseleave', function (event) { if (!hud.contains(event.relatedTarget)) setInteractive(false); });
+      document.getElementById('micBtn').addEventListener('click', toggleMic);
+      document.getElementById('wakeMic').addEventListener('click', toggleMic);
+      document.getElementById('sendBtn').addEventListener('click', function () { sendHudInput(); hudInput.focus(); });
+      hudInput.addEventListener('keydown', function (event) { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendHudInput(); } });
+      document.getElementById('pauseBtn').addEventListener('click', function () { void api(state && state.status === 'paused' ? '/api/skaldeep/resume' : '/api/skaldeep/pause', {}); });
+      document.getElementById('stopBtn').addEventListener('click', function () { void api('/api/skaldeep/stop', {}); });
+      document.getElementById('approveBtn').addEventListener('click', function () { void api('/api/skaldeep/approve', { approved: true }); });
+      document.getElementById('approveAllBtn').addEventListener('click', function () { void api('/api/skaldeep/approve', { approved: true, remember: true }); });
+      document.getElementById('rejectBtn').addEventListener('click', function () { void api('/api/skaldeep/approve', { approved: false }); });
+      document.getElementById('hudOpen').addEventListener('click', function () { try { if (window.codeskalDesktop && window.codeskalDesktop.openSkalDeep) window.codeskalDesktop.openSkalDeep(); } catch (e) { /* ignore */ } });
+
+      if (channel) {
+        channel.onmessage = function (event) {
+          var data = event.data || {};
+          if (data.type === 'page-visible') { pageVisible = !!data.value; if (state) render(); else syncVoice(); }
+          else if (data.type === 'mic') { micWanted = !!data.value; syncVoice(); }
+          else if (data.type === 'speech') { if (speech) { speech.setEnabled(!!data.value); } }
+          else if (data.type === 'lang') { if (voice) voice.setLanguage(speakLang()); if (speech) speech.setLanguage(speakLang()); }
+        };
+      }
+      window.addEventListener('storage', function (event) {
+        if (event.key === 'codeskal.skaldeep.mic') { micWanted = readBool('codeskal.skaldeep.mic', true); syncVoice(); }
+        if (event.key === 'codeskal.skaldeep.tts' && speech) speech.setEnabled(readBool('codeskal.skaldeep.tts', true));
+      });
+      // Tell the page overlay is alive so it can delegate microphone + TTS to us.
+      if (channel) { try { channel.postMessage({ type: 'overlay-ready' }); } catch (e) { /* ignore */ } }
       var source = new EventSource('/api/skaldeep/events');
       source.onmessage = function (event) {
         try {
@@ -169,9 +459,11 @@
         if (!state) return;
         var before = shapes.length;
         shapes = shapes.filter(function (s) { return s.expiresAt > Date.now(); });
-        if (before !== shapes.length) render();
+        if (before !== shapes.length && isActive) render();
       }, 220);
-      window.addEventListener('resize', render);
+      window.addEventListener('resize', function () { if (state) render(); });
+      // First frame: if there is an active session, show it immediately; otherwise stay transparent but keep SSE/voice ready.
+      fetch('/api/skaldeep/state').then(function (r) { return r.json(); }).then(function (data) { if (data && data.state) { state = data.state; if (transcriptCursor === null) transcriptCursor = (state.transcript || []).length; render(); } }).catch(function () { /* ignore */ });
     })();
   </script>
 </body>

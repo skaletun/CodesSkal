@@ -123,6 +123,57 @@ export class ComputerController {
     }
   }
 
+  /** Press keys one by one (modifiers first), then release in reverse order. Reliable across libnut quirks. */
+  private async pressKeySequence(nut: NutModule, keys: string[], holdMs = 35, signal?: AbortSignal): Promise<void> {
+    const codes = keys.map((key) => this.keyCode(nut, key));
+    for (const code of codes) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      await nut.keyboard.pressKey(code);
+      await sleep(14, signal).catch(() => undefined);
+    }
+    try {
+      await sleep(holdMs, signal).catch(() => undefined);
+    } finally {
+      for (const code of [...codes].reverse()) {
+        try { await nut.keyboard.releaseKey(code); } catch { /* best-effort release */ }
+        await sleep(10).catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Reliable text entry: put the exact Unicode text on the clipboard and paste it, preserving
+   * the previous plain-text clipboard. libnut.typeString loses Cyrillic/emoji and mis-handles
+   * shifted punctuation on several Windows layouts. Falls back to keyboard.type if needed.
+   */
+  private async typeText(nut: NutModule, text: string, signal?: AbortSignal): Promise<void> {
+    if (!text) return;
+    const clipboard = (nut as unknown as { clipboard?: { getContent: () => Promise<string>; setContent: (value: string) => Promise<void> } }).clipboard;
+    let previous: string | undefined;
+    let pasted = false;
+    if (clipboard?.setContent) {
+      try {
+        try { previous = await clipboard.getContent(); } catch { previous = undefined; }
+        await clipboard.setContent(text);
+        await sleep(55, signal).catch(() => undefined);
+        await this.pressKeySequence(nut, [process.platform === 'darwin' ? 'META' : 'CTRL', 'V'], 28, signal);
+        await sleep(70, signal).catch(() => undefined);
+        pasted = true;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      } finally {
+        if (previous !== undefined) {
+          await sleep(50).catch(() => undefined);
+          try { await clipboard.setContent(previous); } catch { /* clipboard may be locked by another app */ }
+        }
+      }
+    }
+    if (!pasted) {
+      // Fallback for platforms where clipboard provider is unavailable.
+      await nut.keyboard.type(text);
+    }
+  }
+
   /**
    * Execute one action. Coordinates x/y/toX/toY are normalized to 0..1000 of the screen,
    * making them independent of screenshot downscaling.
@@ -191,23 +242,21 @@ export class ComputerController {
       }
       case 'type': {
         const text = action.text ?? '';
-        if (text) await nut.keyboard.type(text);
+        if (text) await this.typeText(nut, text, options.signal);
         break;
       }
       case 'key': {
         if (!action.key) throw new Error('Не указана клавиша для key.');
         const code = this.keyCode(nut, action.key);
         await nut.keyboard.pressKey(code);
+        await sleep(22);
         await nut.keyboard.releaseKey(code);
         break;
       }
       case 'hotkey': {
         const keys = (action.keys ?? (action.key ? [action.key] : [])).filter(Boolean);
         if (!keys.length) throw new Error('Не указаны клавиши для hotkey.');
-        const codes = keys.map((k) => this.keyCode(nut, k));
-        await nut.keyboard.pressKey(...codes);
-        await sleep(35);
-        await nut.keyboard.releaseKey(...codes.reverse());
+        await this.pressKeySequence(nut, keys, 35, options.signal);
         break;
       }
       case 'wait': {

@@ -42,6 +42,7 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   git: GitBranch,
   git_commit: GitCommitHorizontal,
   fetch_url: Globe2,
+  web_search: Search,
   view_image: ImageIcon,
   listen_audio: AudioLines,
   watch_video: Video,
@@ -61,6 +62,7 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   git: ['Git', 'Git'],
   git_commit: ['Коммит', 'Commit'],
   fetch_url: ['Веб-страница', 'Fetch URL'],
+  web_search: ['Веб-поиск', 'Web search'],
   view_image: ['Просмотр изображения', 'View image'],
   listen_audio: ['Прослушивание аудио', 'Listen to audio'],
   watch_video: ['Просмотр видео', 'Watch video'],
@@ -95,6 +97,7 @@ export function toolArgHint(name: string, args: Record<string, unknown> | undefi
   if (name === 'grep') return `/${s('pattern')}/${s('include') ? ` · ${s('include')}` : ''}`;
   if (name === 'git' || name === 'git_commit') return [s('action'), s('file'), s('message')].filter(Boolean).join(' · ');
   if (name === 'fetch_url') return truncateText(s('url'), 100, '…');
+  if (name === 'web_search') return truncateText(s('query'), 100, '…');
   if (name === 'load_skill') return s('name');
   if (name === 'spawn_agent') return truncateText((s('title') || s('task')).split('\n')[0], 100, '…');
   if (name === 'update_plan') return `${Array.isArray(args.items) ? args.items.length : 0} ${locale === 'en' ? 'steps' : 'шагов'}`;

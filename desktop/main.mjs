@@ -1,6 +1,6 @@
 // CodesSkal desktop shell (Electron). Cross-platform: Windows, macOS, Linux.
 // The Node.js backend is started locally on an ephemeral port and the web studio is loaded in a native window.
-import { app, BrowserWindow, dialog, ipcMain, Menu, globalShortcut, Notification, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, globalShortcut, Notification, screen, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -13,6 +13,7 @@ const appRoot = app.isPackaged ? app.getAppPath() : devRoot;
 const serverScript = path.join(appRoot, 'dist', 'server.js');
 const iconPath = path.join(appRoot, 'desktop', 'icon.png');
 if (process.platform === 'win32') app.setAppUserModelId('com.codeskal.desktop');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
 let overlayWindow = null;
@@ -172,16 +173,16 @@ function createOverlayWindow() {
     transparent: true,
     backgroundColor: '#00000000',
     hasShadow: false,
-    focusable: false,
+    focusable: true,
     skipTaskbar: true,
     resizable: false,
     movable: false,
     fullscreenable: false,
     alwaysOnTop: true,
     enableLargerThanScreen: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false },
   });
-  overlayWindow.setIgnoreMouseEvents(true, { forward: false });
+  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
   overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   overlayWindow.once('ready-to-show', () => {
@@ -220,6 +221,20 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
+    const allowedPermissions = new Set(['media', 'audioCapture', 'microphone', 'notifications', 'clipboard-read', 'clipboard-sanitized-write']);
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => callback(allowedPermissions.has(permission)));
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission) => allowedPermissions.has(permission));
+    ipcMain.on('overlay:interactive', (event, interactive) => {
+      if (!overlayWindow || overlayWindow.isDestroyed() || event.sender !== overlayWindow.webContents) return;
+      overlayWindow.setIgnoreMouseEvents(!interactive, { forward: !interactive });
+    });
+    ipcMain.on('overlay:open-skaldeep', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      mainWindow.webContents.send('codeskal:navigate', '/skaldeep');
+    });
     ipcMain.handle('dialog:openFolder', async () => {
       const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
         title: 'Выберите рабочую папку для CodesSkal',

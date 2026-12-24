@@ -493,3 +493,41 @@
   .deep-title { font-size: 1.55rem; }
   .deep-approval-actions { width: 100%; padding-left: 42px; }
 }
+/* User request actions: edit & resend, rollback, delete turn. */
+.user-message-wrap { display: flex; flex-direction: column; align-items: flex-end; max-width: 100%; min-width: 0; }
+.user-message-wrap.is-editing { width: min(78%, 680px); align-items: stretch; }
+.user-message-wrap .user-message { max-width: min(100%, 620px); }
+.user-message-wrap.is-editing .user-message { max-width: 100%; width: 100%; }
+.user-actions { display: flex; justify-content: flex-end; gap: 1px; margin: 0 4px 3px 0; opacity: 0; transform: translateY(2px); transition: opacity 140ms ease, transform 140ms ease; }
+.msg-row-user:hover .user-actions, .msg-row-user:focus-within .user-actions { opacity: 1; transform: none; }
+@media (hover: none) { .user-actions { opacity: 1; transform: none; } }
+.user-action-btn { width: 25px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--text-3); cursor: pointer; padding: 0; }
+.user-action-btn:hover { background: var(--surface-hover); color: var(--text); }
+.user-action-btn.is-danger:hover { color: var(--red); background: var(--red-bg); }
+.user-message-editing { background: var(--surface-2); border: 1px solid var(--border-strong); padding: 10px 11px 9px; }
+.user-edit-input { display: block; width: 100%; min-height: 48px; max-height: 240px; resize: vertical; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 1.55; padding: 2px 1px 6px; }
+.user-edit-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.user-edit-hint { margin-right: auto; font-size: 0.64rem; color: var(--text-4); }
+.user-edit-btn { height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: inherit; font-size: 0.72rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.user-edit-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.user-edit-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.user-edit-btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); color: var(--accent-ink); }
+.user-edit-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* User message queue shown above the composer while the agent is answering. */
+.queue-panel { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.queue-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.queue-title { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 0.7rem; font-weight: 650; color: var(--text-2); white-space: nowrap; }
+.queue-count { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 0.62rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.queue-hint { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 0.65rem; color: var(--text-4); }
+.queue-clear { flex: none; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font: inherit; font-size: 0.66rem; font-weight: 560; white-space: nowrap; cursor: pointer; }
+.queue-clear:hover { background: var(--surface-hover); color: var(--text); }
+.queue-list { display: flex; flex-direction: column; gap: 3px; max-height: 112px; overflow: auto; }
+.queue-item { display: flex; align-items: center; gap: 6px; height: 25px; padding: 0 4px 0 5px; border-radius: 7px; background: color-mix(in srgb, var(--surface) 68%, transparent); }
+.queue-index { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 50%; background: var(--surface-2); color: var(--text-3); font-size: 0.59rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.queue-item-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 0.73rem; color: var(--text-2); }
+.queue-attach-count { flex: none; font-size: 0.6rem; color: var(--text-4); white-space: nowrap; }
+.queue-remove { flex: none; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-4); cursor: pointer; }
+.queue-remove:hover { background: var(--surface-hover); color: var(--red); }
+.send-btn.queue-btn { background: var(--surface-2); color: var(--accent); border: 1px solid var(--border-strong); }
+.send-btn.queue-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--accent); }

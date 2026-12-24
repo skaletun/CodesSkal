@@ -259,6 +259,8 @@ const server = http.createServer((req, res) => {
     const finish = async () => {
       const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       chunk({ role: 'assistant' });
+      // Give UI queue tests a deterministic window to add follow-up messages while streaming.
+      if (decision.kind === 'fallback' && /очередь/i.test(JSON.stringify(body.messages ?? []))) await pause(800);
       if (decision.reasoning) {
         const words = decision.reasoning.match(/\S+\s*/g) ?? [decision.reasoning];
         for (let i = 0; i < words.length; i += 5) {

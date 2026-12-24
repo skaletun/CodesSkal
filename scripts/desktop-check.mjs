@@ -59,7 +59,20 @@ try {
   const windows = app.windows();
   const overlay = windows.find((window) => window.url().includes('/overlay.html'));
   if (!overlay) throw new Error('SkalDeep transparent overlay window did not load');
-  console.log(`PASS SkalDeep overlay window loaded (${windows.length} Electron windows)`);
+  await overlay.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
+  await overlay.waitForFunction(() => typeof window.SkalDeepVoice === 'function' && typeof window.SkalDeepSpeech === 'function' && !!window.codeskalDesktop?.setOverlayInteractive && !!document.getElementById('hud')?.querySelector('#micBtn'), null, { timeout: 10_000 });
+  const overlayErrors = [];
+  overlay.on('pageerror', (error) => overlayErrors.push(String(error?.message || error)));
+  await overlay.reload({ waitUntil: 'domcontentloaded' });
+  await overlay.waitForFunction(() => typeof window.SkalDeepVoice === 'function' && typeof window.SkalDeepSpeech === 'function' && !!window.codeskalDesktop?.setOverlayInteractive, null, { timeout: 10_000 });
+  await overlay.waitForTimeout(350);
+  if (overlayErrors.length) throw new Error(`SkalDeep overlay runtime error: ${overlayErrors.join(' | ')}`);
+  const overlayVoice = await overlay.evaluate(async () => {
+    const response = await fetch('/api/tts/status');
+    return { tts: await response.json(), hud: !!document.querySelector('#hud .hud-controls'), mic: !!document.getElementById('micBtn') };
+  });
+  if (!overlayVoice.hud || !overlayVoice.mic || !overlayVoice.tts?.available) throw new Error(`SkalDeep overlay voice setup incomplete: ${JSON.stringify(overlayVoice)}`);
+  console.log(`PASS SkalDeep overlay window loaded with interactive HUD + voice runtime (${windows.length} Electron windows)`, JSON.stringify(overlayVoice));
 
   // Optional end-to-end built-in STT check inside the real Electron runtime (WASM/ONNX native modules).
   const sttSample = process.env.CODESKAL_STT_SAMPLE;

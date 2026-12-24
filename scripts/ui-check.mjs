@@ -32,13 +32,13 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.7.1']);
+git(['commit', '-m', 'Aurora Notes 0.8.0']);
 
 function mockDesktopSvg() {
   const width = 1280;
   const height = 720;
   const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.7.1'],
+    ['Сегодня', 'Собрать заметки по релизу 0.8.0'],
     ['Идеи', 'Добавить экспорт в Markdown'],
     ['Покупки', 'Хлеб, кофе, зелёный чай'],
     ['Встреча', 'Обсудить парсер аргументов'],
@@ -73,7 +73,7 @@ function mockDesktopSvg() {
     <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
     <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
     <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.7.1</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.8.0</text>
     <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
     <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
     <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
@@ -846,6 +846,79 @@ try {
   await page.locator('.pinned-goal .goal-btn.is-icon').click();
   await page.waitForFunction(() => !document.querySelector('.pinned-goal'), null, { timeout: 5000 });
   check('goal can be cleared', true);
+
+  // User message queue: send follow-ups while the current answer is streaming.
+  await page.locator('.new-session-btn').first().click();
+  await page.waitForSelector('.empty-hero', { timeout: 8000 });
+  await page.locator('.composer-input').fill('Очередь: первый вопрос');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForSelector('.composer .stop-btn', { timeout: 5000 });
+  await page.locator('.composer-input').fill('Очередь: второй вопрос');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForSelector('.queue-panel .queue-item', { timeout: 4000 });
+  await page.locator('.composer-input').fill('Очередь: третий вопрос');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.queue-panel .queue-item').length === 2, null, { timeout: 4000 });
+  const queuedTexts = await page.locator('.queue-panel .queue-item-text').allInnerTexts();
+  check('follow-up messages can be queued while streaming', queuedTexts.length === 2 && queuedTexts[0].includes('второй') && queuedTexts[1].includes('третий'), queuedTexts.join(' | '));
+  check('queue has clear-all and per-message remove controls', (await page.locator('.queue-clear').count()) === 1 && (await page.locator('.queue-remove').count()) === 2);
+  await shot('03c-message-queue');
+  await page.waitForFunction(() => document.querySelectorAll('.msg-row-user .user-text').length === 3 && !document.querySelector('.composer .stop-btn') && !document.querySelector('.queue-panel'), null, { timeout: 20000 });
+  await page.waitForTimeout(350);
+  const queuedOrder = await page.locator('.msg-row-user .user-text').allInnerTexts();
+  const queuedAnswers = await page.locator('.msg-row-assistant .assistant-markdown').allInnerTexts();
+  check('queued messages are sent automatically in FIFO order', queuedOrder.length === 3 && queuedOrder[0].includes('первый') && queuedOrder[1].includes('второй') && queuedOrder[2].includes('третий'));
+  check('every queued message receives its own answer', queuedAnswers.length >= 3 && queuedAnswers.some((text) => text.includes('второй вопрос')) && queuedAnswers.some((text) => text.includes('третий вопрос')), `answers=${queuedAnswers.length}`);
+  const queueSessionId = new URL(page.url()).pathname.split('/').pop();
+  const queueStored = await api(`/api/sessions/${queueSessionId}`);
+  check('queue is persisted as ordinary session messages', queueStored.messages.filter((m) => m.role === 'user').length === 3 && queueStored.messages.filter((m) => m.role === 'assistant' && m.content).length >= 3);
+
+  // Edit a previous request: the old turn and everything after it are rewound, then the edited request is resent.
+  const firstUserRow = page.locator('.msg-row-user').filter({ hasText: 'Очередь: первый вопрос' }).first();
+  await firstUserRow.hover();
+  await firstUserRow.locator('.user-action-btn').first().click();
+  await page.waitForSelector('.user-edit-input', { timeout: 4000 });
+  await page.locator('.user-edit-input').fill('Исправленный первый вопрос');
+  await shot('03d-message-edit');
+  await page.locator('.user-edit-btn.primary').click();
+  await page.waitForFunction(() => document.querySelectorAll('.msg-row-user .user-text').length === 1 && !document.querySelector('.composer .stop-btn') && document.querySelector('.msg-row-assistant .assistant-markdown'), null, { timeout: 15000 });
+  await page.waitForTimeout(300);
+  const editedUsers = await page.locator('.msg-row-user .user-text').allInnerTexts();
+  const editedAnswers = await page.locator('.msg-row-assistant .assistant-markdown').allInnerTexts();
+  const editedStored = await api(`/api/sessions/${queueSessionId}`);
+  check('editing rewinds later turns and resends the edited request', editedUsers.length === 1 && editedUsers[0].includes('Исправленный первый вопрос') && editedAnswers.some((text) => text.includes('Исправленный первый вопрос')), editedUsers.join(' | '));
+  check('edited history contains exactly the new request and answer', editedStored.messages.filter((m) => m.role === 'user').length === 1 && editedStored.messages.filter((m) => m.role === 'assistant' && m.content).length === 1);
+
+  // Rollback: removes this request and everything after it, then restores the prompt into the composer.
+  const editedRow = page.locator('.msg-row-user').first();
+  await editedRow.hover();
+  await editedRow.locator('.user-action-btn').nth(1).click();
+  await page.waitForFunction(() => document.querySelectorAll('.msg-row-user').length === 0 && !document.querySelector('.msg-row-assistant .assistant-markdown'), null, { timeout: 8000 });
+  await page.waitForTimeout(250);
+  const rolledStored = await api(`/api/sessions/${queueSessionId}`);
+  check('rollback removes the request and all following history', rolledStored.messages.length === 0, `messages=${rolledStored.messages.length}`);
+  check('rollback restores the request text into the composer', (await page.locator('.composer-input').inputValue()).includes('Исправленный первый вопрос'));
+
+  // Delete one turn: only that request + answer disappear, later turns stay.
+  await page.locator('.composer-input').fill('Удалить этот вопрос');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForFunction(() => !document.querySelector('.composer .stop-btn') && document.querySelectorAll('.msg-row-assistant .assistant-markdown').length >= 1, null, { timeout: 12000 });
+  await page.waitForTimeout(250);
+  await page.locator('.composer-input').fill('Оставить этот вопрос');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.msg-row-user .user-text').length === 2 && !document.querySelector('.composer .stop-btn') && document.querySelectorAll('.msg-row-assistant .assistant-markdown').length >= 2, null, { timeout: 12000 });
+  await page.waitForTimeout(250);
+  const deleteRow = page.locator('.msg-row-user').filter({ hasText: 'Удалить этот вопрос' }).first();
+  await deleteRow.hover();
+  page.once('dialog', (dialog) => dialog.accept());
+  await deleteRow.locator('.user-action-btn').nth(2).click();
+  await page.waitForFunction(() => document.querySelectorAll('.msg-row-user .user-text').length === 1 && !document.querySelector('.composer .stop-btn'), null, { timeout: 8000 });
+  await page.waitForTimeout(300);
+  const afterDeleteUsers = await page.locator('.msg-row-user .user-text').allInnerTexts();
+  const afterDeleteAnswers = await page.locator('.msg-row-assistant .assistant-markdown').allInnerTexts();
+  const deletedStored = await api(`/api/sessions/${queueSessionId}`);
+  check('delete removes only the chosen request and its answer', afterDeleteUsers.length === 1 && afterDeleteUsers[0].includes('Оставить этот вопрос') && afterDeleteAnswers.length === 1 && afterDeleteAnswers[0].includes('Оставить этот вопрос') && !afterDeleteAnswers[0].includes('Удалить этот вопрос'), afterDeleteUsers.join(' | '));
+  check('deleting one turn preserves the remaining stored history', deletedStored.messages.filter((m) => m.role === 'user').length === 1 && deletedStored.messages.filter((m) => m.role === 'assistant' && m.content).length === 1);
 
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });

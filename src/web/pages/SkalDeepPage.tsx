@@ -109,6 +109,9 @@ export function SkalDeepPage() {
   const [interim, setInterim] = useState('');
   const [voiceSupported, setVoiceSupported] = useState(true);
   const [localSpeak, setLocalSpeak] = useState<boolean | null>(null);
+  const [micWanted, setMicWanted] = useState<boolean>(() => {
+    try { return window.localStorage.getItem('codeskal.skaldeep.mic') !== '0'; } catch { return true; }
+  });
   const [lastAnimationKey, setLastAnimationKey] = useState(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -122,6 +125,12 @@ export function SkalDeepPage() {
   const timelineRef = useRef<HTMLDivElement>(null);
   const voiceHandlerRef = useRef<(text: string) => void>(() => {});
   const goalInputRef = useRef<HTMLTextAreaElement>(null);
+  const desktop = typeof window !== 'undefined' && !!window.codeskalDesktop?.isDesktop;
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const voiceRef = useRef<{ start(): Promise<void>; stop(): void; setPaused(value: boolean): void; setLanguage(lang: string): void; running?: boolean } | null>(null);
+  const speechRef = useRef<{ speak(text: string): void; stop(): void; setEnabled(value: boolean): void; setLanguage(lang: string): void } | null>(null);
+  const micWantedRef = useRef(micWanted);
+  micWantedRef.current = micWanted;
 
   const profile = config?.profiles[config?.provider || ''];
   const model = profile?.visionModel || profile?.model || t('skaldeep.noModel');
@@ -198,17 +207,120 @@ export function SkalDeepPage() {
   }, [steps.length]);
 
   const speak = useCallback((text: string) => {
-    if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      const utterance = new SpeechSynthesisUtterance(text.replace(/[*`_#>]/g, '').slice(0, 600));
-      utterance.lang = locale === 'en' ? 'en-US' : 'ru-RU';
-      utterance.rate = 1.04;
-      utterance.pitch = 1;
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      // speech synthesis is optional
+    if (!text || desktop) return; // desktop narration lives in the always-on overlay, so it never doubles
+    try { speechRef.current?.setEnabled(true); speechRef.current?.speak(text); } catch { /* optional */ }
+  }, [desktop]);
+
+  // Share voice preferences (microphone on/off, TTS, language) with the desktop overlay and receive its live voice state.
+  useEffect(() => {
+    let channel: BroadcastChannel | undefined;
+    try { channel = new BroadcastChannel('codeskal-skaldeep'); channelRef.current = channel; } catch { /* browser without BroadcastChannel */ }
+    const announce = () => {
+      try {
+        channel?.postMessage({ type: 'page-visible', value: true });
+        channel?.postMessage({ type: 'lang', value: locale });
+        channel?.postMessage({ type: 'mic', value: micWantedRef.current });
+        channel?.postMessage({ type: 'speech', value: speakRef.current });
+      } catch { /* ignore */ }
+    };
+    if (channel) {
+      channel.onmessage = (event: MessageEvent) => {
+        const data = (event.data ?? {}) as { type?: string; value?: boolean; state?: string; error?: string };
+        if (data.type === 'overlay-ready') announce();
+        else if (data.type === 'mic') {
+          const next = data.value !== false;
+          setMicWanted(next);
+          if (!next) { setListening(false); setTranscribing(false); setInterim(''); }
+        } else if (data.type === 'voice-state') {
+          const st = String(data.state || 'idle');
+          setListening(micWantedRef.current && (st === 'listening' || st === 'speech' || st === 'transcribing'));
+          setTranscribing(st === 'transcribing');
+          if (st === 'speech') setInterim(locale === 'en' ? 'Hearing you…' : 'Слышу вас…');
+          else if (st === 'transcribing') setInterim(t('skaldeep.transcribing'));
+          else if (st === 'listening') setInterim('');
+          else if (st === 'error') setInterim(data.error || '');
+        } else if (data.type === 'voice-heard') {
+          setInterim('');
+        }
+      };
+      announce();
     }
-  }, [locale]);
+    return () => {
+      try { channel?.postMessage({ type: 'page-visible', value: false }); channel?.close(); } catch { /* ignore */ }
+      if (channelRef.current === channel) channelRef.current = null;
+    };
+  }, [locale, t]);
+
+  // Browser / non-desktop voice: continuous microphone + offline narration directly in this window.
+  useEffect(() => {
+    if (desktop) return;
+    const voiceCtor = (window as unknown as { SkalDeepVoice?: new (options: Record<string, unknown>) => { start(): Promise<void>; stop(): void; setPaused(value: boolean): void; setLanguage(lang: string): void } }).SkalDeepVoice;
+    const speechCtor = (window as unknown as { SkalDeepSpeech?: new (options: Record<string, unknown>) => { speak(text: string): void; stop(): void; setEnabled(value: boolean): void; setLanguage(lang: string): void } }).SkalDeepSpeech;
+    const lang = locale === 'en' ? 'en-US' : 'ru-RU';
+    let speechPlayer: InstanceType<NonNullable<typeof speechCtor>> | null = null;
+    if (speechCtor) {
+      speechPlayer = new speechCtor({
+        lang,
+        onSpeaking: (value: boolean) => {
+          if (voiceRef.current) voiceRef.current.setPaused(value);
+        },
+      });
+      speechPlayer.setEnabled(speakRef.current);
+      speechRef.current = speechPlayer;
+    }
+    let voice: InstanceType<NonNullable<typeof voiceCtor>> | null = null;
+    if (micWanted && voiceCtor) {
+      voice = new voiceCtor({
+        lang,
+        sttUrl: '/api/stt/transcribe',
+        onStateChange: (info: { state?: string; error?: string }) => {
+          const st = String(info.state || 'idle');
+          setListening(st === 'listening' || st === 'speech' || st === 'transcribing');
+          setTranscribing(st === 'transcribing');
+          if (st === 'speech') setInterim(locale === 'en' ? 'Hearing you…' : 'Слышу вас…');
+          else if (st === 'transcribing') setInterim(t('skaldeep.transcribing'));
+          else if (st === 'listening') setInterim('');
+          else if (st === 'error') { setVoiceSupported(false); setInterim(info.error || ''); }
+        },
+        onFinal: (text: string) => {
+          const heard = String(text || '').trim();
+          if (!heard) return;
+          setInterim('');
+          voiceHandlerRef.current(heard);
+        },
+        onError: () => { /* transient STT failure: keep listening */ },
+      });
+      voiceRef.current = voice;
+      voice.start().catch((error: unknown) => {
+        setListening(false);
+        setVoiceSupported(false);
+        setInterim((error as Error)?.message || '');
+      });
+    }
+    return () => {
+      try { speechPlayer?.stop(); } catch { /* ignore */ }
+      if (speechRef.current === speechPlayer) speechRef.current = null;
+      try { voice?.stop(); } catch { /* ignore */ }
+      if (voiceRef.current === voice) voiceRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desktop, micWanted, locale]);
+
+  // Persist language and narration preference for the overlay; it reads these keys and reacts to broadcasts.
+  useEffect(() => {
+    try {
+      localStorage.setItem('codeskal.skaldeep.lang', locale);
+      localStorage.setItem('codeskal.skaldeep.tts', speakEnabled ? '1' : '0');
+    } catch { /* ignore */ }
+    try {
+      channelRef.current?.postMessage({ type: 'lang', value: locale });
+      channelRef.current?.postMessage({ type: 'speech', value: speakEnabled });
+    } catch { /* ignore */ }
+    if (!desktop) {
+      speechRef.current?.setLanguage(locale === 'en' ? 'en-US' : 'ru-RU');
+      speechRef.current?.setEnabled(speakEnabled);
+    }
+  }, [locale, speakEnabled, desktop]);
 
   // Speak new assistant narration as it arrives, without replaying history after reconnect.
   useEffect(() => {
@@ -386,10 +498,20 @@ export function SkalDeepPage() {
   }, [t, toast]);
 
   const toggleListening = () => {
-    if (listeningRef.current) stopListening();
-    else if (window.codeskalDesktop?.isDesktop || !((window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition)) {
-      void startLocalListening();
-    } else startListening();
+    const next = !micWanted;
+    setMicWanted(next);
+    try { window.localStorage.setItem('codeskal.skaldeep.mic', next ? '1' : '0'); } catch { /* ignore */ }
+    try { channelRef.current?.postMessage({ type: 'mic', value: next }); } catch { /* ignore */ }
+    if (!next) {
+      setInterim('');
+      setListening(false);
+      setTranscribing(false);
+      if (!desktop) {
+        try { voiceRef.current?.stop(); } catch { /* ignore */ }
+        try { speechRef.current?.stop(); } catch { /* ignore */ }
+        voiceRef.current = null;
+      }
+    }
   };
 
   useEffect(() => () => {

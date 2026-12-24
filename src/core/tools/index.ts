@@ -15,6 +15,7 @@ import { runCommandTool, fetchUrlTool } from './shell.js';
 import { gitReadTool, gitCommitTool } from './git-tools.js';
 import { listenAudioTool, watchVideoTool } from './media.js';
 import { computerUseTool } from './computer.js';
+import { webSearchTool } from './web-search.js';
 
 export const updatePlanTool: ToolDefinition = {
   name: 'update_plan',
@@ -165,6 +166,7 @@ export const builtinTools: ToolDefinition[] = [
   gitReadTool,
   gitCommitTool,
   fetchUrlTool,
+  webSearchTool,
   viewImageTool,
   listenAudioTool,
   watchVideoTool,

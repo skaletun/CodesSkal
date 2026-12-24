@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { AlertTriangle, AudioLines, Check, Copy, FileText, GitFork, Image as ImageIcon, Play, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, AudioLines, Check, Copy, FileText, GitFork, Image as ImageIcon, Pencil, Play, Sparkles, Trash2, Undo2, X } from 'lucide-react';
 import type { Attachment, ChatMessage, ContentPart, ToolCall } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
@@ -141,13 +141,20 @@ interface MessageViewProps {
   callMap: Map<string, ToolCall>;
   isStreamingAnchor?: boolean;
   onForkMessage?: (message: ChatMessage) => void;
+  actionsDisabled?: boolean;
+  onEditMessage?: (message: ChatMessage, content: string) => Promise<boolean>;
+  onRollbackMessage?: (message: ChatMessage) => void;
+  onDeleteMessage?: (message: ChatMessage) => void;
 }
 
-export const MessageView = memo(function MessageView({ message, callMap, onForkMessage }: MessageViewProps) {
+export const MessageView = memo(function MessageView({ message, callMap, onForkMessage, actionsDisabled, onEditMessage, onRollbackMessage, onDeleteMessage }: MessageViewProps) {
   const { t, locale } = useI18n();
   const prefs = useAppStore((s) => s.prefs);
   const toast = useAppStore((s) => s.toast);
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(message.content);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   if (message.role === 'tool') {
     const call = message.toolCallId ? callMap.get(message.toolCallId) : undefined;
@@ -168,12 +175,69 @@ export const MessageView = memo(function MessageView({ message, callMap, onForkM
         </div>
       );
     }
+    const canManage = !actionsDisabled && !message.meta?.goalContinuation && !String(message.id).startsWith('temp_user_') && (!!onEditMessage || !!onRollbackMessage || !!onDeleteMessage);
+    const saveEdit = async () => {
+      if (savingEdit || !onEditMessage) return;
+      const clean = draft.trim();
+      if (!clean && !(message.attachments?.length)) return;
+      setSavingEdit(true);
+      try {
+        const ok = await onEditMessage(message, clean);
+        if (ok !== false) setEditing(false);
+      } finally {
+        setSavingEdit(false);
+      }
+    };
     return (
       <div className="msg-row msg-row-user">
-        <div className="user-message">
-          {message.attachments?.length || message.parts?.length ? <UserAttachments attachments={message.attachments} parts={message.parts} /> : null}
-          {message.content && message.content !== '(вложение)' && <div className="user-text">{message.content}</div>}
-          {prefs.showTimestamps && <span className="msg-timestamp">{formatTime(message.createdAt, locale)}</span>}
+        <div className={`user-message-wrap ${editing ? 'is-editing' : ''}`}>
+          {canManage && !editing && (
+            <div className="user-actions" role="toolbar" aria-label={locale === 'en' ? 'Message actions' : 'Действия с запросом'}>
+              {onEditMessage && (
+                <button type="button" className="user-action-btn" title={locale === 'en' ? 'Edit and resend' : 'Изменить и отправить заново'} aria-label={locale === 'en' ? 'Edit and resend' : 'Изменить и отправить заново'} onClick={() => { setDraft(message.content); setEditing(true); }}>
+                  <Pencil size={12} />
+                </button>
+              )}
+              {onRollbackMessage && (
+                <button type="button" className="user-action-btn" title={locale === 'en' ? 'Roll back to this request (removes it and everything after)' : 'Откатить: убрать этот запрос и всё после него, вернуть текст в поле ввода'} aria-label={locale === 'en' ? 'Roll back request' : 'Откатить запрос'} onClick={() => onRollbackMessage(message)}>
+                  <Undo2 size={12} />
+                </button>
+              )}
+              {onDeleteMessage && (
+                <button type="button" className="user-action-btn is-danger" title={locale === 'en' ? 'Delete this request with its answer' : 'Удалить этот запрос вместе с ответом'} aria-label={locale === 'en' ? 'Delete request' : 'Удалить запрос'} onClick={() => onDeleteMessage(message)}>
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+          )}
+          {editing ? (
+            <div className="user-message user-message-editing">
+              <textarea
+                className="user-edit-input"
+                value={draft}
+                autoFocus
+                rows={Math.min(10, Math.max(2, draft.split('\n').length))}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') { event.preventDefault(); setEditing(false); setDraft(message.content); }
+                  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void saveEdit(); }
+                }}
+                aria-label={locale === 'en' ? 'Edit message' : 'Редактировать запрос'}
+              />
+              {message.attachments?.length || message.parts?.length ? <UserAttachments attachments={message.attachments} parts={message.parts} /> : null}
+              <div className="user-edit-actions">
+                <span className="user-edit-hint">{locale === 'en' ? 'Ctrl+Enter to resend · Esc to cancel' : 'Ctrl+Enter — отправить заново · Esc — отмена'}</span>
+                <button type="button" className="user-edit-btn" disabled={savingEdit} onClick={() => { setEditing(false); setDraft(message.content); }}>{locale === 'en' ? 'Cancel' : 'Отмена'}</button>
+                <button type="button" className="user-edit-btn primary" disabled={savingEdit || (!draft.trim() && !(message.attachments?.length))} onClick={() => void saveEdit()}>{savingEdit ? (locale === 'en' ? 'Sending…' : 'Отправляю…') : (locale === 'en' ? 'Save & resend' : 'Сохранить и отправить')}</button>
+              </div>
+            </div>
+          ) : (
+            <div className="user-message">
+              {message.attachments?.length || message.parts?.length ? <UserAttachments attachments={message.attachments} parts={message.parts} /> : null}
+              {message.content && message.content !== '(вложение)' && <div className="user-text">{message.content}</div>}
+              {prefs.showTimestamps && <span className="msg-timestamp">{formatTime(message.createdAt, locale)}</span>}
+            </div>
+          )}
         </div>
       </div>
     );
