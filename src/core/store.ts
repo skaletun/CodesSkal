@@ -376,6 +376,26 @@ export class CodesSkalStore {
     const res = include
       ? this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ?').run(sessionId, row.rowid)
       : this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid > ?').run(sessionId, row.rowid);
+    if (Number(res.changes) > 0) this.touchSession(sessionId);
+    return Number(res.changes);
+  }
+
+  /**
+   * Delete one user request together with its complete assistant/tool turn, stopping before the
+   * next user message. Other turns stay intact and the remaining history is still coherent.
+   */
+  deleteMessageTurn(sessionId: string, messageId: string): number {
+    const row = this.db
+      .prepare('SELECT rowid, role FROM messages WHERE id = ? AND session_id = ?')
+      .get(messageId, sessionId) as { rowid: number; role: string } | undefined;
+    if (!row) return 0;
+    const next = this.db
+      .prepare("SELECT MIN(rowid) AS nextRowid FROM messages WHERE session_id = ? AND rowid > ? AND role = 'user'")
+      .get(sessionId, row.rowid) as { nextRowid: number | null } | undefined;
+    const res = next?.nextRowid !== null && next?.nextRowid !== undefined
+      ? this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ? AND rowid < ?').run(sessionId, row.rowid, next.nextRowid)
+      : this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ?').run(sessionId, row.rowid);
+    if (Number(res.changes) > 0) this.touchSession(sessionId);
     return Number(res.changes);
   }
 

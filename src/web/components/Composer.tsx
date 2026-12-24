@@ -13,6 +13,7 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  ListOrdered,
   Paperclip,
   Settings2,
   Sparkles,
@@ -89,6 +90,9 @@ export function Composer() {
   const selectedModel = useAppStore((s) => s.selectedModel);
   const liveUsage = useAppStore((s) => s.liveUsage);
   const sendMessage = useAppStore((s) => s.sendMessage);
+  const queuedMessagesRaw = useAppStore((s) => s.queuedMessages);
+  const removeQueuedMessage = useAppStore((s) => s.removeQueuedMessage);
+  const clearQueuedMessages = useAppStore((s) => s.clearQueuedMessages);
   const stopStreaming = useAppStore((s) => s.stopStreaming);
   const setProfile = useAppStore((s) => s.setProfile);
   const setModel = useAppStore((s) => s.setModel);
@@ -291,7 +295,7 @@ export function Composer() {
   const modelReady = readiness?.ready !== false;
 
   const submit = async () => {
-    if (streaming || uploadingCount > 0 || compacting) return;
+    if (uploadingCount > 0 || compacting) return;
     const raw = text.trim();
     if (!raw && attachments.length === 0) return;
     if (/^\/goal(?:\s+[\s\S]*)?$/i.test(raw) && attachments.length === 0) {
@@ -472,6 +476,7 @@ export function Composer() {
   const removeAttachment = (id: string) => setAttachments((prev) => prev.filter((a) => a.id !== id));
 
   const hasMessages = messages.length > 0 || streaming || !!streamText || !!streamReasoning;
+  const queuedMessages = queuedMessagesRaw.filter((item) => !item.sessionId || !activeSessionId || item.sessionId === activeSessionId);
   const footerHint = mode?.permission === 'readonly'
     ? (locale === 'en' ? 'Read-only: files stay untouched' : 'Только чтение: файлы не изменяются')
     : mode?.permission === 'ask'
@@ -487,6 +492,25 @@ export function Composer() {
         onDragLeave={(event) => { event.preventDefault(); dragDepth.current = Math.max(0, dragDepth.current - 1); if (dragDepth.current === 0) setDragOver(false); }}
         onDrop={(event) => { event.preventDefault(); dragDepth.current = 0; setDragOver(false); if (event.dataTransfer.files?.length) void handleFiles(event.dataTransfer.files); }}
       >
+        {queuedMessages.length > 0 && (
+          <div className="queue-panel" role="region" aria-label={locale === 'en' ? 'Queued messages' : 'Очередь сообщений'}>
+            <div className="queue-head">
+              <span className="queue-title"><ListOrdered size={13} /><span>{locale === 'en' ? 'Up next' : 'Очередь сообщений'}</span><span className="queue-count">{queuedMessages.length}</span></span>
+              <span className="queue-hint">{locale === 'en' ? 'Sent automatically one by one after the current answer' : 'Отправятся автоматически по одному после текущего ответа'}</span>
+              <button type="button" className="queue-clear" onClick={clearQueuedMessages}>{locale === 'en' ? 'Clear all' : 'Очистить всё'}</button>
+            </div>
+            <div className="queue-list">
+              {queuedMessages.map((item, index) => (
+                <div className="queue-item" key={item.id}>
+                  <span className="queue-index">{index + 1}</span>
+                  <span className="queue-item-text" title={item.text}>{item.text.replace(/\s+/g, ' ').trim() || (locale === 'en' ? '(attachments)' : '(вложения)')}</span>
+                  {item.attachments.length > 0 && <span className="queue-attach-count" title={item.attachments.map((a) => a.name).join(', ')}>{item.attachments.length} {locale === 'en' ? 'att.' : 'влож.'}</span>}
+                  <button type="button" className="queue-remove" onClick={() => removeQueuedMessage(item.id)} title={locale === 'en' ? 'Remove from queue' : 'Убрать из очереди'} aria-label={locale === 'en' ? 'Remove from queue' : 'Убрать из очереди'}><X size={12} /></button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {mentionOpen && (
           <div className="mention-menu slash-menu popover-card" role="listbox" aria-label={locale === 'en' ? 'Attach file from project' : 'Прикрепить файл из проекта'}>
             <div className="popover-title">
@@ -792,30 +816,32 @@ export function Composer() {
               <ChevronDown size={12} />
             </button>
             {compacting && <span className="toolbar-working"><Loader2 size={13} className="spin" /> {t('chat.compacting')}</span>}
-            {streaming ? (
-              <>
-                <span className="toolbar-hint hide-narrow">{t('chat.stopHint')}</span>
-                <button type="button" className="send-btn stop-btn" onClick={stopStreaming} aria-label={t('chat.stop')} title={`${t('chat.stop')} (Esc)`}>
-                  <Square size={13} fill="currentColor" />
-                </button>
-              </>
-            ) : (
-              <>
-                <span className="toolbar-hint hide-narrow">
+            <span className="toolbar-hint hide-narrow">
+              {streaming && !text.trim() && attachments.length === 0 ? (
+                t('chat.stopHint')
+              ) : (
+                <>
                   <CornerDownLeft size={12} />
-                  {prefs.sendOnEnter ? (locale === 'en' ? 'Enter to send' : 'Enter — отправить') : t('chat.sendCtrl')}
-                </span>
-                <button
-                  type="button"
-                  className="send-btn"
-                  onClick={() => void submit()}
-                  disabled={(!text.trim() && attachments.length === 0) || uploadingCount > 0 || compacting}
-                  aria-label={t('chat.send')}
-                  title={t('chat.send')}
-                >
-                  <ArrowUp size={18} strokeWidth={2.4} />
-                </button>
-              </>
+                  {streaming
+                    ? (locale === 'en' ? 'Enter — add to queue' : 'Enter — в очередь')
+                    : prefs.sendOnEnter ? (locale === 'en' ? 'Enter to send' : 'Enter — отправить') : t('chat.sendCtrl')}
+                </>
+              )}
+            </span>
+            <button
+              type="button"
+              className={`send-btn ${streaming ? 'queue-btn' : ''}`}
+              onClick={() => void submit()}
+              disabled={(!text.trim() && attachments.length === 0) || uploadingCount > 0 || compacting}
+              aria-label={streaming ? (locale === 'en' ? 'Add to queue' : 'Поставить в очередь') : t('chat.send')}
+              title={streaming ? (locale === 'en' ? 'Add to queue (Enter)' : 'Поставить в очередь (Enter)') : t('chat.send')}
+            >
+              {streaming ? <ListOrdered size={16} strokeWidth={2.2} /> : <ArrowUp size={18} strokeWidth={2.4} />}
+            </button>
+            {streaming && (
+              <button type="button" className="send-btn stop-btn" onClick={stopStreaming} aria-label={t('chat.stop')} title={`${t('chat.stop')} (Esc)`}>
+                <Square size={13} fill="currentColor" />
+              </button>
             )}
           </div>
         </div>

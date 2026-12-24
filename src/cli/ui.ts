@@ -51,6 +51,8 @@ export function toolHint(call: ToolCall): string {
       return [String(args.action ?? ''), String(args.file ?? ''), String(args.message ?? '')].filter(Boolean).join(' · ');
     case 'fetch_url':
       return truncate(String(args.url ?? ''), 88, '…');
+    case 'web_search':
+      return truncate(String(args.query ?? ''), 88, '…');
     case 'spawn_agent':
       return truncate(String(args.title || args.task || '').split('\n')[0], 80, '…');
     case 'load_skill':
@@ -73,6 +75,7 @@ const TOOL_LABELS: Record<string, string> = {
   git: 'Git',
   git_commit: 'Коммит',
   fetch_url: 'Веб',
+  web_search: 'Поиск в вебе',
   view_image: 'Изображение',
   listen_audio: 'Аудио',
   watch_video: 'Видео',

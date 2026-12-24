@@ -41,6 +41,9 @@ export function ChatPage() {
   const loadSession = useAppStore((s) => s.loadSession);
   const stopStreaming = useAppStore((s) => s.stopStreaming);
   const forkSession = useAppStore((s) => s.forkSession);
+  const editUserMessage = useAppStore((s) => s.editUserMessage);
+  const rollbackMessage = useAppStore((s) => s.rollbackMessage);
+  const deleteMessageTurn = useAppStore((s) => s.deleteMessageTurn);
   const newSession = useAppStore((s) => s.newSession);
   const toast = useAppStore((s) => s.toast);
   const refreshGit = useAppStore((s) => s.refreshGit);
@@ -166,6 +169,25 @@ export function ChatPage() {
     }
   }, [forkSession, navigate, toast, t]);
 
+  const onEditMessage = useCallback(async (message: ChatMessage, content: string) => {
+    return editUserMessage(message.id, content, message.attachments ?? []);
+  }, [editUserMessage]);
+
+  const onRollbackMessage = useCallback(async (message: ChatMessage) => {
+    const ok = await rollbackMessage(message.id);
+    if (!ok) return;
+    window.dispatchEvent(new CustomEvent('codeskal:compose', { detail: message.content }));
+    toast(locale === 'en' ? 'Rolled back. Edit the request and send again.' : 'Запрос откатан. Текст возвращён в поле ввода — можно изменить и отправить снова.', 'success');
+  }, [rollbackMessage, toast, locale]);
+
+  const onDeleteMessage = useCallback(async (message: ChatMessage) => {
+    const en = locale === 'en';
+    const preview = message.content.replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!window.confirm(en ? `Delete this request with its answer?\n\n“${preview}”` : `Удалить этот запрос вместе с ответом?\n\n«${preview}»`)) return;
+    const ok = await deleteMessageTurn(message.id);
+    if (ok) toast(en ? 'Request and its answer deleted.' : 'Запрос и ответ на него удалены.', 'success');
+  }, [deleteMessageTurn, toast, locale]);
+
   const exportHref = session ? `/api/sessions/${encodeURIComponent(session.id)}/export?format=md` : undefined;
   const suggestions = list('suggestions');
   const compaction = session?.meta?.compaction;
@@ -286,6 +308,10 @@ export function ChatPage() {
                       message={message}
                       callMap={callMap}
                       onForkMessage={isAssistant ? onForkMessage : undefined}
+                      actionsDisabled={streaming}
+                      onEditMessage={message.role === 'user' ? onEditMessage : undefined}
+                      onRollbackMessage={message.role === 'user' ? (item) => { void onRollbackMessage(item); } : undefined}
+                      onDeleteMessage={message.role === 'user' ? (item) => { void onDeleteMessage(item); } : undefined}
                     />
                   </div>
                 );

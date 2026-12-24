@@ -29,6 +29,7 @@ import { loadContext } from '../core/context.js';
 import { beginMcpOAuth, completeMcpOAuth } from '../core/mcp-oauth.js';
 import { discoverProviderModels } from '../core/provider-models.js';
 import { checkForUpdates, type UpdateChannel } from '../core/updater.js';
+import { speechStatus, synthesizeSpeech } from '../core/media/tts.js';
 import { formatBytes, deepMerge, ensureDir, errorMessage, kindForMime, mimeForExtension, nowIso, readJsonFile, resolveWithin, safeJsonParse, slugify, toPosix, uid } from '../core/util.js';
 import { runShellCommand } from '../core/tools/shell.js';
 import { IGNORED_DIRS } from '../core/tools/fs.js';
@@ -36,7 +37,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.7.2-latest.1';
+export const APP_VERSION = '0.8.1-latest.1';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -196,6 +197,23 @@ export function createApp(options: CreateAppOptions = {}) {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, name: 'CodesSkal', version: APP_VERSION, pid: process.pid, startedAt: runtime.startedAt, platform: process.platform });
   });
+
+  // Offline system speech synthesis for SkalDeep narration and voice replies.
+  app.get('/api/tts/status', asyncRoute(async (_req, res) => {
+    res.json(await speechStatus());
+  }));
+
+  app.post('/api/tts', asyncRoute(async (req, res) => {
+    const body = (req.body ?? {}) as { text?: string; lang?: string };
+    const text = String(body.text ?? '').trim();
+    if (!text) throw new HttpError(400, 'Пустой текст для озвучивания.');
+    const result = await synthesizeSpeech(text, { lang: typeof body.lang === 'string' && body.lang.trim() ? body.lang.trim() : 'ru-RU' });
+    if (!result.ok || !result.buffer) throw new HttpError(503, result.error || 'Синтез речи недоступен.');
+    res.setHeader('Content-Type', result.mime || 'audio/wav');
+    res.setHeader('Content-Length', String(result.buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(result.buffer);
+  }));
 
   // GitHub release channels: Global = branch "global" (stable), Latest = branch "dev-latest" (preview).
   app.get('/api/updates/check', asyncRoute(async (req, res) => {
@@ -567,6 +585,23 @@ export function createApp(options: CreateAppOptions = {}) {
     const ok = runtime.store.deleteSession(req.params.id);
     if (!ok) throw new HttpError(404, 'Сессия не найдена.');
     res.json({ ok: true });
+  });
+
+  // Rollback / edit / delete a user request. mode=from removes the selected request and
+  // everything after it (rewind); mode=turn removes only that request with its assistant/tool turn.
+  app.delete('/api/sessions/:id/messages/:messageId', (req, res) => {
+    const session = runtime.store.getSession(req.params.id);
+    if (!session) throw new HttpError(404, 'Сессия не найдена.');
+    const message = runtime.store.getMessage(req.params.messageId);
+    if (!message || message.sessionId !== session.id) throw new HttpError(404, 'Сообщение не найдено.');
+    if (message.role !== 'user') throw new HttpError(400, 'Откатить или удалить можно только запрос пользователя.');
+    if (message.meta && (message.meta as { toolMedia?: boolean }).toolMedia) throw new HttpError(400, 'Это служебное вложение инструмента, а не запрос пользователя.');
+    const mode = req.query.mode === 'turn' ? 'turn' : 'from';
+    const removed = mode === 'turn'
+      ? runtime.store.deleteMessageTurn(session.id, message.id)
+      : runtime.store.truncateAfterMessage(session.id, message.id, true);
+    const updated = runtime.store.updateSession(session.id, { meta: { plan: [], compaction: undefined } });
+    res.json({ ok: true, mode, removed, session: updated, messages: runtime.store.getMessages(session.id) });
   });
 
   app.post('/api/sessions/:id/fork', (req, res) => {
