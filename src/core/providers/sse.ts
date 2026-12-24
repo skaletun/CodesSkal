@@ -74,6 +74,46 @@ export async function* parseSse(response: Response, signal?: AbortSignal): Async
   }
 }
 
+export interface ProviderHttpErrorDetails {
+  status: number;
+  message: string;
+  code?: string;
+  param?: string;
+  title?: string;
+  action?: string;
+  raw: string;
+}
+
+/** Parse structured gateway errors (TookenClub, OpenRouter, OpenAI, LiteLLM, …), falling back to text. */
+export function parseHttpErrorDetails(status: number, text: string): ProviderHttpErrorDetails {
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: { message?: string; code?: unknown; type?: unknown; param?: unknown; error_code?: unknown; title?: unknown; action?: unknown } | string;
+      message?: string;
+      detail?: string;
+      code?: unknown;
+      param?: unknown;
+    };
+    const err = typeof parsed.error === 'object' && parsed.error ? parsed.error : undefined;
+    const message = typeof parsed.error === 'string'
+      ? parsed.error
+      : err?.message || parsed.message || parsed.detail || (err?.title ? String(err.title) : '') || text;
+    const code = String(err?.error_code ?? err?.code ?? parsed.code ?? err?.type ?? '').trim() || undefined;
+    const param = String(err?.param ?? parsed.param ?? '').trim() || undefined;
+    return {
+      status,
+      message: String(message).slice(0, 1200),
+      ...(code ? { code } : {}),
+      ...(param ? { param } : {}),
+      ...(err?.title ? { title: String(err.title).slice(0, 200) } : {}),
+      ...(err?.action ? { action: String(err.action).slice(0, 400) } : {}),
+      raw: text,
+    };
+  } catch {
+    return { status, message: text.replace(/\s+/g, ' ').trim().slice(0, 1200) || `HTTP ${status}`, raw: text };
+  }
+}
+
 export async function readHttpError(response: Response): Promise<string> {
   let text = '';
   try {
@@ -81,16 +121,9 @@ export async function readHttpError(response: Response): Promise<string> {
   } catch {
     return `HTTP ${response.status}`;
   }
-  try {
-    const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string; detail?: string };
-    const message =
-      typeof parsed.error === 'string'
-        ? parsed.error
-        : parsed.error?.message || parsed.message || parsed.detail || text;
-    return `HTTP ${response.status}: ${String(message).slice(0, 1200)}`;
-  } catch {
-    return `HTTP ${response.status}: ${text.replace(/\s+/g, ' ').slice(0, 800)}`;
-  }
+  const details = parseHttpErrorDetails(response.status, text);
+  const tags = [details.code, details.param].filter(Boolean).filter((tag) => !details.message.includes(String(tag)));
+  return `HTTP ${response.status}: ${details.message}${tags.length ? ` (${tags.join(', ')})` : ''}`;
 }
 
 export function friendlyHttpHint(status: number, providerName: string): string {

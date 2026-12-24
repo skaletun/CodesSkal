@@ -142,6 +142,7 @@ export function buildSystemPrompt(params: {
   lines.push('- Если инструмент вернул ошибку или пользователь отклонил действие — сделай вывод и попробуй другой корректный путь, не повторяй вслепую.');
   lines.push('- Для нетривиальных задач из 3+ шагов веди план через update_plan. Не создавай план для простого вопроса.');
   lines.push('- Медиа: view_image прикрепляет пиксели изображения к следующему сообщению; watch_video извлекает реальные кадры видео и прикрепляет их; listen_audio декодирует и анализирует звук (громкость, темп, тональность, спектр), а при наличии аудиомодели прикрепляет само аудио. Когда к результату инструмента приложены изображения/аудио, они придут следующим сообщением с пометкой «Медиа из результата инструмента» — обязательно рассмотри/прослушай их и не утверждай, что не видишь вложений.');
+  lines.push('- Рабочий стол (ComputerUse): чтобы открыть приложение, нажать кнопку, заполнить поле, прокрутить страницу или просто посмотреть, что сейчас на экране, вызывай computer_use. Координаты x/y/toX/toY нормализованы 0..1000 по экрану. Один вызов может выполнить несколько действий подряд и возвращает свежий скриншот (придёт изображением в следующем сообщении) — обязательно проверь его перед следующим шагом. Не используй computer_use для обычных файловых операций, где достаточно read_file/write_file/run_command.');
   lines.push('- Субагенты: для независимых исследований или параллельной работы вызывай spawn_agent (можно несколько вызовов за один ход). Субагент имеет свой контекст и сессию; дай ему самодостаточное задание и ожидаемый формат отчёта.');
   if (context.mcpServers && Object.keys(context.mcpServers).length) {
     lines.push('- MCP-инструменты имеют имена вида mcp__<сервер>__<инструмент> и работают как обычные инструменты.');
@@ -1007,6 +1008,27 @@ export async function quickCompletion(
     runtime.config,
   );
   const collected = await collectCompletion(adapter, request);
+  // Reasoning models sometimes spend the whole compact/summary budget on hidden reasoning and
+  // return an empty final answer. Retry once with reasoning disabled and a larger budget instead
+  // of failing automatic context compaction.
+  if (params.purpose === 'compact' && !collected.text.trim() && collected.reasoning.trim() && !params.signal?.aborted) {
+    try {
+      const retryProfile: ProviderProfile = { ...params.profile, reasoningEffort: '' };
+      const retryAdapter = (runtime.adapterFactory ?? createAdapter)(retryProfile);
+      const retryRequest = await prepareProviderRequest({
+        ...request,
+        profile: retryProfile,
+        maxTokens: Math.min(16_000, Math.max(4096, (request.maxTokens ?? 2048) * 2)),
+        system: `${params.system}\n\nВАЖНО: не трать ответ на рассуждения — сразу верни готовое финальное резюме.`,
+      }, runtime.config);
+      const retry = await collectCompletion(retryAdapter, retryRequest);
+      if (retry.text.trim()) {
+        return { text: retry.text, reasoning: retry.reasoning, toolCalls: retry.toolCalls, usage: addUsage(collected.usage, retry.usage) };
+      }
+    } catch {
+      // keep the original (empty) result; the caller may fall back to truncated history
+    }
+  }
   return { text: collected.text, reasoning: collected.reasoning, toolCalls: collected.toolCalls, usage: collected.usage };
 }
 
