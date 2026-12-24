@@ -35,6 +35,8 @@ export interface ToolDefinition {
   description: string;
   parameters: Record<string, unknown>;
   category: ToolCategory;
+  /** Where the tool came from. Plugin/Cordis tools are exposed in read-only modes when safe. */
+  origin?: 'mcp' | 'plugin';
   /** Short label for UI while the call is running. */
   title?: string;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;

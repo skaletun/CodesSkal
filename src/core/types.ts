@@ -351,6 +351,8 @@ export interface SkillInfo {
   path: string;
   body: string;
   source: string;
+  /** Human-readable directory or package the skill was discovered from. */
+  origin?: string;
 }
 
 export interface SlashCommand {
@@ -369,9 +371,16 @@ export interface PluginManifest {
   description: string;
   author?: string;
   path: string;
-  source: 'global' | 'project';
+  source: 'global' | 'project' | 'dsh';
   enabled: boolean;
   hasManifest: boolean;
+  /** Plugin runtime/format. Cordis/DSH bundles are executed through the compatibility host. */
+  format?: 'codeskal' | 'claude' | 'cordis';
+  /** Tool names registered by a Cordis/DSH bundle or exposed by a plugin. */
+  tools?: string[];
+  /** DSH profile name for Cordis bundles. */
+  profile?: string;
+  compatibility?: string;
   skills: number;
   commands: number;
   modes: number;
@@ -390,6 +399,8 @@ export interface LoadedContext {
   modes: ModeDefinition[];
   plugins: PluginManifest[];
   mcpServers: Record<string, McpServerConfig>;
+  /** Tool definitions contributed by Cordis/DSH plugins (ToolDefinition[], kept untyped here so the web bundle never imports Node-only modules). */
+  pluginTools?: unknown[];
   hookRunner?: (event: string, payload: Record<string, unknown>) => Promise<string>;
   /** Structured per-plugin results for intercepting hooks (tool.before, tool.after, assistant.response, …). */
   hookResults?: (event: string, payload: Record<string, unknown>) => Promise<Array<{ pluginId: string; output: string }>>;

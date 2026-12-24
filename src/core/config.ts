@@ -9,6 +9,21 @@ export function getHomeDir(): string {
   return path.resolve(dir);
 }
 
+/**
+ * Home directory of the person using CodesSkal. In production this is os.homedir();
+ * when CODESKAL_HOME is overridden (tests, portable profiles) it is the parent of that
+ * directory unless CODESKAL_USER_HOME is set explicitly. This keeps external skill and
+ * DSH discovery isolated in tests while still finding ~/.agents/skills, ~/.claude/skills,
+ * ~/.codex/skills and ~/.dsh in normal installs.
+ */
+export function getUserHomeDir(): string {
+  const explicit = process.env.CODESKAL_USER_HOME?.trim();
+  if (explicit) return path.resolve(explicit);
+  const override = process.env.CODESKAL_HOME?.trim();
+  if (override) return path.dirname(path.resolve(override));
+  return os.homedir();
+}
+
 export function ensureHome(): string {
   const home = getHomeDir();
   ensureDir(home);

@@ -10,8 +10,10 @@ import type {
   SkillInfo,
   SlashCommand,
 } from './types.js';
-import { getHomeDir } from './config.js';
+import { getHomeDir, getUserHomeDir } from './config.js';
+import { loadCordisPlugins } from './cordis.js';
 import { nowIso, parseFrontmatter, safeJsonParse, slugify, truncate, uid } from './util.js';
+import type { ToolDefinition } from './tools/types.js';
 
 export const BUILTIN_MODES: ModeDefinition[] = [
   {
@@ -110,7 +112,15 @@ function listDirs(dir: string): string[] {
   try {
     return fs
       .readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
+      .filter((e) => {
+        if (e.isDirectory()) return true;
+        if (!e.isSymbolicLink()) return false;
+        try {
+          return fs.statSync(path.join(dir, e.name)).isDirectory();
+        } catch {
+          return false;
+        }
+      })
       .map((e) => e.name)
       .sort();
   } catch {
@@ -130,23 +140,56 @@ function listFiles(dir: string, ext: string): string[] {
   }
 }
 
-function loadSkillsFrom(baseDir: string, source: string): SkillInfo[] {
-  const skills: SkillInfo[] = [];
-  for (const dirName of listDirs(baseDir)) {
-    const skillDir = path.join(baseDir, dirName);
-    let file = path.join(skillDir, 'SKILL.md');
-    if (!fs.existsSync(file)) {
-      const alternatives = ['skill.md', 'SKILL.markdown'];
-      const alt = alternatives.map((n) => path.join(skillDir, n)).find((f) => fs.existsSync(f));
-      if (!alt) continue;
-      file = alt;
+/**
+ * Agent Skills are folders containing SKILL.md. Besides the flat layout they may be
+ * grouped one or two levels deep (for example ~/.codex/skills/.system/<skill>/SKILL.md),
+ * so scan nested folders while skipping obvious dependency/cache directories.
+ */
+function collectSkillFiles(baseDir: string, depth = 0, out: string[] = []): string[] {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(baseDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    let isDir = entry.isDirectory();
+    if (!isDir && entry.isSymbolicLink()) {
+      try {
+        isDir = fs.statSync(path.join(baseDir, entry.name)).isDirectory();
+      } catch {
+        isDir = false;
+      }
     }
+    if (!isDir || entry.name === 'node_modules' || entry.name === '.git') continue;
+    const dir = path.join(baseDir, entry.name);
+    const file = ['SKILL.md', 'skill.md', 'SKILL.markdown'].map((name) => path.join(dir, name)).find((candidate) => {
+      try {
+        return fs.statSync(candidate).isFile();
+      } catch {
+        return false;
+      }
+    });
+    if (file) {
+      out.push(file);
+      continue;
+    }
+    if (depth < 2) collectSkillFiles(dir, depth + 1, out);
+    if (out.length >= 1000) return out;
+  }
+  return out;
+}
+
+function loadSkillsFrom(baseDir: string, source: string, origin = source): SkillInfo[] {
+  const skills: SkillInfo[] = [];
+  for (const file of collectSkillFiles(baseDir)) {
+    const dirName = path.basename(path.dirname(file));
     const raw = readText(file, 500_000);
     if (!raw) continue;
     const { data, body } = parseFrontmatter(raw);
     const name = (data.name || dirName).trim();
     const description = (data.description || firstParagraph(body) || 'Навык без описания').trim();
-    skills.push({ name, description, path: file, body, source });
+    skills.push({ name, description, path: file, body, source, origin });
   }
   return skills;
 }
@@ -432,6 +475,7 @@ function collectInstructions(cwd: string): string[] {
 export function loadContext(cwd: string, config: AppConfig): LoadedContext {
   const root = path.resolve(cwd);
   const home = getHomeDir();
+  const userHome = getUserHomeDir();
   const projectCodeskal = path.join(root, '.codeskal');
   const instructions = collectInstructions(root);
   const skills: SkillInfo[] = [];
@@ -441,13 +485,30 @@ export function loadContext(cwd: string, config: AppConfig): LoadedContext {
   const mcpServers: Record<string, McpServerConfig> = {};
   const allHooks: Array<{ command: string; pluginId: string }> = [];
 
-  // Standalone global/project assets.
-  skills.push(...loadSkillsFrom(path.join(home, 'skills'), 'global'));
+  // Standalone global/project assets. Open Agent Skills directories are first-class:
+  // ~/.agents/skills is the shared standard used by Codex, DSH and other agent runtimes.
+  // More specific locations are loaded later and win in the name-dedupe below.
+  const skillRoots: Array<{ dir: string; source: string; origin: string }> = [
+    { dir: path.join(userHome, '.agents', 'skills'), source: 'global', origin: '~/.agents/skills' },
+    { dir: path.join(userHome, '.claude', 'skills'), source: 'global', origin: '~/.claude/skills' },
+    { dir: path.join(userHome, '.codex', 'skills'), source: 'global', origin: '~/.codex/skills' },
+    { dir: path.join(userHome, '.cursor', 'skills'), source: 'global', origin: '~/.cursor/skills' },
+    { dir: path.join(home, 'skills'), source: 'global', origin: '~/.codeskal/skills' },
+    { dir: path.join(root, '.agents', 'skills'), source: 'project', origin: '.agents/skills' },
+    { dir: path.join(root, '.claude', 'skills'), source: 'project', origin: '.claude/skills' },
+    { dir: path.join(root, '.codex', 'skills'), source: 'project', origin: '.codex/skills' },
+    { dir: path.join(root, '.cursor', 'skills'), source: 'project', origin: '.cursor/skills' },
+    { dir: path.join(projectCodeskal, 'skills'), source: 'project', origin: '.codeskal/skills' },
+  ];
+  for (const entry of skillRoots) skills.push(...loadSkillsFrom(entry.dir, entry.source, entry.origin));
   commands.push(...loadCommandsFrom(path.join(home, 'commands'), 'global'));
   modes.push(...loadModesFrom(path.join(home, 'modes'), 'global'));
-  skills.push(...loadSkillsFrom(path.join(projectCodeskal, 'skills'), 'project'));
   commands.push(...loadCommandsFrom(path.join(projectCodeskal, 'commands'), 'project'));
   modes.push(...loadModesFrom(path.join(projectCodeskal, 'modes'), 'project'));
+  // Claude Code commands are also Markdown slash commands. Give them a project/global source
+  // so existing Claude workflows work without copying files into .codeskal.
+  commands.push(...loadCommandsFrom(path.join(userHome, '.claude', 'commands'), 'global'));
+  commands.push(...loadCommandsFrom(path.join(root, '.claude', 'commands'), 'project'));
 
   const projectMcp = readMcpConfigs(projectCodeskal);
   Object.assign(mcpServers, projectMcp);
@@ -478,6 +539,20 @@ export function loadContext(cwd: string, config: AppConfig): LoadedContext {
     }
   }
 
+  // Cordis / DeepSeek Harness bundles installed in ~/.dsh/profiles/*/node_modules.
+  const pluginTools: ToolDefinition[] = [];
+  for (const loaded of loadCordisPlugins(config, root)) {
+    const manifest = loaded.manifest;
+    plugins.push(manifest);
+    if (!manifest.enabled) continue;
+    pluginTools.push(...loaded.tools);
+    for (const [id, cfg] of Object.entries(loaded.mcpServers)) {
+      // Explicit CodesSkal MCP configuration keeps priority over a bundle registration.
+      if (!(id in mcpServers)) mcpServers[id] = cfg;
+    }
+    if (loaded.instructions.length) instructions.push(`### Cordis-плагин ${manifest.name}\n${truncate(loaded.instructions.join('\n\n'), 8_000)}`);
+  }
+
   // Later assets override earlier ones with the same id/name (project/plugin beats global/builtin).
   const dedupeSkills = new Map<string, SkillInfo>();
   for (const s of skills) dedupeSkills.set(s.name.toLowerCase(), s);
@@ -493,6 +568,7 @@ export function loadContext(cwd: string, config: AppConfig): LoadedContext {
     modes: [...dedupeModes.values()],
     plugins: plugins.sort((a, b) => a.name.localeCompare(b.name)),
     mcpServers,
+    ...(pluginTools.length ? { pluginTools } : {}),
   };
 
  if (allHooks.length) {

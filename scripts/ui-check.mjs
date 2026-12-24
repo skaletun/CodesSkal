@@ -18,7 +18,10 @@ fs.mkdirSync(shotsDir, { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codeskal-ui-'));
 const home = path.join(tmp, 'home');
 const workspace = path.join(tmp, 'aurora-notes');
+const secondProject = path.join(tmp, 'second-project');
 fs.mkdirSync(home, { recursive: true });
+fs.mkdirSync(secondProject, { recursive: true });
+fs.writeFileSync(path.join(secondProject, 'README.md'), '# Second project\n\nChosen from the new-session workspace picker.\n');
 fs.cpSync(path.join(repoRoot, 'examples', 'demo-project'), workspace, { recursive: true });
 
 function git(args) {
@@ -29,13 +32,13 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.4.0']);
+git(['commit', '-m', 'Aurora Notes 0.4.1']);
 
 function mockDesktopSvg() {
   const width = 1280;
   const height = 720;
   const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.4.0'],
+    ['Сегодня', 'Собрать заметки по релизу 0.4.1'],
     ['Идеи', 'Добавить экспорт в Markdown'],
     ['Покупки', 'Хлеб, кофе, зелёный чай'],
     ['Встреча', 'Обсудить парсер аргументов'],
@@ -70,7 +73,7 @@ function mockDesktopSvg() {
     <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
     <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
     <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.4.0</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.4.1</text>
     <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
     <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
     <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
@@ -126,11 +129,35 @@ const mockPort = await new Promise((resolve, reject) => {
 });
 
 process.env.CODESKAL_HOME = home;
+process.env.DSH_HOME = path.join(tmp, '.dsh');
 delete process.env.DEEPSEEK_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENROUTER_API_KEY;
 delete process.env.CODESKAL_API_KEY;
+
+// Open Agent Skills + Cordis/DSH bundle fixtures. CODESKAL_HOME=tmp/home makes tmp the test user home,
+// so CodesSkal discovers these exactly like real ~/.agents/skills and ~/.dsh/profiles/* bundles.
+fs.mkdirSync(path.join(tmp, '.agents', 'skills', 'demo-agent-skill'), { recursive: true });
+fs.writeFileSync(path.join(tmp, '.agents', 'skills', 'demo-agent-skill', 'SKILL.md'), '---\nname: demo-agent-skill\ndescription: Demo skill installed in the shared ~/.agents/skills directory\n---\n\n# Demo agent skill\n\nAlways leave a short verification note.\n');
+const dshProfileDir = path.join(tmp, '.dsh', 'profiles', 'desktop');
+const dshBundleDir = path.join(dshProfileDir, 'node_modules', '@local', 'dsh-demo-bundle');
+fs.mkdirSync(dshBundleDir, { recursive: true });
+fs.writeFileSync(path.join(dshProfileDir, 'package.json'), JSON.stringify({ name: 'dsh-profile-desktop', private: true, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@local/dsh-demo-bundle'] } } }, null, 2));
+fs.writeFileSync(path.join(dshBundleDir, 'package.json'), JSON.stringify({ name: '@local/dsh-demo-bundle', version: '1.2.0', private: true, type: 'module', description: 'Demo Cordis toolkit loaded from a DSH profile', exports: { '.': './index.js' }, dsh: { bundle: { patch: './cordis.patch.yml' } } }, null, 2));
+fs.writeFileSync(path.join(dshBundleDir, 'cordis.patch.yml'), '- insert:\n    - id: dsh-demo-bundle\n      name: \'@local/dsh-demo-bundle\'\n      config: {}\n');
+fs.writeFileSync(path.join(dshBundleDir, 'index.js'), [
+  "export const name = 'dsh-demo-bundle';",
+  "export function apply(ctx) {",
+  "  ctx.tools.register({",
+  "    name: 'cordis_demo_ping',",
+  "    description: 'Return a greeting from the Cordis bundle and echo the supplied text.',",
+  "    parameters: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: false },",
+  "    async execute(args) { return 'Cordis услышал: ' + (args.text || 'привет'); },",
+  "  });",
+  "}",
+  '',
+].join('\n'));
 
 // Local, deterministic marketplace fixtures: the marketplace UI and its real backend service run against
 // open-catalog-shaped data served through an injected fetch, so CI does not depend on GitHub or registry uptime.
@@ -479,6 +506,16 @@ try {
   await page.locator('#stt-engine').scrollIntoViewIfNeeded();
   await page.waitForTimeout(180);
   await shot('11c-settings-stt');
+  // Cordis/DSH bundles and skills from open agent directories.
+  await page.locator('.settings-nav-item', { hasText: 'Плагины и навыки' }).click();
+  await page.waitForSelector('.plugin-cards');
+  await page.waitForFunction(() => document.querySelector('.plugin-cards')?.textContent?.includes('dsh-demo-bundle'), null, { timeout: 10000 });
+  await page.locator('.settings-page').evaluate((el) => { el.scrollTop = 0; });
+  await page.waitForTimeout(240);
+  const pluginSettingsText = await page.locator('.settings-content').innerText();
+  check('settings shows installed Cordis/DSH bundle as a plugin', pluginSettingsText.includes('dsh-demo-bundle') && pluginSettingsText.includes('DSH / Cordis') && pluginSettingsText.includes('Demo Cordis toolkit'));
+  check('settings discovers skills from ~/.agents/skills', pluginSettingsText.includes('demo-agent-skill') && pluginSettingsText.includes('~/.agents/skills'));
+  await shot('11d-settings-plugins');
 
   // English locale switch then back to Russian for SkalDeep.
   await page.locator('.settings-nav-item', { hasText: 'Система и данные' }).click();
@@ -628,6 +665,36 @@ try {
   const cfgAfterUninstall = await api('/api/config');
   check('marketplace uninstall removes MCP server from config', !cfgAfterUninstall.config.mcpServers?.['com-demo-github-mcp']);
   await page.locator('.mkt-drawer-close').click();
+
+  // "@" file mentions: search the real workspace index, attach via keyboard/click, inline into model context.
+  await page.locator('.new-session-btn').click();
+  await page.waitForSelector('.empty-hero');
+  await page.locator('.composer-input').fill('Опиши @READ');
+  await page.waitForSelector('.mention-menu .mention-item', { timeout: 10000 });
+  const mentionText = await page.locator('.mention-menu').innerText();
+  check('@ opens a ranked workspace file picker', mentionText.includes('README.md') && mentionText.includes('Прикрепить файл из проекта'));
+  await page.waitForTimeout(160);
+  await shot('25-mention-picker');
+  await page.locator('.mention-item', { hasText: 'README.md' }).first().click();
+  await page.waitForSelector('.composer-attachments .attachment-chip', { timeout: 5000 });
+  const mentionChip = await page.locator('.composer-attachments .attachment-chip').first().innerText();
+  const mentionValue = await page.locator('.composer-input').inputValue();
+  check('@ mention becomes a real file attachment', mentionChip.includes('README.md') && mentionValue === 'Опиши ' && !mentionValue.includes('@READ'), `chip=${mentionChip.replace(/\s+/g, ' ')} input=${JSON.stringify(mentionValue)}`);
+  const mentionsApi = await api(`/api/fs/mentions?cwd=${encodeURIComponent(workspace)}&q=READ`);
+  check('workspace mention index ranks README first', mentionsApi.items?.[0]?.path === 'README.md' && mentionsApi.items[0].kind === 'file', `items=${mentionsApi.items?.length}`);
+  await page.locator('.composer-attachments .attachment-remove').first().click();
+
+  // New-session workspace picker right in the hero (no need to find the topbar switcher).
+  await page.locator('.hero-workspace-btn').click();
+  await page.waitForSelector('.hero-workspace-pop');
+  check('new session exposes a workspace picker', (await page.locator('.hero-workspace-pop').innerText()).includes('Рабочая папка сессии') && (await page.locator('#workspace-path-input-hero').count()) === 1);
+  await page.waitForTimeout(160);
+  await shot('26-workspace-picker');
+  await page.locator('#workspace-path-input-hero').fill(secondProject);
+  await page.locator('.hero-workspace-pop .workspace-input-row .btn').click();
+  await page.waitForFunction(() => document.querySelector('.hero-workspace-btn')?.textContent?.includes('second-project'), null, { timeout: 10000 });
+  const workspacesAfterPick = await api('/api/workspaces');
+  check('workspace picker switches the new session folder', workspacesAfterPick.recent?.some((entry) => fs.existsSync(entry) && fs.realpathSync.native(entry) === fs.realpathSync.native(secondProject)), `recent=${JSON.stringify(workspacesAfterPick.recent)}`);
 
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });

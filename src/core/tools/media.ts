@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ContentPart, ImagePart, MediaProbe } from '../types.js';
-import { fmtTime, analyzeAudio, probeMedia, resolveStt, supportsNativeAudio, transcribeAudio } from '../media/audio.js';
+import { fmtTime, analyzeAudio, classifyAudioContent, formatAudioContentReport, localizedAudioLabel, probeMedia, resolveStt, supportsNativeAudio, transcribeAudio, type AudioContentAnalysis } from '../media/audio.js';
 import { extractVideoFrames, describeProbeLine } from '../media/video.js';
 import { prepareAudioPart, prepareImagePart } from '../media/attachments.js';
 import { fail, ok, str, num, bool } from './types.js';
@@ -11,13 +11,14 @@ import { resolveReadable } from './fs.js';
 
 export const listenAudioTool: ToolDefinition = {
   name: 'listen_audio',
-  description: 'Actually listen to a local audio file (music, voice memo, soundtrack). Decodes the waveform with ffmpeg and computes loudness (EBU R128), peak/RMS, tempo (BPM), key, spectral balance, timbre, silences and an energy timeline. Transcribes speech when an STT endpoint is configured. When an audio-capable model is configured, the audio itself is attached to your next turn so you can hear it natively.',
+  description: 'Actually listen to a local audio file (music, voice memo, soundtrack) with bundled local neural models — not by reading tags or only calculating numbers. The AST AudioSet model hears music, genre, instruments, voice, sounds and ambience with timestamps; bundled Whisper transcribes speech/vocals. Returns what the model hears in words. Set details=true only if measured loudness/tempo/key are also needed. When a native audio model is configured, the audio is additionally attached to the next turn.',
   parameters: {
     type: 'object',
     properties: {
       path: { type: 'string', description: 'Audio (or video) file path relative to the workspace.' },
       transcribe: { type: 'boolean', description: 'Attempt speech transcription if STT is configured. Default true.' },
       language: { type: 'string', description: 'Optional ISO-639-1 language hint for speech transcription.' },
+      details: { type: 'boolean', description: 'Also append measured acoustic metrics (LUFS, RMS, BPM, key, spectrum). Default false: the answer is the model\'s listening impression.' },
     },
     required: ['path'],
     additionalProperties: false,
@@ -57,13 +58,32 @@ export const listenAudioTool: ToolDefinition = {
         nativeNote = `\n\n(Не удалось прикрепить аудио напрямую: ${(error as Error).message})`;
       }
     } else {
-      nativeNote = '\n\nПрямое аудио-вложение не подключено: вывод основан на реальном анализе сигнала' + (transcript ? ' и расшифровке речи.' : '. Включите распознавание речи в настройках или укажите аудиомодель провайдера для нативного слуха.');
+      nativeNote = '\n\nПрямое аудио-вложение провайдеру не подключено: запись прослушана локальной нейросетевой аудиомоделью AST' + (transcript ? ' и расшифрована локальным Whisper.' : '. Для более тонкого разбора включите STT или укажите аудиомодель провайдера.');
     }
     if (transcriptSource && !transcript) nativeNote += `\nРаспознавание речи: ${transcriptSource}`;
-    const output = `${analysis.report}${nativeNote}`;
+    let content: AudioContentAnalysis | undefined;
+    let contentError: string | undefined;
+    try {
+      content = await classifyAudioContent(abs, ctx.config, { signal: ctx.signal, maxWindows: 4 });
+    } catch (error) {
+      contentError = (error as Error)?.message ?? String(error);
+    }
+    const contentReport = content
+      ? formatAudioContentReport(content, { locale: 'ru' })
+      : `Локальная аудиомодель AST не смогла прослушать запись${contentError ? `: ${contentError}` : '.'}`;
+    const speechReport = transcript
+      ? `\n\n🗣 РЕЧЬ / ВОКАЛ (расшифровано локальным Whisper${transcriptSource ? `, ${transcriptSource}` : ''}):\n${transcript}`
+      : stt && bool(args, 'transcribe', true)
+        ? `\n\n🗣 Речь не распознана${transcriptSource?.startsWith('ошибка') ? ` (${transcriptSource})` : ' — вероятно, инструментальная музыка, тишина или шум.'}`
+        : '';
+    const metrics = bool(args, 'details', false)
+      ? `\n\n———\n${analysis.report}`
+      : '';
+    const topLabel = content?.overall[0];
+    const output = `${contentReport}${speechReport}${metrics}${nativeNote}`;
     return ok(output, {
-      summary: `${path.basename(target)} · ${fmtTime(analysis.durationSec)}${analysis.lufs !== undefined ? ` · ${analysis.lufs} LUFS` : ''}${analysis.bpm ? ` · ${analysis.bpm} BPM` : ''}`,
-      metadata: { path: target, analysis: { ...analysis, report: undefined, waveform: undefined } },
+      summary: `${path.basename(target)} · ${fmtTime(analysis.durationSec)}${topLabel ? ` · ${localizedAudioLabel(topLabel.label)}` : ''}`,
+      metadata: { path: target, analysis: { ...analysis, report: undefined, waveform: undefined }, audioContent: content },
       media: media.length ? media : undefined,
     });
   },

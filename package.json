@@ -1,6 +1,6 @@
 {
   "name": "codeskal",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -47,6 +47,7 @@
       "dist/**/*",
       "desktop/**/*",
       "examples/**/*",
+      "models/**/*",
       "index.html",
       "package.json",
       "node_modules/**/*"

@@ -151,6 +151,10 @@ export function getAvailableTools(ctx: ToolContext): ToolDefinition[] {
     const allowed = new Set(mode.allowedTools);
     return all.filter((tool) => {
       if (allowed.has(tool.name)) return true;
+      // Installed plugin/Cordis tools are part of the agent's extension surface, not
+      // something a mode author must enumerate by name. In read-only modes only safe
+      // (read/network/media) plugin tools are exposed.
+      if (tool.origin === 'plugin' && (mode.permission !== 'readonly' || ['read', 'network', 'media'].includes(tool.category))) return true;
       // Read-only MCP tools are safe to expose in read-only modes even if not listed by name.
       return mode.permission === 'readonly' && tool.name.startsWith('mcp__') && tool.category === 'read';
     });

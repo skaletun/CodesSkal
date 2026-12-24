@@ -21,6 +21,8 @@ export function setupTestEnv(configure?: (config: AppConfig) => void, prefix = '
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
   process.env.CODESKAL_HOME = home;
+  // Keep DSH/Cordis plugin discovery isolated from the host machine's real ~/.dsh profile.
+  process.env.DSH_HOME = path.join(root, '.dsh');
   delete process.env.DEEPSEEK_API_KEY;
   delete process.env.OPENAI_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;

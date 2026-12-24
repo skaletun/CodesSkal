@@ -1,5 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
+import fs from 'node:fs';
 import type {
   AgentEvent,
   AppConfig,
@@ -319,7 +320,30 @@ async function buildUserTurn(
     } else if (att.kind === 'video') {
       notes.push(`К сообщению прикреплено видео: ${relPath}. Вызови watch_video(path="${relPath}"), чтобы извлечь и увидеть кадры, а также проанализировать звук.`);
     } else {
-      notes.push(`К сообщению прикреплён файл: ${relPath}. При необходимости прочитай его через read_file.`);
+      // Text/code files attached with the paperclip or picked via "@" are inlined into the
+      // model context. Large or binary files stay as path references for read_file.
+      const ext = path.extname(att.path).toLowerCase();
+      const textLike = (att.mimeType || '').startsWith('text/') || /^application\/(json|javascript|xml|xhtml\+xml|sql|yaml|x-yaml|x-sh|toml|graphql)$/.test(att.mimeType || '')
+        || ['.md', '.mdx', '.markdown', '.txt', '.rst', '.adoc', '.json', '.jsonc', '.jsonl', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.scss', '.less', '.html', '.htm', '.vue', '.svelte', '.py', '.rs', '.go', '.java', '.kt', '.kts', '.c', '.h', '.hpp', '.cpp', '.cs', '.rb', '.php', '.swift', '.sh', '.bash', '.zsh', '.ps1', '.sql', '.graphql', '.proto', '.yml', '.yaml', '.toml', '.ini', '.env', '.xml', '.csv', '.tsv', '.log', '.gitignore', '.dockerfile'].includes(ext);
+      let inlined = false;
+      if (textLike) {
+        try {
+          const stat = fs.statSync(att.path);
+          if (stat.size <= 400_000) {
+            const content = fs.readFileSync(att.path, 'utf8').replace(/^\uFEFF/, '');
+            if (!content.includes('\0')) {
+              const maxChars = 28_000;
+              const clipped = content.length > maxChars;
+              const fence = '````';
+              notes.push(`К сообщению прикреплён файл: ${relPath}.\nСодержимое файла${clipped ? ` (первые ${maxChars} символов)` : ''}:\n${fence}${ext.slice(1)}\n${content.slice(0, maxChars)}${clipped ? '\n…' : ''}\n${fence}`);
+              inlined = true;
+            }
+          }
+        } catch {
+          // fall back to path reference
+        }
+      }
+      if (!inlined) notes.push(`К сообщению прикреплён файл: ${relPath}. Прочитай его через read_file (или используй подходящий инструмент для бинарного формата).`);
     }
   }
   return { parts, notes, modelOverride };
@@ -435,11 +459,11 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   newMessages.push(userMessage);
 
   // MCP tools for this workspace.
-  let extraTools: ToolDefinition[] = [];
+  let extraTools: ToolDefinition[] = [...((context.pluginTools ?? []) as ToolDefinition[])];
   if (runtime.mcp) {
     try {
       const mcpResult = await runtime.mcp.getToolDefinitions(context.mcpServers);
-      extraTools = mcpResult.tools;
+      extraTools = [...extraTools, ...mcpResult.tools];
       for (const err of mcpResult.errors.slice(0, 3)) emit({ type: 'notice', message: err, level: 'warn' });
     } catch (error) {
       emit({ type: 'notice', message: `MCP: ${errorMessage(error)}`, level: 'warn' });

@@ -23,7 +23,10 @@ export async function* parseSse(response: Response, signal?: AbortSignal): Async
   };
   const onAbort = () => {
     try {
-      void reader.cancel();
+      // reader.cancel() rejects with the stream's AbortError when the same signal
+      // also aborts the underlying fetch. This detached promise must be handled,
+      // otherwise Node reports an unhandled rejection and can stop the server.
+      void reader.cancel().catch(() => undefined);
     } catch {
       // ignore
     }

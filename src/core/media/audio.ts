@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AppConfig, AudioAnalysis, MediaProbe, ProviderProfile, SttConfig } from '../types.js';
 import { mimeForExtension } from '../util.js';
 import { getHomeDir } from '../config.js';
@@ -617,14 +618,50 @@ export function resolveStt(config: AppConfig, profile: ProviderProfile): Resolve
 type LocalTranscriber = (audio: Float32Array, options?: Record<string, unknown>) => Promise<{ text?: string } | Array<{ text?: string }>>;
 const localTranscribers = new Map<string, Promise<LocalTranscriber>>();
 
+/**
+ * Transformers.js model directory that ships inside the installer (resources/app/models/transformers).
+ * In development it lives at the repository root. CODESKAL_MODELS_DIR can override the location.
+ */
+export function findBundledTransformersDir(): string | undefined {
+  const candidates: string[] = [];
+  const override = process.env.CODESKAL_MODELS_DIR?.trim();
+  if (override) candidates.push(path.resolve(override));
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(path.resolve(here, '..', 'models', 'transformers'));
+    candidates.push(path.resolve(here, '..', '..', 'models', 'transformers'));
+    candidates.push(path.resolve(here, '..', '..', '..', 'models', 'transformers'));
+  } catch {
+    // import.meta.url can be unavailable in unusual bundlers
+  }
+  candidates.push(path.resolve(process.cwd(), 'models', 'transformers'));
+  for (const candidate of candidates) {
+    try {
+      if (!fs.statSync(candidate).isDirectory()) continue;
+      if (fs.existsSync(path.join(candidate, 'onnx-community', 'whisper-tiny', 'config.json')) || fs.existsSync(path.join(candidate, 'Xenova', 'ast-finetuned-audioset-10-10-0.4593', 'config.json'))) return candidate;
+    } catch {
+      // try next candidate
+    }
+  }
+  return undefined;
+}
+
+function configureTransformersEnv(env: { cacheDir: string; allowLocalModels: boolean; allowRemoteModels: boolean }, modelId: string): boolean {
+  const bundled = findBundledTransformersDir();
+  const bundledModel = !!bundled && fs.existsSync(path.join(bundled, modelId));
+  env.cacheDir = bundledModel ? bundled! : path.join(getHomeDir(), 'models', 'transformers');
+  env.allowLocalModels = true;
+  // A bundled model is completely offline: no first-run download, no CDN dependency.
+  env.allowRemoteModels = !bundledModel;
+  return bundledModel;
+}
+
 async function loadLocalTranscriber(modelId: string): Promise<LocalTranscriber> {
   let pending = localTranscribers.get(modelId);
   if (!pending) {
     pending = (async () => {
       const { pipeline, env } = await import('@huggingface/transformers');
-      env.cacheDir = path.join(getHomeDir(), 'models', 'transformers');
-      env.allowLocalModels = true;
-      env.allowRemoteModels = true;
+      configureTransformersEnv(env, modelId);
       const instance = await pipeline('automatic-speech-recognition', modelId, { dtype: 'q8' });
       return instance as unknown as LocalTranscriber;
     })();
@@ -694,4 +731,169 @@ export async function transcribeAudio(file: string, stt: ResolvedStt, signal?: A
 export function supportsNativeAudio(profile: ProviderProfile): boolean {
   if (profile.audioModel) return true;
   return profile.kind === 'openai-compatible' && /(audio|realtime|omni)/i.test(profile.model);
+}
+
+// ---------------------------------------------------------------------------
+// Local audio understanding (AST AudioSet classifier, bundled with the app)
+// ---------------------------------------------------------------------------
+
+export const AST_AUDIO_MODEL = 'Xenova/ast-finetuned-audioset-10-10-0.4593';
+
+export interface AudioContentLabel {
+  label: string;
+  score: number;
+}
+
+export interface AudioContentWindow {
+  startSec: number;
+  endSec: number;
+  labels: AudioContentLabel[];
+}
+
+export interface AudioContentAnalysis {
+  model: string;
+  modelFile: string;
+  bundled: boolean;
+  windows: AudioContentWindow[];
+  overall: AudioContentLabel[];
+}
+
+type LocalAudioClassifier = (audio: Float32Array, options?: Record<string, unknown>) => Promise<Array<{ label: string; score: number }>>;
+const localClassifiers = new Map<string, Promise<LocalAudioClassifier>>();
+
+async function loadLocalAudioClassifier(): Promise<{ classifier: LocalAudioClassifier; bundled: boolean }> {
+  const bundledDir = findBundledTransformersDir();
+  const bundled = !!bundledDir && fs.existsSync(path.join(bundledDir, AST_AUDIO_MODEL));
+  let pending = localClassifiers.get(AST_AUDIO_MODEL);
+  if (!pending) {
+    pending = (async () => {
+      const { pipeline, env } = await import('@huggingface/transformers');
+      configureTransformersEnv(env, AST_AUDIO_MODEL);
+      const instance = await pipeline('audio-classification', AST_AUDIO_MODEL, { dtype: 'q4' });
+      return instance as unknown as LocalAudioClassifier;
+    })();
+    localClassifiers.set(AST_AUDIO_MODEL, pending);
+    pending.catch(() => localClassifiers.delete(AST_AUDIO_MODEL));
+  }
+  return { classifier: await pending, bundled };
+}
+
+/**
+ * Actually listen to an audio file with a local neural audio classifier (AST trained on AudioSet):
+ * decodes real PCM with ffmpeg, feeds evenly spaced windows through ONNX Runtime and reports
+ * what is audible (music, speech, instruments, sounds, ambience) with confidence and timestamps.
+ * Works offline using the model bundled into the installer.
+ */
+export async function classifyAudioContent(
+  file: string,
+  config: AppConfig,
+  options: { signal?: AbortSignal; maxWindows?: number } = {},
+): Promise<AudioContentAnalysis> {
+  const ffmpeg = config.media.ffmpegPath || process.env.CODESKAL_FFMPEG_PATH || 'ffmpeg';
+  const decoded = await runProcess(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-f', 'f32le', 'pipe:1'], { signal: options.signal, timeoutMs: 180_000, maxBytes: 16_000 * 4 * 60 * 12 });
+  if (decoded.error || decoded.code !== 0 || decoded.stdout.length < 1600) {
+    throw new Error(`Не удалось декодировать аудио для прослушивания (${decoded.error || decoded.stderr.slice(0, 200) || `код ${decoded.code}`}).`);
+  }
+  if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const samples = new Float32Array(decoded.stdout.buffer, decoded.stdout.byteOffset, Math.floor(decoded.stdout.length / 4));
+  const { classifier, bundled } = await loadLocalAudioClassifier();
+  const durationSec = samples.length / 16_000;
+  const maxWindows = Math.max(1, Math.min(6, Math.trunc(options.maxWindows ?? 4)));
+  const windowSec = Math.min(6, Math.max(1, durationSec));
+  const count = durationSec <= windowSec + 0.3 ? 1 : Math.min(maxWindows, Math.max(2, Math.ceil(durationSec / windowSec)));
+  const starts: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const start = count === 1 ? 0 : (i * Math.max(0, durationSec - windowSec)) / (count - 1);
+    if (!starts.some((existing) => Math.abs(existing - start) < 0.25)) starts.push(start);
+  }
+  const windows: AudioContentWindow[] = [];
+  const aggregate = new Map<string, { max: number; sum: number; n: number }>();
+  for (const startSec of starts) {
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const from = Math.max(0, Math.floor(startSec * 16_000));
+    const to = Math.min(samples.length, Math.floor((startSec + windowSec) * 16_000));
+    const slice = samples.subarray(from, to);
+    const raw = await classifier(slice, { top_k: 8 });
+    const labels = raw
+      .filter((entry) => entry && typeof entry.label === 'string' && Number.isFinite(Number(entry.score)))
+      .map((entry) => ({ label: entry.label, score: Number(Number(entry.score).toFixed(4)) }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6);
+    windows.push({ startSec: Number(startSec.toFixed(2)), endSec: Number(Math.min(durationSec, startSec + windowSec).toFixed(2)), labels });
+    for (const label of labels) {
+      const current = aggregate.get(label.label) ?? { max: 0, sum: 0, n: 0 };
+      current.max = Math.max(current.max, label.score);
+      current.sum += label.score;
+      current.n++;
+      aggregate.set(label.label, current);
+    }
+  }
+  const overall = [...aggregate.entries()]
+    .map(([label, stat]) => ({ label, score: Number((stat.max * 0.6 + (stat.sum / stat.n) * 0.4).toFixed(4)) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 10);
+  return { model: AST_AUDIO_MODEL, modelFile: 'model_q4.onnx', bundled, windows, overall };
+}
+
+/** Common AudioSet labels translated for Russian-speaking users (other labels stay in English). */
+const AUDIO_LABELS_RU: Record<string, string> = {
+  'Music': 'музыка', 'Musical instrument': 'музыкальный инструмент', 'Piano': 'фортепиано', 'Keyboard (musical)': 'клавишные', 'Electric piano': 'электропиано',
+  'Organ': 'орган', 'Guitar': 'гитара', 'Acoustic guitar': 'акустическая гитара', 'Electric guitar': 'электрогитара', 'Bass guitar': 'бас-гитара', 'String section': 'струнные',
+  'Violin, fiddle': 'скрипка', 'Cello': 'виолончель', 'Harp': 'арфа', 'Drum': 'барабан', 'Drum kit': 'ударная установка', 'Snare drum': 'малый барабан', 'Hi-hat': 'хай-хэт', 'Cymbal': 'тарелки',
+  'Synthesizer': 'синтезатор', 'Sampler': 'сэмплер', 'Electronic music': 'электронная музыка', 'Techno': 'техно', 'House music': 'хаус', 'Dubstep': 'дабстеп', 'Dance music': 'танцевальная музыка',
+  'Pop music': 'поп-музыка', 'Rock music': 'рок', 'Heavy metal': 'хэви-метал', 'Punk rock': 'панк-рок', 'Jazz': 'джаз', 'Blues': 'блюз', 'Classical music': 'классическая музыка', 'Orchestra': 'оркестр',
+  'Ambient music': 'эмбиент', 'Background music': 'фоновая музыка', 'Soundtrack music': 'саундтрек', 'Video game music': 'музыка из видеоигр', 'Theme music': 'основная тема', 'Funny music': 'шуточная музыка',
+  'Scary music': 'тревожная музыка', 'Sad music': 'грустная музыка', 'Happy music': 'весёлая музыка', 'Exciting music': 'зажигательная музыка', 'Singing': 'пение', 'Choir': 'хор', 'Vocal music': 'вокал',
+  'Humming': 'напевание', 'Male singing': 'мужской вокал', 'Female singing': 'женский вокал', 'Male speech, man speaking': 'мужская речь', 'Female speech, woman speaking': 'женская речь', 'Speech': 'речь',
+  'Conversation': 'разговор', 'Child speech, kid speaking': 'детская речь', 'Whispering': 'шёпот', 'Laughter': 'смех', 'Applause': 'аплодисменты', 'Clapping': 'хлопки', 'Silence': 'тишина',
+  'White noise': 'белый шум', 'Sound effect': 'звуковой эффект', 'Sine wave': 'синусоидальный тон', 'Beep, bleep': 'бип', 'Bell': 'колокольчик', 'Chirp tone': 'щебетание/тон', 'Dial tone': 'гудок', 'Busy signal': 'сигнал занято', 'Singing bowl': 'поющая чаша', 'Buzz': 'жужжание', 'Buzzer': 'зуммер',
+  'Rain': 'дождь', 'Thunder': 'гром', 'Wind': 'ветер', 'Ocean': 'океан', 'Fire': 'огонь', 'Bird': 'птица', 'Bird vocalization, bird call, bird song': 'пение птиц', 'Dog': 'собака', 'Cat': 'кошка', 'Crowd': 'толпа', 'Footsteps': 'шаги', 'Door': 'дверь', 'Knock': 'стук', 'Telephone': 'телефон', 'Vehicle': 'транспорт', 'Car': 'машина', 'Engine': 'двигатель', 'Microwave oven': 'микроволновка', 'Whir': 'гул', 'Animal': 'животное', 'Inside, small room': 'небольшое помещение', 'Inside, large room or hall': 'большое помещение',
+};
+
+export function localizedAudioLabel(label: string, locale: 'ru' | 'en' = 'ru'): string {
+  if (locale === 'en') return label;
+  return AUDIO_LABELS_RU[label] ?? label;
+}
+
+function confidenceWord(score: number): string {
+  if (score >= 0.5) return 'уверенно';
+  if (score >= 0.2) return 'вероятно';
+  if (score >= 0.06) return 'возможно';
+  return 'слабо';
+}
+
+export function formatAudioContentReport(content: AudioContentAnalysis, options: { locale?: 'ru' | 'en' } = {}): string {
+  const locale = options.locale ?? 'ru';
+  const ru = locale === 'ru';
+  const lines: string[] = [];
+  lines.push(ru ? '🎵 ЧТО Я СЛЫШУ (локальная нейросетевая аудиомодель AST AudioSet)' : '🎵 WHAT I HEAR (local AST AudioSet neural audio model)');
+  lines.push(ru
+    ? `Модель слушает настоящий звук записи: ${content.model} (${content.modelFile}, ONNX Runtime, ${content.bundled ? 'встроена в CodesSkal · работает офлайн' : 'локальный кэш'}).`
+    : `The model listens to the real audio: ${content.model} (${content.modelFile}, ONNX Runtime, ${content.bundled ? 'bundled with CodesSkal · offline' : 'local cache'}).`);
+  lines.push(ru
+    ? 'Это слуховое восприятие модели (музыка, инструменты, голоса, звуки и обстановка), а не вычисленные метрики. Названия классов — вероятностная оценка, а не абсолютная истина.'
+    : 'This is the model\'s auditory perception (music, instruments, voices, sounds and ambience), not computed metrics. Class names are probabilistic, not absolute truth.');
+  if (content.overall.length) {
+    const top = content.overall.slice(0, 6).map((label) => `${localizedAudioLabel(label.label, locale)} — ${confidenceWord(label.score)}`).join('; ');
+    lines.push(ru ? `- Общее впечатление: ${top}.` : `- Overall impression: ${top}.`);
+  }
+  if (content.windows.length) {
+    lines.push(ru ? '- По ходу записи:' : '- Across the recording:');
+    for (const window of content.windows) {
+      const labels = window.labels.filter((label) => label.score >= 0.01).slice(0, 4);
+      if (!labels.length) continue;
+      lines.push(`  • ${fmtTime(window.startSec)}–${fmtTime(window.endSec)}: ${labels.map((label) => `${localizedAudioLabel(label.label, locale)} (${confidenceWord(label.score)})`).join(', ')}`);
+    }
+  }
+  const top = content.overall[0]?.label.toLowerCase() ?? '';
+  if (/\bmusic\b|song|singing|instrument|piano|guitar|drum|synthesizer|orchestra|jazz|rock|pop\b|classical/.test(top)) {
+    lines.push(ru
+      ? '- Я слышу музыку: различимы музыкальные классы и, где модель уверена, конкретные инструменты/жанр. Опирайся на этот отклик как на то, что действительно прозвучало.'
+      : '- I hear music: musical classes and, where confident, instruments/genre are recognizable. Treat this as what actually sounded.');
+  } else if (/speech|voice|male speech|female speech|conversation/.test(top)) {
+    lines.push(ru ? '- Я слышу речь/голос; расшифровка речи приведена ниже, если модель речи её распознала.' : '- I hear speech/voice; the speech transcript is below when recognized.');
+  } else if (top && !/silence/.test(top)) {
+    lines.push(ru ? `- Главный звук записи по мнению модели: ${localizedAudioLabel(content.overall[0].label, locale)}.` : `- The dominant sound according to the model: ${content.overall[0].label}.`);
+  }
+  return lines.join('\n');
 }

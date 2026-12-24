@@ -146,7 +146,7 @@ export function PluginsSettings() {
                         <div className="plugin-card-title">
                           <strong>{plugin.name}</strong>
                           <code>v{plugin.version}</code>
-                          <span className={`plugin-source-badge source-${plugin.source}`}>{plugin.source === 'global' ? t('settings.plugins.global') : t('settings.plugins.project')}</span>
+                          <span className={`plugin-source-badge source-${plugin.source}`}>{plugin.source === 'dsh' ? t('settings.plugins.sourceDsh') : plugin.source === 'global' ? t('settings.plugins.global') : t('settings.plugins.project')}</span>
                         </div>
                         <p>{plugin.description}</p>
                       </div>
@@ -163,7 +163,7 @@ export function PluginsSettings() {
                         >
                           <span className="toggle-knob" />
                         </button>
-                        {plugin.source === 'global' && (
+                        {plugin.source === 'global' && plugin.format !== 'cordis' && (
                           <button type="button" className="icon-btn icon-btn-sm" onClick={() => void remove(plugin)} disabled={busy} aria-label={t('settings.plugins.remove')} title={t('settings.plugins.remove')}>
                             <Trash2 size={15} />
                           </button>
@@ -174,6 +174,7 @@ export function PluginsSettings() {
                       <span><BookOpenCheck size={13} /> {plugin.skills} {t('settings.plugins.skills')}</span>
                       <span><Terminal size={13} /> {plugin.commands} {t('settings.plugins.commands')}</span>
                       <span><Puzzle size={13} /> {plugin.modes} {t('settings.plugins.modes')}</span>
+                      {(plugin.format === 'cordis' || (plugin.tools?.length ?? 0) > 0) && <span><Plug size={13} /> {plugin.tools?.length ?? 0} {t('settings.plugins.tools')}</span>}
                       <span><Webhook size={13} /> {Object.values(plugin.hooks).flat().length} {t('settings.plugins.hooks')}</span>
                       {plugin.mcpServers.length > 0 && <span><Plug size={13} /> MCP: {plugin.mcpServers.join(', ')}</span>}
                     </div>
@@ -189,6 +190,9 @@ export function PluginsSettings() {
                           <dt>ID</dt><dd><code>{plugin.id}</code></dd>
                           {plugin.author && <><dt>{locale === 'en' ? 'Author' : 'Автор'}</dt><dd>{plugin.author}</dd></>}
                           <dt>{locale === 'en' ? 'Manifest' : 'Манифест'}</dt><dd>{plugin.hasManifest ? <><Check size={13} /> plugin.json</> : (locale === 'en' ? 'auto-detected folder' : 'папка распознана автоматически')}</dd>
+                          {plugin.format === 'cordis' && <><dt>{locale === 'en' ? 'Format' : 'Формат'}</dt><dd>{locale === 'en' ? 'Cordis / DSH bundle' : 'Cordis / DSH-бандл'} ({plugin.profile || 'dsh'})</dd></>}
+                          {(plugin.format === 'cordis' || (plugin.tools?.length ?? 0) > 0) && <><dt>{locale === 'en' ? 'Tools' : 'Инструменты'}</dt><dd>{(plugin.tools?.length ?? 0) ? plugin.tools!.map((name) => <code key={name}>{name}</code>) : '—'}</dd></>}
+                          {plugin.error && <><dt>{locale === 'en' ? 'Load note' : 'Загрузка'}</dt><dd>{plugin.error}</dd></>}
                           <dt>{locale === 'en' ? 'Hooks' : 'Хуки'}</dt>
                           <dd>{Object.keys(plugin.hooks).length ? Object.entries(plugin.hooks).map(([event, cmds]) => <div key={event}><code>{event}</code>: {cmds.map((c) => c.replace(/^__PLUGIN_DIR__=.*?;\s*/, '')).join(' · ')}</div>) : t('settings.plugins.hooksNone')}</dd>
                         </dl>
@@ -247,7 +251,7 @@ export function PluginsSettings() {
                 <div className="asset-row" key={`${skill.source}_${skill.name}`}>
                   <span className="asset-icon"><BookOpenCheck size={15} /></span>
                   <div className="asset-text"><strong>{skill.name}</strong><p>{skill.description}</p></div>
-                  <span className="asset-source">{skill.source}</span>
+                    <span className="asset-source" title={skill.path}>{skill.origin || skill.source}</span>
                 </div>
               ))}
             </div>
@@ -324,7 +328,9 @@ export function PluginsSettings() {
 skills/<name>/SKILL.md      commands/<name>.md
 modes/<name>.json           mcp.json  ·  hooks.json
 INSTRUCTIONS.md`}</pre>
-          <p className="settings-note">{locale === 'en' ? 'Hook commands run from the plugin folder; stdin receives the event JSON, stdout is added to the model context. Start from the bundled example, then copy the folder and edit it.' : 'Команды хуков запускаются из папки плагина, получают JSON события в stdin, а их stdout добавляется в контекст модели. Начните с примера в комплекте, скопируйте папку и измените под себя.'}</p>
+          <p className="settings-note">{locale === 'en'
+            ? 'CodesSkal loads its own plugin.json plugins, Claude Code plugins, and Cordis/DSH bundles from ~/.dsh/profiles/* (tool-oriented bundles such as read-audio or MusiCa run through the built-in Cordis host). Skills are discovered automatically in ~/.agents/skills, ~/.claude/skills, ~/.codex/skills and ~/.codeskal/skills as well as their project counterparts. Hook commands run from the plugin folder; stdin receives the event JSON, stdout is added to the model context.'
+            : 'CodesSkal загружает собственные плагины с plugin.json, плагины Claude Code и Cordis/DSH-бандлы из ~/.dsh/profiles/* (инструментальные бандлы вроде read-audio или MusiCa исполняются встроенным Cordis-хостом). Навыки автоматически находятся в ~/.agents/skills, ~/.claude/skills, ~/.codex/skills и ~/.codeskal/skills, а также в одноимённых папках проекта. Команды хуков запускаются из папки плагина, получают JSON события в stdin, а их stdout добавляется в контекст модели.'}</p>
         </div>
       </section>
     </div>

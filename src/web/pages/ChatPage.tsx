@@ -9,6 +9,7 @@ import { MessageView, StreamingMessage } from '../components/MessageView';
 import { Composer } from '../components/Composer';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { RightPanel } from '../components/RightPanel';
+import { WorkspacePicker } from '../components/WorkspacePicker';
 import { LogoMark } from '../components/Logo';
 import { ToolCard } from '../components/ToolCard';
 import { Markdown as LazyMarkdown } from '../components/LazyMarkdown';
@@ -216,6 +217,9 @@ export function ChatPage() {
             </div>
           ) : !hasConversation ? (
             <div className="empty-hero">
+              <div className="hero-workspace-row">
+                <WorkspacePicker variant="hero" />
+              </div>
               <h2 className="hero-title">
                 {t('chat.emptyTitle1')} {t('chat.emptyTitleEm')}?
               </h2>

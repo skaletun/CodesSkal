@@ -33,7 +33,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.4.1';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -400,7 +400,7 @@ export function createApp(options: CreateAppOptions = {}) {
       cwd,
       modes: ctx.modes,
       commands: ctx.commands,
-      skills: ctx.skills.map((s) => ({ name: s.name, description: s.description, source: s.source, path: s.path })),
+    skills: ctx.skills.map((s) => ({ name: s.name, description: s.description, source: s.source, origin: s.origin, path: s.path })),
       plugins: ctx.plugins,
       instructions: ctx.instructions.map((b) => b.split('\n')[0]?.replace(/^###\s*/, '') ?? ''),
       mcpServers: ctx.mcpServers,
@@ -770,6 +770,83 @@ export function createApp(options: CreateAppOptions = {}) {
       truncated: stat.size > maxBytes,
       content: binary ? '' : buf.toString('utf8'),
     });
+  });
+
+  // Workspace file mentions for the composer's "@" picker. Returns ranked real files
+  // (path, size, mime, attachment kind); the client attaches the chosen file directly.
+  const mentionIndexCache = new Map<string, { at: number; files: Array<{ path: string; name: string; absolute: string; size: number; mimeType: string; kind: 'image' | 'audio' | 'video' | 'file' }> }>();
+  app.get('/api/fs/mentions', (req, res) => {
+    const cwd = assertDirectory(typeof req.query.cwd === 'string' && req.query.cwd ? req.query.cwd : process.cwd());
+    const query = (typeof req.query.q === 'string' ? req.query.q : '').trim().toLowerCase();
+    const limit = Math.min(40, Math.max(1, Math.trunc(Number(req.query.limit) || 18)));
+    const started = Date.now();
+    const cached = mentionIndexCache.get(cwd);
+    let files = cached && started - cached.at < 2000 ? cached.files : undefined;
+    if (!files) {
+      files = [];
+      const skip = new Set([...IGNORED_DIRS, '.codeskal', '.codeskal-uploads', '.vite', '.DS_Store']);
+      let visited = 0;
+      const cap = 9000;
+      const visit = (dir: string, depth: number) => {
+        if (visited >= cap || files!.length >= 3500 || depth > 9) return;
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        entries.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+        for (const entry of entries) {
+          if (visited >= cap || files!.length >= 3500) break;
+          visited++;
+          const abs = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (!skip.has(entry.name)) visit(abs, depth + 1);
+          } else if (entry.isFile()) {
+            let size = 0;
+            try { size = fs.statSync(abs).size; } catch { continue; }
+            const mimeType = mimeForExtension(abs);
+            files!.push({ path: toPosix(path.relative(cwd, abs)), name: entry.name, absolute: abs, size, mimeType, kind: kindForMime(mimeType, abs) });
+          }
+        }
+      };
+      visit(cwd, 0);
+      mentionIndexCache.set(cwd, { at: Date.now(), files });
+    }
+    const tokens = query.split(/\s+/).filter(Boolean);
+    const scored: Array<{ file: (typeof files)[number]; score: number }> = [];
+    for (const file of files) {
+      const lowerName = file.name.toLowerCase();
+      const lowerPath = file.path.toLowerCase();
+      const depth = file.path.split('/').length;
+      let score = 0;
+      if (!query) {
+        score = 50 - depth * 5 - Math.min(12, file.path.length / 14);
+      } else if (lowerName === query || lowerName.replace(/\.[^.]+$/, '') === query) {
+        score = 190;
+      } else if (lowerName.startsWith(query)) {
+        score = 130;
+      } else if (lowerName.includes(query)) {
+        score = 95;
+      } else if (lowerPath.includes(query)) {
+        score = 70;
+      } else {
+        let cursor = 0;
+        let matched = true;
+        for (const ch of query.replace(/\s+/g, '')) {
+          cursor = lowerName.indexOf(ch, cursor);
+          if (cursor < 0) { matched = false; break; }
+          cursor++;
+        }
+        if (matched) score = 38;
+        else if (tokens.length > 1 && tokens.every((token) => lowerPath.includes(token))) score = 50;
+        else continue;
+      }
+      score -= Math.min(22, depth * 1.6 + lowerPath.length / 28);
+      scored.push({ file, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.file.path.length - b.file.path.length);
+    res.json({ query, cwd, items: scored.slice(0, limit).map((entry) => entry.file), scanned: files.length });
   });
 
   app.get('/api/media', (req, res) => {

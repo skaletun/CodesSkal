@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowUp,
+  AtSign,
   AudioLines,
   Check,
   ChevronDown,
@@ -23,7 +24,7 @@ import type { Attachment } from '../../core/types';
 import type { Session } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
-import { postJson, uploadAttachment } from '../lib/api';
+import { getJson, postJson, uploadAttachment } from '../lib/api';
 import { basename, formatBytes, formatTokens } from '../lib/format';
 import { modeIcon } from './ModeControl';
 
@@ -37,6 +38,24 @@ interface SlashItem {
 }
 
 const MAX_UPLOAD = 256 * 1024 * 1024;
+
+interface MentionItem {
+  path: string;
+  name: string;
+  absolute: string;
+  size: number;
+  mimeType: string;
+  kind: Attachment['kind'];
+}
+
+/** Find an unfinished "@query" token immediately before the caret. */
+function detectMention(value: string, caret: number): { query: string; start: number; end: number } | null {
+  const before = value.slice(0, caret);
+  const match = /(?:^|[\s(])@([^\s@]*)$/.exec(before);
+  if (!match) return null;
+  const query = match[1];
+  return { query, start: caret - query.length - 1, end: caret };
+}
 
 function attachmentIcon(kind: Attachment['kind']): LucideIcon {
   if (kind === 'image') return ImageIcon;
@@ -82,11 +101,17 @@ export function Composer() {
   const [slashIndex, setSlashIndex] = useState(0);
   const [customModel, setCustomModel] = useState('');
   const [compacting, setCompacting] = useState(false);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionLoading, setMentionLoading] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modelPopoverRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const dragDepth = useRef(0);
+  const mentionRangeRef = useRef<{ start: number; end: number } | null>(null);
 
   const cwd = session?.cwd || workspaces?.current || '';
   const profile = config?.profiles[selectedProfile] || config?.profiles[config?.provider || ''];
@@ -104,7 +129,38 @@ export function Composer() {
     }
     setAttachments([]);
     setPopover(null);
+    setMentionOpen(false);
+    setMentionItems([]);
+    mentionRangeRef.current = null;
   }, [activeSessionId]);
+
+  // "@" file picker: ranked workspace files from the server, debounced while typing.
+  useEffect(() => {
+    if (!mentionOpen || !cwd) {
+      setMentionItems([]);
+      setMentionLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setMentionLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await getJson<{ items: MentionItem[] }>(`/api/fs/mentions?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(mentionQuery)}&limit=18`);
+        if (!cancelled) {
+          setMentionItems(res.items);
+          setMentionIndex(0);
+        }
+      } catch {
+        if (!cancelled) setMentionItems([]);
+      } finally {
+        if (!cancelled) setMentionLoading(false);
+      }
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mentionOpen, mentionQuery, cwd]);
   useEffect(() => {
     try {
       if (text) window.sessionStorage.setItem(draftKey, text);
@@ -155,6 +211,10 @@ export function Composer() {
     setText('');
     setAttachments([]);
     setPopover(null);
+    setMentionOpen(false);
+    setMentionItems([]);
+    setMentionQuery('');
+    mentionRangeRef.current = null;
   };
 
   const runCompact = async () => {
@@ -245,8 +305,56 @@ export function Composer() {
     }
   };
 
+  /**
+   * Turn the active @query token into a real file attachment. The file is not uploaded or copied:
+   * the message carries its absolute path, and the agent inlines text/code content or routes
+   * images/audio/video to the vision/audio/video tools exactly as for a paperclip attachment.
+   */
+  const selectMention = (item: MentionItem) => {
+    const range = mentionRangeRef.current;
+    const start = range?.start ?? Math.max(0, text.length);
+    const end = range?.end ?? text.length;
+    const before = text.slice(0, start);
+    let after = text.slice(end);
+    if (after && !/^\s/.test(after) && !/\s$/.test(before)) after = ` ${after}`;
+    const next = `${before}${after}`;
+    setText(next);
+    setMentionOpen(false);
+    setMentionItems([]);
+    mentionRangeRef.current = null;
+    setAttachments((prev) => (prev.some((attachment) => attachment.path === item.absolute)
+      ? prev
+      : [...prev, { id: `mention_${Date.now()}_${item.path.replace(/[^a-zA-Z0-9]/g, '').slice(-24)}`, name: item.name, path: item.absolute, kind: item.kind, mimeType: item.mimeType, size: item.size }]));
+    const caret = before.length;
+    window.setTimeout(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(caret, caret);
+    }, 0);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
+    if (mentionOpen) {
+      if (mentionItems.length > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        event.preventDefault();
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        setMentionIndex((i) => (i + delta + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      if (mentionItems.length > 0 && (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey))) {
+        event.preventDefault();
+        selectMention(mentionItems[Math.min(mentionIndex, mentionItems.length - 1)]);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMentionOpen(false);
+        mentionRangeRef.current = null;
+        return;
+      }
+    }
     if (slashOpen) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -322,6 +430,43 @@ export function Composer() {
         onDragLeave={(event) => { event.preventDefault(); dragDepth.current = Math.max(0, dragDepth.current - 1); if (dragDepth.current === 0) setDragOver(false); }}
         onDrop={(event) => { event.preventDefault(); dragDepth.current = 0; setDragOver(false); if (event.dataTransfer.files?.length) void handleFiles(event.dataTransfer.files); }}
       >
+        {mentionOpen && (
+          <div className="mention-menu slash-menu popover-card" role="listbox" aria-label={locale === 'en' ? 'Attach file from project' : 'Прикрепить файл из проекта'}>
+            <div className="popover-title">
+              <AtSign size={13} />
+              <span>{locale === 'en' ? 'Attach file from project' : 'Прикрепить файл из проекта'}</span>
+              <span className="popover-title-hint">{mentionLoading ? '…' : cwd ? basename(cwd) : ''}</span>
+            </div>
+            <div className="slash-list mention-list">
+              {mentionItems.map((item, index) => {
+                const Icon = attachmentIcon(item.kind);
+                return (
+                  <button
+                    type="button"
+                    key={item.path}
+                    role="option"
+                    aria-selected={index === mentionIndex}
+                    className={`slash-item mention-item ${index === mentionIndex ? 'is-active' : ''}`}
+                    onMouseEnter={() => setMentionIndex(index)}
+                    onMouseDown={(event) => { event.preventDefault(); selectMention(item); }}
+                  >
+                    <span className="slash-item-icon"><Icon size={14} /></span>
+                    <span className="mention-file">
+                      <span className="mention-file-name">{item.name}</span>
+                      <span className="mention-file-path">{item.path}</span>
+                    </span>
+                    <span className="mention-file-size">{formatBytes(item.size)}</span>
+                  </button>
+                );
+              })}
+              {!mentionLoading && mentionItems.length === 0 && (
+                <div className="mention-empty">
+                  {mentionQuery ? (locale === 'en' ? `No files match “${mentionQuery}”` : `Файлы по запросу «${mentionQuery}» не найдены`) : (locale === 'en' ? 'Start typing a file name…' : 'Начните вводить имя файла…')}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
         {slashOpen && (
           <div className="slash-menu popover-card" role="listbox" aria-label={t('chat.slashTitle')}>
             <div className="popover-title">
@@ -473,10 +618,25 @@ export function Composer() {
           ref={textareaRef}
           className="composer-input"
           value={text}
-          onChange={(event) => { setText(event.target.value); setSlashFocused(true); }}
+          onChange={(event) => {
+            const next = event.target.value;
+            setText(next);
+            setSlashFocused(true);
+            const caret = event.target.selectionStart ?? next.length;
+            const token = detectMention(next, caret);
+            if (token) {
+              mentionRangeRef.current = { start: token.start, end: token.end };
+              setMentionQuery(token.query);
+              setMentionOpen(true);
+              if (token.query !== mentionQuery) setMentionIndex(0);
+            } else {
+              setMentionOpen(false);
+              mentionRangeRef.current = null;
+            }
+          }}
           onKeyDown={onKeyDown}
           onFocus={() => setSlashFocused(true)}
-          onBlur={() => window.setTimeout(() => setSlashFocused(false), 140)}
+          onBlur={() => window.setTimeout(() => { setSlashFocused(false); setMentionOpen(false); }, 140)}
           placeholder={streaming ? t('chat.placeholderBusy') : t('chat.placeholder')}
           rows={1}
           aria-label={t('chat.placeholder')}

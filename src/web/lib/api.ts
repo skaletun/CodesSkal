@@ -90,7 +90,7 @@ export interface ContextResponse {
   cwd: string;
   modes: ModeDefinition[];
   commands: LoadedContext['commands'];
-  skills: Array<{ name: string; description: string; source: string; path: string }>;
+  skills: Array<{ name: string; description: string; source: string; origin?: string; path: string }>;
   plugins: PluginManifest[];
   instructions: string[];
   mcpServers: Record<string, { command: string; args?: string[]; env?: Record<string, string>; enabled?: boolean; description?: string }>;
