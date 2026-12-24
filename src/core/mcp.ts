@@ -131,7 +131,7 @@ abstract class McpClientBase {
           {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: 'CodesSkal', version: '0.2.1' },
+            clientInfo: { name: 'CodesSkal', version: '0.3.0' },
           },
           15_000,
         );

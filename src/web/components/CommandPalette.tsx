@@ -13,6 +13,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Store,
   SunMoon,
   type LucideIcon,
 } from 'lucide-react';
@@ -80,6 +81,11 @@ export function CommandPalette() {
       id: 'action:skaldeep', group: gActions, label: t('palette.openSkalDeep'), hint: 'SkalDeep', icon: AudioWaveform,
       keywords: 'computer use компьютер skaldeep',
       run: () => { navigate('/skaldeep'); close(); },
+    });
+    all.push({
+      id: 'action:marketplace', group: gActions, label: t('nav.marketplace'), hint: 'MCP · Skills · Plugins', icon: Store,
+      keywords: 'marketplace маркетплейс mcp skills plugins плагины навыки каталог store',
+      run: () => { navigate('/marketplace'); close(); },
     });
     all.push({
       id: 'action:theme', group: gActions, label: t('palette.toggleTheme'), hint: t(`settings.theme.${THEME_ORDER[(THEME_ORDER.indexOf(prefs.theme) + 1) % THEME_ORDER.length]}`), icon: SunMoon,

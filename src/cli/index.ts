@@ -20,8 +20,10 @@ import { probeComputer } from '../core/computer.js';
 import { getGitDiff, getGitStatus } from '../core/git.js';
 import { writeFileAtomic, safeJsonParse, nowIso, truncate } from '../core/util.js';
 import { makePalette, TerminalRenderer, printApproval, toolHint, type Palette } from './ui.js';
+import { MarketplaceService } from '../core/marketplace.js';
+import type { MarketplaceItem } from '../core/marketplace-types.js';
 
-const VERSION = '0.2.1';
+const VERSION = '0.3.0';
 
 function makeColors(argv: string[] = process.argv): Palette {
   const enabled = !!process.stdout.isTTY && !process.env.NO_COLOR && !argv.includes('--no-color');
@@ -45,6 +47,7 @@ ${b('ИСПОЛЬЗОВАНИЕ')}
   codeskal config [get|set|path]   Настройки CodesSkal
   codeskal sessions [list|show|export|fork|delete]
   codeskal plugin [list|add|enable|disable|remove|example]
+  codeskal marketplace [search|list|install|remove|installed]  Каталог MCP, навыков и плагинов
 
 ${b('RUN')}
   -C, --cwd <dir>        Рабочая папка (по умолчанию текущая)
@@ -1035,6 +1038,88 @@ async function runServe(argv: string[], c: Palette): Promise<number> {
   return 0;
 }
 
+async function runMarketplaceCommand(argv: string[], c: Palette): Promise<number> {
+  const sub = (argv[0] || 'list').toLowerCase();
+  const service = new MarketplaceService();
+  const usage = () => {
+    output.write(`${c.bold('Маркетплейс CodesSkal')}\n\n`);
+    output.write('  codeskal marketplace list mcp|skill|plugin [поиск]     Обзор каталога\n');
+    output.write('  codeskal marketplace search mcp|skill|plugin <запрос>  Поиск\n');
+    output.write('  codeskal marketplace install <itemId> [--method <id>] [--env KEY=VALUE] [--header Name=Value]\n');
+    output.write('  codeskal marketplace installed                        Установленные элементы\n');
+    output.write('  codeskal marketplace remove <itemId>                 Удалить установленное\n\n');
+    output.write(c.dim('Источники: Official MCP Registry, Anthropic Skills, OpenAI Skills, Superpowers, Vercel Skills, Claude Plugins Official/Community.\n'));
+  };
+  try {
+    if (sub === 'list' || sub === 'search') {
+      const kindRaw = (argv[1] || 'mcp').toLowerCase();
+      const kind = kindRaw === 'mcp' ? 'mcp' : kindRaw === 'skill' || kindRaw === 'skills' ? 'skill' : kindRaw === 'plugin' || kindRaw === 'plugins' ? 'plugin' : undefined;
+      if (!kind) { usage(); return 1; }
+      const q = argv.slice(2).filter((arg) => !arg.startsWith('--')).join(' ').trim();
+      let items: MarketplaceItem[] = [];
+      let total = 0;
+      if (kind === 'mcp') {
+        const page = await service.browseMcp({ q, all: Boolean(q || sub === 'search'), limit: 12 });
+        items = page.items; total = page.total;
+      } else if (kind === 'skill') {
+        const page = await service.browseSkills({ q });
+        items = page.items.slice(0, 20); total = page.total;
+      } else {
+        const page = await service.browsePlugins({ q, limit: 12 });
+        items = page.items; total = page.total;
+      }
+      output.write(`${c.bold(kind === 'mcp' ? 'MCP Registry' : kind === 'skill' ? 'Открытые навыки' : 'Плагины Claude Code')}${q ? ` · «${q}»` : ''} · найдено: ${total}\n\n`);
+      if (!items.length) output.write(c.dim('Ничего не найдено.\n'));
+      for (const item of items) {
+        const installed = item.installed ? c.green(' ✓ установлено') : '';
+        output.write(`${c.lime('◆')} ${c.bold(item.title || item.name)}${installed}\n`);
+        output.write(`   ${c.dim(item.description.split('\n')[0].slice(0, 150))}\n`);
+        output.write(`   ${c.dim(`${item.id} · ${item.source}${item.kind === 'mcp' ? ` · v${item.version}` : ''}`)}\n`);
+      }
+      if (total > items.length) output.write(c.dim(`\n…и ещё ${total - items.length}. Используйте поиск, чтобы уточнить запрос.\n`));
+      output.write(c.dim('\nУстановка: codeskal marketplace install <itemId> [--method <id>] [--env KEY=VALUE]\n'));
+      return 0;
+    }
+    if (sub === 'install') {
+      const itemId = argv[1];
+      if (!itemId || itemId.startsWith('--')) { usage(); return 1; }
+      let methodId: string | undefined;
+      const env: Record<string, string> = {};
+      const headers: Record<string, string> = {};
+      for (let i = 2; i < argv.length; i++) {
+        const arg = argv[i];
+        if (arg === '--method') methodId = argv[++i];
+        else if (arg === '--env') { const pair = argv[++i] || ''; const eq = pair.indexOf('='); if (eq > 0) env[pair.slice(0, eq)] = pair.slice(eq + 1); }
+        else if (arg === '--header') { const pair = argv[++i] || ''; const eq = pair.indexOf('='); if (eq > 0) headers[pair.slice(0, eq)] = pair.slice(eq + 1); }
+      }
+      const result = await service.install(itemId, { methodId, values: { env, headers } });
+      output.write(`${c.green('✓')} Установлено: ${c.bold(result.record.name)} (${result.record.kind})\n`);
+      output.write(`  ID: ${result.record.installId}${result.record.version ? ` · версия ${result.record.version}` : ''}\n`);
+      for (const warning of result.warnings ?? []) output.write(c.yellow(`  ! ${warning}\n`));
+      if (result.record.kind === 'mcp') output.write(c.dim('  Настройки MCP: codeskal serve → MCP-серверы или config.json → mcpServers.\n'));
+      return 0;
+    }
+    if (sub === 'remove' || sub === 'uninstall') {
+      const itemId = argv[1];
+      if (!itemId) { usage(); return 1; }
+      await service.uninstall(itemId);
+      output.write(`${c.green('✓')} Удалено: ${itemId}\n`);
+      return 0;
+    }
+    if (sub === 'installed' || sub === 'list-installed') {
+      const records = await service.listInstalled();
+      if (!records.length) output.write(c.dim('Из маркетплейса пока ничего не установлено.\n'));
+      for (const record of records) output.write(`${c.lime('◆')} ${c.bold(record.name)} ${c.dim(`[${record.kind}] ${record.itemId} → ${record.installId}${record.version ? ` · v${record.version}` : ''}`)}\n`);
+      return 0;
+    }
+    usage();
+    return sub === 'help' || sub === '--help' || sub === '-h' ? 0 : 1;
+  } catch (error) {
+    output.write(c.red(`Маркетплейс: ${errorText(error)}\n`));
+    return 1;
+  }
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const c = makeColors(argv);
@@ -1058,6 +1143,7 @@ async function main(): Promise<void> {
   else if (first === 'config') code = runConfigCommand(argv.slice(1), c);
   else if (first === 'sessions') code = runSessionsCommand(argv.slice(1), c);
   else if (first === 'plugin' || first === 'plugins') code = runPluginCommand(argv.slice(1), c);
+  else if (first === 'marketplace' || first === 'market' || first === 'mkt') code = await runMarketplaceCommand(argv.slice(1), c);
   else if (first === 'skaldeep' || first === 'deep') code = await runSkalDeepCli(argv.slice(1), c);
   else if (first.startsWith('-')) code = await runChat(argv);
   else code = await runOneShot(argv); // shorthand: codeskal "задача"

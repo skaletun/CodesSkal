@@ -226,7 +226,24 @@ function readMcpConfigs(root: string, fallback?: Record<string, McpServerConfig>
     const parsed = safeJsonParse<{ mcpServers?: Record<string, McpServerConfig> } | Record<string, McpServerConfig>>(raw, {});
     const servers = ('mcpServers' in parsed && parsed.mcpServers) ? parsed.mcpServers : (parsed as Record<string, McpServerConfig>);
     for (const [id, cfg] of Object.entries(servers)) {
-      if (cfg && typeof cfg === 'object' && typeof cfg.command === 'string') out[id] = cfg;
+      if (!cfg || typeof cfg !== 'object') continue;
+      const raw = cfg as McpServerConfig & { type?: string };
+      if (typeof raw.command === 'string' && raw.command.trim()) {
+        out[id] = { ...raw, transport: raw.transport === 'sse' ? 'sse' : raw.transport === 'streamable-http' ? 'streamable-http' : 'stdio' };
+      } else if (typeof raw.url === 'string' && raw.url.trim()) {
+        // Claude Code plugins use {type:"http"|"sse", url, headers} in .mcp.json; map them to CodesSkal transports.
+        const kind = String(raw.transport ?? raw.type ?? '').toLowerCase();
+        const headers = raw.headers && typeof raw.headers === 'object'
+          ? Object.fromEntries(Object.entries(raw.headers).map(([key, value]) => [key, String(value)]))
+          : undefined;
+        out[id] = {
+          transport: kind === 'sse' ? 'sse' : 'streamable-http',
+          url: raw.url,
+          ...(headers && Object.keys(headers).length ? { headers } : {}),
+          enabled: raw.enabled !== false,
+          ...(raw.description ? { description: String(raw.description) } : {}),
+        };
+      }
     }
   }
   if (fallback) Object.assign(out, fallback);
@@ -338,6 +355,8 @@ function runHookCommand(
         CODESKAL_EVENT: event,
         CODESKAL_CWD: cwd,
         CODESKAL_PAYLOAD: JSON.stringify(payload),
+        CODESKAL_PLUGIN_ROOT: runCwd,
+        CLAUDE_PLUGIN_ROOT: runCwd,
       },
       windowsHide: true,
     });

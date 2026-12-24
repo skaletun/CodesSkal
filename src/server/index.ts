@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createApp, createRuntime, APP_VERSION, type AppRuntime } from './app.js';
 import type { CreateRuntimeOptions } from './context.js';
 import { attachPtyWebSocket } from './pty-socket.js';
+export { MarketplaceService } from '../core/marketplace.js';
 
 export interface StartServerOptions {
   port?: number;

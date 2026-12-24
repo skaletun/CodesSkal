@@ -33,7 +33,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.3.0';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -907,6 +907,96 @@ export function createApp(options: CreateAppOptions = {}) {
     const result = await runShellCommand(command, { cwd, timeoutMs: timeout, maxOutput: 120_000 });
     res.json({ ...result, command, cwd });
   }));
+
+  // -------------------------------------------------------------------------
+  // Marketplace: official MCP Registry, open skill repositories, Claude plugin catalogs
+  // -------------------------------------------------------------------------
+  const marketplaceValue = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
+  app.get('/api/marketplace/mcp', asyncRoute(async (req, res) => {
+    try {
+      const page = await runtime.marketplace.browseMcp({
+        q: marketplaceValue(req.query.q),
+        cursor: marketplaceValue(req.query.cursor),
+        limit: Number(req.query.limit) || undefined,
+        category: marketplaceValue(req.query.category),
+        installedOnly: req.query.installed === '1' || req.query.installed === 'true',
+        all: req.query.all === '1' || req.query.all === 'true',
+      });
+      res.json(page);
+    } catch (error) {
+      throw new HttpError(502, errorMessage(error));
+    }
+  }));
+
+  app.get('/api/marketplace/skills', asyncRoute(async (req, res) => {
+    try {
+      const page = await runtime.marketplace.browseSkills({
+        q: marketplaceValue(req.query.q),
+        category: marketplaceValue(req.query.category),
+        installedOnly: req.query.installed === '1' || req.query.installed === 'true',
+      });
+      res.json(page);
+    } catch (error) {
+      throw new HttpError(502, errorMessage(error));
+    }
+  }));
+
+  app.get('/api/marketplace/plugins', asyncRoute(async (req, res) => {
+    try {
+      const page = await runtime.marketplace.browsePlugins({
+        q: marketplaceValue(req.query.q),
+        category: marketplaceValue(req.query.category),
+        page: Number(req.query.page) || undefined,
+        limit: Number(req.query.limit) || undefined,
+        installedOnly: req.query.installed === '1' || req.query.installed === 'true',
+      });
+      res.json(page);
+    } catch (error) {
+      throw new HttpError(502, errorMessage(error));
+    }
+  }));
+
+  app.get('/api/marketplace/installed', asyncRoute(async (_req, res) => {
+    res.json({ installed: await runtime.marketplace.listInstalled() });
+  }));
+
+  app.post('/api/marketplace/install', asyncRoute(async (req, res) => {
+    const body = (req.body ?? {}) as { itemId?: string; methodId?: string; values?: { env?: unknown; headers?: unknown } };
+    const itemId = String(body.itemId ?? '').trim();
+    if (!itemId) throw new HttpError(400, 'Не указан элемент маркетплейса.');
+    const cleanMap = (value: unknown): Record<string, string> | undefined => value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, val]) => [key, String(val ?? '')]))
+      : undefined;
+    try {
+      const result = await runtime.marketplace.install(itemId, {
+        methodId: typeof body.methodId === 'string' ? body.methodId : undefined,
+        values: { env: cleanMap(body.values?.env), headers: cleanMap(body.values?.headers) },
+      });
+      runtime.reloadConfig();
+      res.status(201).json(result);
+    } catch (error) {
+      throw new HttpError(422, errorMessage(error));
+    }
+  }));
+
+  app.post('/api/marketplace/uninstall', asyncRoute(async (req, res) => {
+    const itemId = String((req.body as { itemId?: string } | undefined)?.itemId ?? '').trim();
+    if (!itemId) throw new HttpError(400, 'Не указан элемент маркетплейса.');
+    try {
+      const result = await runtime.marketplace.uninstall(itemId);
+      runtime.reloadConfig();
+      res.json(result);
+    } catch (error) {
+      throw new HttpError(422, errorMessage(error));
+    }
+  }));
+
+  app.post('/api/marketplace/refresh', (req, res) => {
+    const kindRaw = (req.body as { kind?: string } | undefined)?.kind;
+    const kind = kindRaw === 'mcp' || kindRaw === 'skill' || kindRaw === 'plugin' || kindRaw === 'all' ? kindRaw : 'all';
+    runtime.marketplace.clearCache(kind);
+    res.json({ ok: true, kind });
+  });
 
   // -------------------------------------------------------------------------
   // Plugins and MCP inspection

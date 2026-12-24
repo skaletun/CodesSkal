@@ -1,4 +1,4 @@
-# CodesSkal 0.2.1
+# CodesSkal 0.3.0
 
 **Локальный ИИ-агент для разработки — веб-студия, CLI и нативное приложение.** CodesSkal читает и правит код, запускает команды в настоящем PTY-терминале, работает с Git, MCP, плагинами, субагентами и медиа. SkalDeep управляет компьютером по живому потоку кадров и остаётся в режиме наблюдения после завершения этапа.
 
@@ -8,6 +8,7 @@
 
 ## Что нового
 
+- **Маркетплейс из открытых источников**: отдельная страница «Маркетплейс» с тремя каталогами — **MCP-серверы** из официального реестра MCP Registry, **навыки** из публичных репозиториев Anthropic, OpenAI, Superpowers и Vercel, **плагины** из официального и общественного каталогов Claude Code. Поиск, категории, фильтр установленных, карточка с описанием, установка/обновление/удаление в один клик и CLI `codeskal marketplace`.
 - **Настоящий PTY-терминал** в студии: `xterm.js` + `node-pty` + WebSocket, интерактивные `vim`, `top`, REPL, изменение размера, несколько клиентов на одну сессию. Это уже не «консоль после завершения».
 - **Непрерывный SkalDeep**: фоновый поток кадров экрана (1–10 к/с), живой предпросмотр в студии, статус **«Наблюдает»** после `finish`, новая цель/подсказка без перезапуска, плавный останов. В Electron — прозрачный click-through оверлей поверх всего рабочего стола: указатель, кольца клика, линии перетаскивания, подписи действий и субтитры.
 - **Автоматическое сжатие контекста**: при приближении к порогу агент суммирует старые ходы в структурированное резюме (цель, решения, файлы, проверки, следующие шаги) и продолжает с ними. Полная история остаётся в SQLite; в чате есть баннер с раскрываемым резюме. Порог и бюджет настраиваются.
@@ -15,7 +16,7 @@
 - **MCP: stdio + Streamable HTTP + legacy HTTP+SSE**, Bearer-токен или `${ENV_VAR}`, произвольные заголовки, OAuth 2.1 с discovery метаданных, PKCE, динамической регистрацией клиента и автоматическим refresh токена.
 - **Плагины стали глубже**: кроме `session.start` / `user.prompt` работают перехватчики `tool.before` (переписать аргументы или заблокировать вызов), `tool.after` (переписать/дополнить результат), `assistant.response` (переписать финальный ответ) и `session.end`.
 - **Полноценные установщики**: Windows NSIS + portable, Linux AppImage + `.deb`, macOS `.dmg` + `.zip` (CI). Приложение самодостаточно: сервер внутри Electron запускается тем же бинарём в режиме `ELECTRON_RUN_AS_NODE`, системный Node.js не требуется. Проверено на Windows с полностью удалённым из `PATH` Node.js.
-- **Реальный редизайн и оптимизация**: новая нейтральная палитра, сдержанный акцент, «командная колода» подсказок вместо маркетингового баннера, переработанные сайдбар, чат, настройки и SkalDeep. Начальный JS-бандл уменьшен примерно на 45% в gzip, тяжёлые модули (xterm, Markdown, подсветка синтаксиса, настройки, SkalDeep) загружаются по требованию.
+- **Реальный редизайн и оптимизация**: новая нейтральная палитра, сдержанный акцент, «командная колода» подсказок вместо маркетингового баннера, переработанные сайдбар, чат, настройки и SkalDeep. Начальный JS-бандл уменьшен примерно на 43% в gzip, тяжёлые модули (xterm, Markdown, подсветка синтаксиса, настройки, SkalDeep) загружаются по требованию.
 
 ## Скриншоты
 
@@ -28,6 +29,8 @@
 | ![Настройки](docs/screenshots/07-settings-appearance.png) Внешний вид | ![Бумажная тема](docs/screenshots/08-settings-paper.png) Тема «Бумага» |
 | ![Electron](docs/screenshots/19-desktop-packaged.png) Упакованный CodesSkal (без Node.js в PATH) | ![Mobile](docs/screenshots/16-mobile-hero.png) Мобильный экран |
 | ![Проверка моделей провайдера](docs/screenshots/09b-provider-discovery.png) Автоматическая проверка моделей провайдера | ![MCP HTTP и OAuth](docs/screenshots/11b-settings-mcp.png) MCP: Streamable HTTP и OAuth |
+| ![Маркетплейс — MCP-серверы](docs/screenshots/20-marketplace-mcp.png) Маркетплейс: MCP Open Registry | ![Установка MCP из маркетплейса](docs/screenshots/21-marketplace-mcp-installed.png) Карточка MCP: способ установки, env и установка |
+| ![Маркетплейс — навыки](docs/screenshots/22-marketplace-skill.png) Маркетплейс: открытые навыки | ![Маркетплейс — плагины](docs/screenshots/24-marketplace-plugin-installed.png) Установка плагина Claude Code |
 
 Остальные кадры — в [docs/screenshots](docs/screenshots): подтверждения с diff, Git, предпросмотр файлов, палитра команд, провайдеры, агент, диагностика, English UI, SkalDeep, MCP/OAuth и STT.
 
@@ -37,15 +40,15 @@
 
 | Платформа | Файлы | Примечание |
 |---|---|---|
-| Windows x64 | `CodesSkal-Setup-0.2.1-x64.exe` — установщик, 176,6 МБ (NSIS: выбор папки, ярлыки, деинсталлятор); `CodesSkal-Portable-0.2.1-x64.exe` — портативный, 147,5 МБ | Собрано, установлено и проверено локально на Windows 11 |
-| Linux x64 | `linux/CodesSkal-0.2.1-linux-x86_64.AppImage` (185,5 МБ), `linux/CodesSkal-0.2.1-linux-amd64.deb` (142,9 МБ) | Собрано в Ubuntu 24.04 (WSL) реальным `electron-builder`; приложение запущено под Xvfb, CI собирает на Ubuntu 22.04 |
+| Windows x64 | `CodesSkal-Setup-0.3.0-x64.exe` — установщик, 176,7 МБ (NSIS: выбор папки, ярлыки, деинсталлятор); `CodesSkal-Portable-0.3.0-x64.exe` — портативный, 147,5 МБ | Собрано, установлено и проверено локально на Windows 11 |
+| Linux x64 | `linux/CodesSkal-0.3.0-linux-x86_64.AppImage` (185,6 МБ), `linux/CodesSkal-0.3.0-linux-amd64.deb` (143,0 МБ) | Собрано в Ubuntu 24.04 (WSL) реальным `electron-builder`; приложение запущено под Xvfb, CI собирает на Ubuntu 22.04 |
 | macOS Apple Silicon / Intel | `.dmg` и `.zip` для `arm64` и `x64` (CI) | Собираются workflow `.github/workflows/build.yml` на `macos-14` и `macos-15-intel`; локально Mac-сборка не выполнялась |
 
 Сборки **не подписаны** (нет сертификатов Apple/Microsoft). Windows SmartScreen и macOS Gatekeeper могут предупредить: на macOS откройте приложение через «Открыть» в контекстном меню или `xattr -dr com.apple.quarantine /Applications/CodesSkal.app`. Для подписи добавьте сертификаты в секреты CI.
 
 **Приложение не требует системного Node.js.** Сервер, `node-pty`, `sharp` и захват экрана работают внутри Electron. Для инструментов `listen_audio`/`watch_video` нужен `ffmpeg`/`ffprobe` в `PATH` (или путь в настройках); диагностика подскажет, если их нет. Ollama, если используется, запускается отдельно.
 
-Linux: сделайте файл исполняемым (`chmod +x CodesSkal-*.AppImage`) или установите `sudo apt install ./CodesSkal-0.2.1-linux-amd64.deb`. Для SkalDeep в X11/Wayland (через XWayland) могут понадобиться права на захват экрана и эмуляцию ввода.
+Linux: сделайте файл исполняемым (`chmod +x CodesSkal-*.AppImage`) или установите `sudo apt install ./CodesSkal-0.3.0-linux-amd64.deb`. Для SkalDeep в X11/Wayland (через XWayland) могут понадобиться права на захват экрана и эмуляцию ввода.
 
 ### Из исходников
 
@@ -83,10 +86,41 @@ codeskal doctor                   # окружение, медиа, компью
 codeskal models / config show|get|set|path
 codeskal sessions list|show|export|fork|delete
 codeskal plugin list|add|enable|disable|remove|example
+codeskal marketplace list|search mcp|skill|plugin [запрос]
+codeskal marketplace install <itemId> [--method <id>] [--env KEY=VALUE] [--header Name=Value]
+codeskal marketplace installed | remove <itemId>
 codeskal skaldeep [--yes]         # запуск SkalDeep из терминала
 ```
 
 Slash-команды, режимы Plan / Agent / Auto (по умолчанию правки и команды требуют подтверждения), пользовательские режимы из `.codeskal/modes/*.json`, навыки, глобальные и проектные инструкции `AGENTS.md` / `CODESKAL.md` / `CLAUDE.md` — как в 0.1.0.
+
+## Маркетплейс
+
+Открыть: **Маркетплейс** в сайдбаре, `/marketplace` в веб-студии или `codeskal marketplace`. Это не статичный список: каталоги загружаются из живых открытых источников, кешируются в памяти и на диске (`~/.codeskal/marketplace/cache`, 20–30 минут) и доступны из кеша, если источник временно недоступен. Кнопка «Обновить каталог» сбрасывает кеш выбранной вкладки.
+
+| Раздел | Открытые источники | Что устанавливается |
+|---|---|---|
+| **MCP-серверы** | [Official MCP Registry](https://registry.modelcontextprotocol.io) (`/v0/servers`, `version=latest`) | Запись в `config.mcpServers`: удалённый Streamable HTTP / HTTP+SSE или локальный запуск через npm (`npx -y`), PyPI (`uvx`), OCI (`docker run -i --rm …`) или NuGet (`dnx`) |
+| **Навыки** | `anthropics/skills` (19), `openai/skills` (39 curated + 5 system), `obra/superpowers` (15), `vercel-labs/skills` (1) — всего 79 на момент проверки | Папка навыка в `~/.codeskal/skills/mk-<источник>-<навык>/`, сразу видна агенту как глобальный навык |
+| **Плагины** | Claude Plugins Official (`anthropics/claude-plugins-official`, 315 установочных записей) и Claude Plugins Community (`anthropics/claude-plugins-community`, 2272 записи) — всего 2587 на момент проверки | Папка `~/.codeskal/plugins/mk-<каталог>-<имя>/` с адаптированным `plugin.json`, навыками, командами, MCP и хуками; включается автоматически |
+
+**MCP.** На вкладке MCP по умолчанию показывается подборка по популярным запросам к реестру (filesystem, github, notion, playwright, sqlite, postgres, slack, memory, browser, fetch, drive, linear, sentry, stripe), кнопка «Смотреть весь реестр» открывает последовательные страницы `version=latest` с курсором, поиск использует параметр `search` официального API. Для каждого сервера показываются все поддерживаемые способы установки с приоритетом: remote Streamable HTTP → npm → PyPI → Docker → NuGet → legacy SSE. В карточке можно выбрать способ, увидеть требования (`npx (Node.js)`, `uvx (uv)`, `Docker`, `.NET SDK (dnx)`) и заполнить переменные окружения пакета (`environmentVariables`: описание, обязательность, секретность, значение по умолчанию) или HTTP-заголовки удалённого сервера. Для локальных методов обязательные переменные проверяются до установки; значения сохраняются в `env`, заголовки — в `headers`. После установки сервер появляется в «Настройки → MCP-серверы»: там можно проверить соединение, поправить env/заголовки или выполнить OAuth-вход для удалённых серверов, требующих авторизацию. ID сервера — `slugify(registryName)`, при конфликте добавляется суффикс. Неподдерживаемые типы пакетов (например, `mcpb` без remote) пропускаются.
+
+**Навыки.** Каталог собирается из архивов репозиториев (codeload, без лимитов GitHub API), читает `SKILL.md` с frontmatter (`name`, `description`), формирует категории по смыслу и sha-отпечаток содержимого папки. Установка копирует всю папку навыка (включая скрипты и ресурсы) в глобальные навыки; запись хранит отпечаток. Если содержимое навыка в источнике изменилось, после обновления каталога карточка получает метку «Есть обновление» и кнопку «Обновить». Удаление убирает папку и запись.
+
+**Плагины.** Поддерживаются форматы источников `relative` (`./plugins/name` внутри каталога), `git-subdir` (`url + path + ref/sha`) и `url` (git-репозиторий) из `marketplace.json` обоих каталогов. Установка скачивает tar-архив GitHub (для не-GitHub git-хостов — `git clone`/checkout) и извлекает нужную подпапку. Адаптер для Claude Code-плагинов:
+
+- создаёт/дополняет корневой `plugin.json` формата CodesSkal (`id`, `name`, `version`, `description`, `author`, `marketplace`) из `.claude-plugin/plugin.json` и каталога;
+- сохраняет `skills/*/SKILL.md` и `commands/*.md` — они сразу подхватываются агентом как навыки и слэш-команды;
+- адаптирует `.mcp.json`/`mcp.json`: и `stdio`-серверы, и `{type:"http"|"sse", url, headers}`, подставляя реальный путь установки вместо `${CLAUDE_PLUGIN_ROOT}`;
+- конвертирует Claude hooks из `hooks/hooks.json` в события CodesSkal: `SessionStart → session.start`, `UserPromptSubmit → user.prompt`, `PreToolUse → tool.before`, `PostToolUse → tool.after`, `SessionEnd → session.end`; `${CLAUDE_PLUGIN_ROOT}` заменяется на `.` (хук запускается из папки плагина), команды выполняются с `CODESKAL_PLUGIN_ROOT` и `CLAUDE_PLUGIN_ROOT`;
+- поля Claude-плагина `agents/` и события `Stop`/`Notification`/`SubagentStop` пока не используются (файлы сохраняются, но планировщик агентов Claude не исполняется).
+
+**Обновления и установленное.** `~/.codeskal/marketplace/installed.json` — реестр установленного через маркетплейс: `itemId`, вид, `installId`, версия/отпечаток, источник, метод установки, даты. Статус «Установлено» проверяется и по фактическому наличию папки/записи в конфиге, поэтому ручное удаление не оставляет «призрачную» метку. Обновление доступно, когда версия MCP в реестре, sha-отпечаток навыка или отпечаток записи плагина изменились; установка поверх обновляет файлы (у плагина сохраняется состояние включения и, для MCP, выбранный способ/ID). Автообновления в фоне нет — только явное «Обновить»/«Переустановить». Удаление MCP убирает запись из `config.mcpServers`, навыка/плагина — папку; для плагина также чистится `plugins.enabled`.
+
+**API:** `GET /api/marketplace/mcp|skills|plugins` (`q`, `category`, `installed=1`, `cursor`, `all`, `page`, `limit`), `GET /api/marketplace/installed`, `POST /api/marketplace/install {itemId, methodId?, values:{env,headers}}`, `POST /api/marketplace/uninstall {itemId}`, `POST /api/marketplace/refresh {kind}`. Серверные модули — [marketplace.ts](src/core/marketplace.ts) и [marketplace-types.ts](src/core/marketplace-types.ts); UI — [MarketplacePage.tsx](src/web/pages/MarketplacePage.tsx).
+
+**CLI:** `codeskal marketplace list mcp|skill|plugin [запрос]`, `search ...`, `install <itemId> [--method remote-0|npm-0|…] [--env KEY=VALUE] [--header Name=Value]`, `installed`, `remove <itemId>`. Установка из CLI идёт напрямую в те же глобальные папки/конфиг, что и из веб-студии.
 
 ## SkalDeep
 
@@ -168,22 +202,22 @@ SkalDeep — кросс-платформенный аналог SkyDive: аге�
 
 Замеры сделаны на этой машине (Windows 11, Node 24.14.1) по отчёту `vite build`:
 
-| | 0.1.0 | 0.2.1 |
+| | 0.1.0 | 0.3.0 |
 |---|---|---|
-| Основной JS (min) | 896 КБ | 479,1 КБ |
-| Основной JS (gzip) | 262 КБ | 146,8 КБ |
-| CSS (gzip) | ~158 КБ min | 29,1 КБ gzip |
-| Тяжёлые части | всё в одном чанке | Markdown/GFM 49,7 КБ gzip, xterm 86,2 КБ gzip, настройки 21,6 КБ, SkalDeep 7,4 КБ — по требованию |
+| Основной JS (min) | 896 КБ | 491,7 КБ |
+| Основной JS (gzip) | 262 КБ | 150,1 КБ |
+| CSS (gzip) | ~158 КБ min | 32,5 КБ gzip |
+| Тяжёлые части | всё в одном чанке | Markdown/GFM 49,7 КБ gzip, xterm 86,2 КБ gzip, настройки 21,6 КБ, SkalDeep 7,4 КБ, маркетплейс 6,3 КБ — по требованию |
 | Подсветка кода | все языки в основном чанке | highlight.js core + 17 грамматик отдельными ленивыми чанками |
 
 Что изменено по существу:
 
-- **Загрузка**: ленивые маршруты `/settings` и `/skaldeep`, ленивый `TerminalTab` (xterm монтируется только при первом открытии вкладки и остаётся жив при переключении вкладок), ленивый Markdown и ленивая подсветка кода. Шрифты — только латиница и кириллица локальными WOFF2, без внешних CDN. Service worker кэширует оболочку и хешированные ассеты; API и SSE всегда идут в сеть.
+- **Загрузка**: ленивые маршруты `/settings`, `/skaldeep` и `/marketplace`, ленивый `TerminalTab` (xterm монтируется только при первом открытии вкладки и остаётся жив при переключении вкладок), ленивый Markdown и ленивая подсветка кода. Шрифты — только латиница и кириллица локальными WOFF2, без внешних CDN. Service worker кэширует оболочку и хешированные ассеты; API и SSE всегда идут в сеть. Каталоги маркетплейса кешируются на сервере в памяти и на диске, поэтому повторные открытия вкладок не повторяют сетевые запросы.
 - **Рендер**: дельты стрима батчатся в Zustand примерно раз в 24 мс вместо `setState` на каждый токен; готовые сообщения мемоизированы (`React.memo`), стабильный обработчик форка не ломает мемоизацию; строки таймлайна SkalDeep мемоизированы, кадры обновляют только скриншот и счётчики. В xterm — FitAddon, ResizeObserver и rAF-коалесцинг resize.
 - **Сеть/SkalDeep**: кадры потока передаются отдельными SSE-событиями, дубликаты отбрасываются по SHA-1, состояние не перепубликуется на каждый кадр; live-предпросмотр хранит только последний кадр. В маршрутах PTY WebSocket бинарные кадры без permessage-deflate; на сервере heartbeat.
 - **Сервер**: SQLite WAL + `synchronous=NORMAL`, кэш страниц 16 МБ, `temp_store=MEMORY`, авто check-point; индексы по сессиям/сообщениям/родителю; статика с `Cache-Control: immutable` для хешированных ассетов, `no-cache` для `index.html`/`sw.js`; `sw.js` версионируется.
 - **Установщик**: `npmRebuild: false` для Electron (нативные модули уже N-API/пребилды), сервер использует Electron как Node, не требуется внешний рантайм; native-зависимости остаются в `node_modules`.
-- **Размер установщиков**: хук `scripts/after-pack.cjs` после упаковки оставляет только ONNX Runtime целевой платформы/архитектуры, удаляет ненужный браузерный `onnxruntime-web`, web-сборку Transformers.js и 327-МБ CUDA-провайдер на Linux. Это уменьшило Windows Setup с 242 до 176,6 МБ, portable с 183 до 147,5 МБ, Linux AppImage примерно с 456 до 185,5 МБ, `.deb` с 282 до 143 МБ. Локальный Whisper после обрезки проверен в упакованном Windows-приложении.
+- **Размер установщиков**: хук `scripts/after-pack.cjs` после упаковки оставляет только ONNX Runtime целевой платформы/архитектуры, удаляет ненужный браузерный `onnxruntime-web`, web-сборку Transformers.js и 327-МБ CUDA-провайдер на Linux. Это уменьшило Windows Setup с 242 до 176,7 МБ, portable с 183 до 147,5 МБ, Linux AppImage примерно с 456 до 185,6 МБ, `.deb` с 282 до 143 МБ. Локальный Whisper после обрезки проверен в упакованном Windows-приложении.
 
 Узкие места, которые честно остаются: ffmpeg и ML-инференс локального Whisper выполняются в процессе Node (не в отдельных worker-потоках) и могут кратковременно занимать CPU; непрерывный захват экрана на Windows ограничен скоростью `nut-js`/кодировщика (реалистично 4–10 к/с, зависит от разрешения); виртуализации DOM для тысяч сообщений нет — вместо неё батчинг стрима, мемоизация и компактный рендер.
 
@@ -193,18 +227,19 @@ SkalDeep — кросс-платформенный аналог SkyDive: аге�
 npm run typecheck    # TypeScript strict: backend + web
 npm test             # Vitest: ядро, агент, провайдеры, MCP, hooks, SkalDeep, PTY, сервер
 npm run cli:check    # сквозные проверки CLI через реальный HTTP mock-провайдер
-npm run ui:check     # сборка + Playwright: 37 проверок, 25 скриншотов
+npm run ui:check     # сборка + Playwright: 47 проверок, 31 скриншот
 node scripts/desktop-check.mjs --packaged --minimal-path   # упакованный Electron без Node в PATH
 npm run check        # typecheck + build + test + cli:check + ui:check
 ```
 
 Что реально проверено в этом окружении (Windows 11, Node 24.14.1, ffmpeg 8.1.1, Electron 45.8.2):
 
-- **51/51 Vitest в 8 файлах**: SQLite, контекст/плагины, файловые инструменты, shell, Git; `view_image` с реальным PNG; аудио-анализ на реальном MP3; кадры из MP4; OpenAI-совместимый и Anthropic SSE; MCP stdio (текст/изображения), MCP Streamable HTTP (JSON и SSE-ответы, session id, bearer, заголовки), legacy HTTP+SSE, OAuth discovery + DCR + PKCE + refresh; агентный цикл с подтверждениями, памятью разрешений, субагентами, vision-переключением, ошибками, лимитом шагов; автосжатие (порог, резюме, сохранность истории, повторное использование, отключение); плагинные перехватчики `tool.before`/`tool.after`/`assistant.response`/`session.end`; SkalDeep с непрерывным потоком кадров, `watching`, новой целью, остановкой; PTY (реальный shell, ввод, resize, exit) и WebSocket-мост (несколько клиентов); проверка моделей провайдера: OpenAI-совместимый `/v1/models`, fallback `/models` → `/v1/models`, классификация по метаданным и именам, Ollama `/api/tags` + `/api/show`, пагинация Anthropic, сохранение валидного текущего выбора, 401/404/пустой список/неверный URL; HTTP API.
-- **CLI**: 18/18 проверок, включая версию, config, полный Auto-прогон с созданием файла, Plan без изменений, сессии, плагины; ручной smoke `npm run serve`.
-- **UI**: Playwright 1440×920 и 390×844 — hero, чат, два подтверждения с diff, 9 инструментальных карточек, план, автосжатие с баннером и раскрытием резюме, Git-diff, просмотр файла, настоящий PTY-ввод, палитра, темы, провайдеры, **добавление своего провайдера с кнопкой «Проверить модели»: получение 8 моделей, автозаполнение default/vision/audio и подсказок, сохранение каталога в профиль**, агент, диагностика, MCP HTTP/OAuth-поля, локальный STT-выбор, English/RU, SkalDeep: непрерывный поток → `watching` → новая цель (6 шагов) → стоп, мобильные drawer/ввод; ошибок консоли и страницы нет. Скриншоты в `docs/screenshots`.
-- **Electron/установщики**: `npm run desktop` и `release/win-unpacked/CodesSkal.exe` запускаются; проверка `--packaged --minimal-path` с PATH без Node.js: встроенный backend поднялся, `/api/doctor` показал рабочий захват экрана 1920×1080, PTY-терминал подключился и выполнил `Write-Output ('SKAL_PKG_' + (6*7))` → `SKAL_PKG_42`, загрузилось второе окно оверлея. Тот же набор проверок прошёл для копии, установленной из NSIS-установщика (тихая установка → запуск → тихое удаление). Linux-сборка (AppImage и `.deb`, Ubuntu 24.04 WSL) распакована и запущена под Xvfb: `/api/health` вернул `ok`, `version 0.2.1`, `platform linux`, backend Node `v24.24.0`; `/api/doctor` показал `computerOk: true`; загрузились главное окно и `overlay.html`.
+- **54/54 Vitest в 9 файлах**: SQLite, контекст/плагины, файловые инструменты, shell, Git; `view_image` с реальным PNG; аудио-анализ на реальном MP3; кадры из MP4; OpenAI-совместимый и Anthropic SSE; MCP stdio (текст/изображения), MCP Streamable HTTP (JSON и SSE-ответы, session id, bearer, заголовки), legacy HTTP+SSE, OAuth discovery + DCR + PKCE + refresh; агентный цикл с подтверждениями, памятью разрешений, субагентами, vision-переключением, ошибками, лимитом шагов; автосжатие (порог, резюме, сохранность истории, повторное использование, отключение); плагинные перехватчики `tool.before`/`tool.after`/`assistant.response`/`session.end`; SkalDeep с непрерывным потоком кадров, `watching`, новой целью, остановкой; PTY (реальный shell, ввод, resize, exit) и WebSocket-мост (несколько клиентов); проверка моделей провайдера: OpenAI-совместимый `/v1/models`, fallback `/models` → `/v1/models`, классификация по метаданным и именам, Ollama `/api/tags` + `/api/show`, пагинация Anthropic, сохранение валидного текущего выбора, 401/404/пустой список/неверный URL; **маркетплейс**: официальный MCP Registry (remote/npm/PyPI, env, headers, установка/обновление/удаление, фильтры и курсор), архивы навыков (установка, обновление по отпечатку, удаление), каталоги плагинов (пагинация, категории, поиск, git-subdir/relative, адаптация Claude-плагина со skills/commands/.mcp.json/hooks и загрузкой в контекст); HTTP API.
+- **CLI**: 18/18 проверок, включая версию, config, полный Auto-прогон с созданием файла, Plan без изменений, сессии, плагины; ручной smoke `npm run serve`. Дополнительно вручную проверены `codeskal marketplace list plugins agent-sdk-dev`, `list skills design`, `install skill:vercel:skills-find-skills`, `installed` и `remove` на живых каталогах.
+- **UI**: Playwright 1440×920 и 390×844 — hero, чат, два подтверждения с diff, 9 инструментальных карточек, план, автосжатие с баннером и раскрытием резюме, Git-diff, просмотр файла, настоящий PTY-ввод, палитра, темы, провайдеры, **добавление своего провайдера с кнопкой «Проверить модели»: получение 8 моделей, автозаполнение default/vision/audio и подсказок, сохранение каталога в профиль**, агент, диагностика, MCP HTTP/OAuth-поля, локальный STT-выбор, English/RU, SkalDeep: непрерывный поток → `watching` → новая цель (6 шагов) → стоп, **маркетплейс: вкладки MCP/Навыки/Плагины, поиск, карточка, установка MCP с обязательным env, установка навыка, установка и адаптация Claude-плагина, фильтр «только установленные», удаление MCP из конфига**, мобильные drawer/ввод; ошибок консоли и страницы нет. Скриншоты в `docs/screenshots`.
+- **Electron/установщики**: `npm run desktop` и `release/win-unpacked/CodesSkal.exe` запускаются; проверка `--packaged --minimal-path` с PATH без Node.js: встроенный backend поднялся, `/api/doctor` показал рабочий захват экрана 1920×1080, PTY-терминал подключился и выполнил `Write-Output ('SKAL_PKG_' + (6*7))` → `SKAL_PKG_42`, загрузилось второе окно оверлея. Тот же набор проверок прошёл для копии, установленной из NSIS-установщика (тихая установка → запуск → тихое удаление). Linux-сборка (AppImage и `.deb`, Ubuntu 24.04 WSL) распакована и запущена под Xvfb: `/api/health` вернул `ok`, `version 0.3.0`, `platform linux`, backend Node `v24.24.0`; `/api/doctor` показал `computerOk: true`; загрузились главное окно и `overlay.html`.
 - **Локальный Whisper**: реальная транскрипция синтезированной речи (SAPI WAV) через `@huggingface/transformers` + `onnxruntime-node`; модель `onnx-community/whisper-tiny` скачалась при первом запуске и выдала «Hello world.». Тот же путь через `POST /api/stt/transcribe` проверен внутри упакованного Electron с `PATH` без Node.js и ffmpeg (ffmpeg передан явным путём) — результат «Hello world.».
+- **Живые открытые каталоги (на момент проверки)**: Official MCP Registry отдал 39 серверов в подборке и результаты поисковых запросов; навыки — 79 из 4 репозиториев; плагины — 315 официальных + 2272 общественных = 2587 установочных записей. Реально скачаны и установлены: навык `find-skills` из Vercel Skills (файл и запись), плагин `agent-sdk-dev` из официального Claude-каталога (команда и manifest), MCP-сервер из реестра (запись в `config.mcpServers`), с последующей проверкой отображения в контексте и удалением. В UI-тесте те же три потока проходят через реальный сервис с локальными fixture-источниками, включая архив плагина, hooks и `.mcp.json`.
 
 Что не проверено локально и требует вашей машины/CI:
 
@@ -214,14 +249,16 @@ npm run check        # typecheck + build + test + cli:check + ui:check
 - macOS-сборка `.dmg`/`.zip` (нет macOS-хоста); работа Linux-приложения на реальном рабочем столе с GTK/Wayland и системным вводом-выводом (проверен только headless-запуск под Xvfb);
 - платформенные разрешения macOS (Screen Recording / Accessibility) и подпись/нотаризация сборок;
 - реальный OAuth-вход в сторонний MCP-сервер (протокол проверен end-to-end на локальном OAuth-сервере).
+- реальный запуск сторонних MCP-пакетов из маркетплейса через `npx`/`uvx`/Docker и вызов их инструментов: проверены маппинг способов установки, запись конфигурации, собственный MCP-клиент на тестовых серверах и UI-установка; сетевые пакетные серверы требуют установленного рантайма и доступности автора.
 
-## Честные границы 0.2.1
+## Честные границы 0.3.0
 
 - **SkalDeep** — это не поток токенов модели: кадры экрана идут непрерывно, но модель по-прежнему решает шагами по скриншоту. Оверлей рисует аннотации поверх рабочего стола в Electron; в браузерной версии — указатель, ripple и текстовые аннотации на сцене. В браузере голос — Web Speech API; локальный Whisper подключён для Electron/записи клипов. Реальные манипуляции мышью на вашей ОС зависят от прав и `nut-js`.
 - **Mac/Linux** собираются workflow; локально проверены Windows (включая установку/удаление из NSIS) и Linux-сборка в WSL (headless-запуск под Xvfb). macOS-сборки появятся после запуска CI на macOS-раннере; подпись отсутствует.
 - **MCP** реализует stdio, Streamable HTTP, legacy SSE и OAuth 2.1 (discovery, DCR, PKCE, refresh). Не реализованы MCP resources/prompts как отдельные инструменты и Elicitation; sampling-запросы сервера не поддерживаются.
 - **Проверка моделей** использует то, что отдаёт провайдер: OpenAI-совместимый `/models` часто не содержит модальностей, поэтому vision/audio определяются по именам; у нестандартных названий возможна ручная правка. Anthropic и OpenRouter сообщают метаданные, Ollama — capabilities через `/api/show`. Модель по умолчанию выбирается эвристическим рейтингом, а не замером качества; в спорных случаях выберите чипом вручную.
-- **Плагины** — лёгкий собственный формат с шестью событиями и структурированными перехватчиками. Маркетплейса с рейтингами и автоматических обновлений нет; управление — через UI/CLI и файлы.
+- **Плагины** — лёгкий собственный формат с шестью событиями и структурированными перехватчиками. Маркетплейс из открытых источников есть; рейтингов/отзывов, платного каталога и фоновых автообновлений нет — обновления запускаются явно (кнопка «Обновить»/«Переустановить»). Claude-плагины адаптируются частично: `skills/`, `commands/` и `.mcp.json` работают, хуки — для пяти событий, `agents/` и события `Stop`/`Notification` не исполняются.
+- **Маркетплейс** зависит от доступности открытых источников (Official MCP Registry, GitHub/codeload). Каталоги кешируются на 20–30 минут и переживают временную недоступность источника из диска; при первом онлайн-запросе возможна задержка. Локальные MCP-методы требуют установленных `npx`, `uvx`, `docker` или `dnx` — CodesSkal их не скачивает. Удалённым MCP-серверам может понадобиться Bearer/OAuth-настройка в «Настройки → MCP-серверы» уже после установки. Плагины и хуки — код из открытых репозиториев: установка файлов не запускает его, но загрузка плагина с хуками/MCP может выполнять команды; доверяйте источникам. MCP-записи с неподдерживаемыми типами пакетов (например, `mcpb` без remote) и плагины с платформенным `source: "command"` в каталог не попадают.
 - **STT** встроенный Whisper — модель `tiny` по умолчанию; качество и скорость зависят от выбранной ONNX-модели и CPU. Скачивание модели при первом использовании требует сети; офлайн — после скачивания. Распознавание длинных файлов идёт до 30 минут.
 - **Медиа**: смысл музыки без аудио-модели — это измеренные темп, тональность, LUFS, спектр, структура и расшифровка речи, а не «узнавание песни по названию». Нативное прослушивание зависит от `audioModel` провайдера.
 - **Установщики** не подписаны; Windows установщик и portable больше из-за встроенного ONNX Runtime и node_modules (asar отключён ради нативных модулей).
@@ -230,28 +267,29 @@ npm run check        # typecheck + build + test + cli:check + ui:check
 
 ## Дизайн
 
-Направление 0.2.x — **«тихий измерительный прибор»**: спокойная нейтральная графика, тёплый костяной текст, один сдержанный сигнальный акцент и редакторская типографика. От Codex взяты дисциплина, плотность и ясность действия; от Claude Code — тёплая бумажная тема, выразительный серифный акцент и уважение к чтению; от DSH — командный центр с инспектором, прозрачной работой инструментов и живым потоком состояний. Стартовый экран — не баннер, а «командная колода» из четырёх сценариев с категориями; статусы, планы и подтверждения оформлены как рабочие документы, а не карточки-украшения. Три темы (Обсидиан, Бумага, Полночь), шесть акцентов, настраиваемая плотность и масштаб; все стили написаны вручную в `src/web/styles/` на CSS-переменных, без внешних CDN и декоративных градиентных пятен. Шрифты — Manrope Variable, JetBrains Mono Variable и Instrument Serif (локальные WOFF2, латиница + кириллица). Движение объясняет состояние (появление, прогресс, ripple) и отключается настройкой или `prefers-reduced-motion`.
+Направление 0.3.x — **«тихий измерительный прибор»**: спокойная нейтральная графика, тёплый костяной текст, один сдержанный сигнальный акцент и редакторская типографика. От Codex взяты дисциплина, плотность и ясность действия; от Claude Code — тёплая бумажная тема, выразительный серифный акцент и уважение к чтению; от DSH — командный центр с инспектором, прозрачной работой инструментов и живым потоком состояний. Стартовый экран — не баннер, а «командная колода» из четырёх сценариев с категориями; статусы, планы и подтверждения оформлены как рабочие документы, а не карточки-украшения. Три темы (Обсидиан, Бумага, Полночь), шесть акцентов, настраиваемая плотность и масштаб; все стили написаны вручную в `src/web/styles/` на CSS-переменных, без внешних CDN и декоративных градиентных пятен. Шрифты — Manrope Variable, JetBrains Mono Variable и Instrument Serif (локальные WOFF2, латиница + кириллица). Движение объясняет состояние (появление, прогресс, ripple) и отключается настройкой или `prefers-reduced-motion`.
 
 ## Архитектура
 
 ```text
 src/
   core/          agent.ts, store.ts, config.ts, context.ts, mcp.ts, mcp-oauth.ts, pty.ts,
-                 provider-models.ts, computer.ts, skaldeep.ts, approval.ts, git.ts, util.ts
+                 marketplace.ts, marketplace-types.ts, provider-models.ts, computer.ts,
+                 skaldeep.ts, approval.ts, git.ts, util.ts
     providers/   openai.ts, anthropic.ts, sse.ts, index.ts
     tools/       fs.ts, shell.ts, git-tools.ts, media.ts, index.ts, types.ts
     media/       audio.ts (DSP + STT remote/local), video.ts, attachments.ts
   server/        app.ts (Express API + SSE + OAuth callback), context.ts, index.ts, pty-socket.ts (ws)
   cli/           index.ts, ui.ts
-  web/           main.tsx, App.tsx, pages/, components/ (MessageView, RightPanel, TerminalTab,
-                 LazyMarkdown, Markdown, ToolCard, SkalDeepPage…), store/useAppStore.ts,
-                 lib/highlight.ts, lib/i18n.ts, styles/
+  web/           main.tsx, App.tsx, pages/ (ChatPage, SkalDeepPage, MarketplacePage, SettingsPage…),
+                 components/ (MessageView, RightPanel, TerminalTab, LazyMarkdown, Markdown, ToolCard…),
+                 store/useAppStore.ts, lib/highlight.ts, lib/i18n.ts, styles/
 desktop/         main.mjs (Electron, overlay, Electron-as-Node backend), preload.cjs, icon.png
 public/          favicon.svg, manifest.webmanifest, sw.js, overlay.html, fonts/
 examples/        demo-project/ (Aurora Notes), plugins/release-kit/
 scripts/         mock-provider.mjs, ui-check.mjs, cli-check.mjs, desktop-check.mjs,
                  wsl-setup-node.sh, wsl-build-linux.sh
-tests/           core, agent, providers, mcp, skaldeep, pty, server
+tests/           core, agent, providers, mcp, skaldeep, pty, marketplace, model-discovery, server
 docs/screenshots/
 release/         Windows Setup/Portable + win-unpacked; linux/ AppImage и .deb
 .github/workflows/build.yml
@@ -259,7 +297,7 @@ release/         Windows Setup/Portable + win-unpacked; linux/ AppImage и .deb
 
 **Поток запроса в студии:** `POST /api/chat/stream` → `runAgent` → провайдер (SSE) → события `text_delta`, `reasoning_delta`, `tool_start`, `tool_end`, `plan`, `compaction`, `usage`… → при необходимости `approval_required` → карточка подтверждения → `POST /api/approvals/:id` → инструмент → сообщения в SQLite. Клиент батчит дельты и по `done` перечитывает сессию.
 
-**Новые API 0.2.x:** `POST /api/providers/discover-models`; `GET /api/pty/shells`, `POST /api/pty`, `DELETE /api/pty/:id`, `GET /api/pty`, WebSocket `/api/pty/:id`; `POST /api/skaldeep/continuous {enabled}`, `POST /api/skaldeep/start {goal,voice,continuous}`, SSE `/api/skaldeep/events` (`state` и `frame`); `POST /api/stt/transcribe`; `POST /api/mcp/oauth/start`, `GET /api/mcp/oauth/callback`.
+**Новые API 0.3.x:** `GET /api/marketplace/mcp|skills|plugins|installed`, `POST /api/marketplace/install|uninstall|refresh`; `POST /api/providers/discover-models`; `GET /api/pty/shells`, `POST /api/pty`, `DELETE /api/pty/:id`, `GET /api/pty`, WebSocket `/api/pty/:id`; `POST /api/skaldeep/continuous {enabled}`, `POST /api/skaldeep/start {goal,voice,continuous}`, SSE `/api/skaldeep/events` (`state` и `frame`); `POST /api/stt/transcribe`; `POST /api/mcp/oauth/start`, `GET /api/mcp/oauth/callback`.
 
 ## Лицензия
 

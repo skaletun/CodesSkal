@@ -8,6 +8,7 @@ import { CodesSkalStore } from '../core/store.js';
 import { McpManager } from '../core/mcp.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { PtyManager } from '../core/pty.js';
+import { MarketplaceService } from '../core/marketplace.js';
 
 export interface PendingApproval {
   request: ApprovalRequest;
@@ -22,6 +23,7 @@ export interface AppRuntime {
   store: CodesSkalStore;
   mcp: McpManager;
   pty: PtyManager;
+  marketplace: MarketplaceService;
   skaldeep: SkalDeepEngine;
   pendingApprovals: Map<string, PendingApproval>;
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
@@ -47,6 +49,7 @@ export interface CreateRuntimeOptions {
   appRoot?: string;
   adapterFactory?: ConstructorParameters<typeof SkalDeepEngine>[0]['adapterFactory'];
   computer?: ConstructorParameters<typeof SkalDeepEngine>[0]['computer'];
+  marketplace?: MarketplaceService;
   config?: AppConfig;
 }
 
@@ -55,6 +58,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
   const store = new CodesSkalStore(options.storeFile);
   const mcp = new McpManager();
   const pty = new PtyManager();
+  const marketplace = options.marketplace ?? new MarketplaceService();
   const runtime = {
     appRoot: options.appRoot ?? findAppRoot(),
     startedAt: new Date().toISOString(),
@@ -62,6 +66,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
     store,
     mcp,
     pty,
+    marketplace,
     pendingApprovals: new Map<string, PendingApproval>(),
     adapterFactory: options.adapterFactory,
     reloadConfig() {

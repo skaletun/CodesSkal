@@ -10,8 +10,9 @@ import {
   PinOff,
   Plus,
   Puzzle,
-  Search,
-  Settings,
+    Search,
+    Settings,
+    Store,
   Trash2,
   X,
 } from 'lucide-react';
@@ -200,7 +201,7 @@ export function Sidebar() {
           <button type="button" className="brand-button" onClick={goNew} aria-label="CodesSkal — новая сессия">
             <Logo serif={prefs.wordmarkSerif} />
           </button>
-            <span className="version-chip" title="CodesSkal 0.2.1">0.2.1</span>
+            <span className="version-chip" title="CodesSkal 0.3.0">0.3.0</span>
         </div>
 
         <div className="sidebar-actions">
@@ -260,6 +261,10 @@ export function Sidebar() {
               <span className="deep-icon"><AudioWaveform size={17} /></span>
               <span className="sidebar-link-text">{t('nav.skalDeep')}</span>
               <span className="live-badge"><span className="live-dot" />LIVE</span>
+            </button>
+            <button type="button" className={`sidebar-link ${location.pathname === '/marketplace' ? 'is-active' : ''}`} onClick={() => go('/marketplace')}>
+              <Store size={16} />
+              <span className="sidebar-link-text">{t('nav.marketplace')}</span>
             </button>
             <button type="button" className={`sidebar-link ${location.pathname === '/settings/plugins' ? 'is-active' : ''}`} onClick={() => go('/settings/plugins')}>
               <Puzzle size={16} />

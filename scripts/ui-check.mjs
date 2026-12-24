@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
-import { startServer } from '../dist/server.js';
+import * as tar from 'tar';
+import { MarketplaceService, startServer } from '../dist/server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -130,9 +131,125 @@ delete process.env.OPENAI_API_KEY;
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENROUTER_API_KEY;
 delete process.env.CODESKAL_API_KEY;
+
+// Local, deterministic marketplace fixtures: the marketplace UI and its real backend service run against
+// open-catalog-shaped data served through an injected fetch, so CI does not depend on GitHub or registry uptime.
+async function makeMarketplaceTar(prefix, files) {
+  const root = fs.mkdtempSync(path.join(tmp, 'mkt-tar-'));
+  try {
+    for (const [rel, content] of Object.entries(files)) {
+      const target = path.join(root, prefix, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    }
+    const stream = tar.c({ gzip: true, cwd: root, portable: true }, [prefix]);
+    const chunks = [];
+    await new Promise((resolve, reject) => {
+      stream.on('data', (chunk) => chunks.push(chunk));
+      stream.on('end', resolve);
+      stream.on('error', reject);
+    });
+    return Buffer.concat(chunks);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function createMarketplaceFixture() {
+  const registryServers = [
+    {
+      server: { name: 'com.demo/github-mcp', title: 'Demo GitHub MCP', description: 'Search repositories, issues and pull requests in GitHub.', version: '1.4.0', websiteUrl: 'https://example.org/github-mcp', repository: { url: 'https://github.com/demo/github-mcp', source: 'github' }, packages: [{ registryType: 'npm', identifier: 'demo-github-mcp', version: '1.4.0', runtimeHint: 'npx', transport: { type: 'stdio' }, packageArguments: [{ type: 'positional', value: '--readonly' }], environmentVariables: [{ name: 'DEMO_TOKEN', description: 'Personal access token for the demo server', isRequired: true, isSecret: true }] }] },
+      _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true, updatedAt: '2026-01-02T10:00:00Z' } },
+    },
+    {
+      server: { name: 'io.demo/remote-notes', title: 'Demo Notes', description: 'Remote notes server over Streamable HTTP with an optional authorization header.', version: '2.0.0', websiteUrl: 'https://example.org/notes', remotes: [{ type: 'streamable-http', url: 'https://notes.demo.local/mcp', headers: [{ name: 'Authorization', description: 'Bearer token for the demo notes server', isSecret: true, placeholder: 'Bearer …' }] }] },
+      _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true, updatedAt: '2026-01-03T10:00:00Z' } },
+    },
+    {
+      server: { name: 'io.demo/sqlite-mcp', title: 'Demo SQLite', description: 'Query local SQLite databases and inspect schemas safely.', version: '0.9.0', packages: [{ registryType: 'pypi', identifier: 'demo-sqlite-mcp', version: '0.9.0', runtimeHint: 'uvx', transport: { type: 'stdio' }, environmentVariables: [{ name: 'DB_PATH', description: 'Path to the database file', default: './data.db' }] }] },
+      _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
+    },
+    {
+      server: { name: 'io.demo/browser-mcp', title: 'Demo Browser', description: 'Browser automation and web search with Playwright.', version: '3.1.0', repository: { url: 'https://github.com/demo/browser-mcp', source: 'github' }, remotes: [{ type: 'streamable-http', url: 'https://browser.demo.local/mcp' }] },
+      _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
+    },
+  ];
+  const officialCatalog = {
+    name: 'claude-plugins-official',
+    plugins: [
+      { name: 'demo-plugin', displayName: 'Demo Plugin', description: 'Plugin with skills, commands, MCP configuration and adapted hooks.', author: { name: 'CodesSkal Demo' }, category: 'productivity', source: './plugins/demo-plugin', homepage: 'https://example.org/demo-plugin' },
+      { name: 'github-tools', displayName: 'GitHub Tools', description: 'Review pull requests, triage issues and inspect repositories from your agent.', author: { name: 'Octo Demo' }, category: 'development', source: './plugins/github-tools', homepage: 'https://example.org/github-tools' },
+      { name: 'design-review', displayName: 'Design Review', description: 'Check UI consistency and accessibility during design reviews.', author: { name: 'Studio Demo' }, category: 'design', source: './plugins/design-review', homepage: 'https://example.org/design-review' },
+    ],
+  };
+  const communityCatalog = {
+    name: 'claude-community',
+    plugins: [
+      { name: 'compliance-check', description: 'Community plugin for security and compliance checks.', category: 'security', source: { source: 'url', url: 'https://github.com/community/compliance-plugin.git', sha: '1111222233334444555566667777888899990000' }, homepage: 'https://example.org/compliance' },
+      { name: 'data-explorer', description: 'Community plugin for database exploration.', category: 'database', source: { source: 'url', url: 'https://github.com/community/data-plugin.git', sha: 'aaaabbbbccccddddeeeeffff0000111122223333' }, homepage: 'https://example.org/data' },
+    ],
+  };
+  const anthropicSkills = await makeMarketplaceTar('skills-main', {
+    'skills/demo-docs/SKILL.md': '---\nname: demo-docs\ndescription: Create polished documents and docs from Markdown outlines\n---\n\n# Demo Docs\n\nTurn rough notes into clear structured documents.',
+    'skills/demo-design/SKILL.md': '---\nname: demo-design\ndescription: Design UI themes and canvas layouts for product pages\n---\n\n# Demo Design\n\nBuild coherent interface themes.',
+  });
+  const openaiSkills = await makeMarketplaceTar('skills-main', {
+    'skills/.curated/openai-demo/SKILL.md': '---\nname: openai-demo\ndescription: Build web apps with tests and TypeScript code for OpenAI projects\n---\n\nBuild apps carefully.',
+  });
+  const obraSkills = await makeMarketplaceTar('superpowers-main', {
+    'skills/obra-demo/SKILL.md': '---\nname: obra-demo\ndescription: Brainstorm and plan a software workflow before coding\n---\n\nPlan first.',
+  });
+  const vercelSkills = await makeMarketplaceTar('skills-main', {
+    'skills/vercel-demo/SKILL.md': '---\nname: vercel-demo\ndescription: Find and install agent skills from open repositories\n---\n\nDiscover skills.',
+  });
+  const pluginArchive = await makeMarketplaceTar('claude-plugins-official-main', {
+    'plugins/demo-plugin/.claude-plugin/plugin.json': JSON.stringify({ name: 'demo-plugin', version: '1.3.0', description: 'Demo plugin from the official catalog', author: { name: 'CodesSkal Demo' }, homepage: 'https://example.org/demo-plugin' }),
+    'plugins/demo-plugin/skills/demo-plugin-skill/SKILL.md': '---\nname: demo-plugin-skill\ndescription: Skill shipped inside the demo plugin\n---\n\nFollow the demo checklist.',
+    'plugins/demo-plugin/commands/demo-command.md': '---\ndescription: Run the demo plugin command\n---\n\nHello $ARGUMENTS from the demo plugin.',
+    'plugins/demo-plugin/hooks/hooks.json': JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hook.js' }] }] } }),
+    'plugins/demo-plugin/hook.js': 'console.log("demo hook");',
+    'plugins/demo-plugin/.mcp.json': JSON.stringify({ mcpServers: { 'demo-plugin-remote': { type: 'http', url: 'https://demo-plugin.example/mcp', headers: { 'X-Plugin': 'demo' } }, 'demo-plugin-local': { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/server.js'] } } }),
+    'plugins/demo-plugin/server.js': 'console.log("demo plugin mcp");',
+  });
+  const archives = {
+    'anthropics/skills': anthropicSkills,
+    'openai/skills': openaiSkills,
+    'obra/superpowers': obraSkills,
+    'vercel-labs/skills': vercelSkills,
+    'anthropics/claude-plugins-official': pluginArchive,
+  };
+  const fetchImpl = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    if (parsed.hostname === 'registry.modelcontextprotocol.io') {
+      if (parsed.pathname.startsWith('/v0/servers/')) {
+        const encoded = parsed.pathname.slice('/v0/servers/'.length).replace(/\/versions\/latest$/, '');
+        const found = registryServers.find((entry) => entry.server.name === decodeURIComponent(encoded));
+        return found ? json(found) : json({ error: 'not found' }, 404);
+      }
+      const search = (parsed.searchParams.get('search') || '').toLowerCase();
+      const limit = Number(parsed.searchParams.get('limit') || 24);
+      const filtered = registryServers.filter((entry) => !search || `${entry.server.name} ${entry.server.title} ${entry.server.description}`.toLowerCase().includes(search));
+      return json({ servers: filtered.slice(0, limit), metadata: { count: filtered.length } });
+    }
+    if (parsed.hostname === 'raw.githubusercontent.com') {
+      if (parsed.pathname.includes('claude-plugins-official/main/.claude-plugin/marketplace.json')) return json(officialCatalog);
+      if (parsed.pathname.includes('claude-plugins-community/main/.claude-plugin/marketplace.json')) return json(communityCatalog);
+    }
+    if (parsed.hostname === 'codeload.github.com') {
+      const key = ['anthropics/skills', 'openai/skills', 'obra/superpowers', 'vercel-labs/skills', 'anthropics/claude-plugins-official'].find((repo) => parsed.pathname.startsWith(`/${repo}/tar.gz/`));
+      if (key) return new Response(archives[key]);
+    }
+    return json({ error: `no marketplace fixture for ${url}` }, 404);
+  };
+  return new MarketplaceService({ fetchImpl, cacheDir: path.join(tmp, 'marketplace-cache') });
+}
+
 // The server advertises process.cwd() as the default workspace; run it from the demo copy.
 process.chdir(workspace);
-const running = await startServer({ port: 0, host: '127.0.0.1', serveWeb: true, quiet: true, runtimeOptions: { computer: fakeComputer } });
+const marketplace = await createMarketplaceFixture();
+const running = await startServer({ port: 0, host: '127.0.0.1', serveWeb: true, quiet: true, runtimeOptions: { computer: fakeComputer, marketplace } });
 const base = running.url;
 const api = async (pathname, method = 'GET', body) => {
   const res = await fetch(`${base}${pathname}`, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
@@ -406,6 +523,99 @@ try {
   await page.locator('.deep-reset-btn').click();
   await page.waitForSelector('.deep-status-pill.status-stopped', { timeout: 5000 });
   check('Stop ends continuous SkalDeep', (await page.locator('.deep-status-pill.status-stopped').count()) === 1);
+
+  // Marketplace: browse, search, inspect, install and uninstall MCP servers, skills and plugins.
+  await page.locator('.sidebar-link', { hasText: 'Маркетплейс' }).click();
+  await page.waitForSelector('.mkt-page');
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length >= 3, null, { timeout: 15000 });
+  check('marketplace shows featured MCP servers', (await page.locator('.mkt-card').first().innerText()).length > 0 && (await page.locator('.mkt-card').filter({ hasText: 'Demo GitHub MCP' }).count()) === 1);
+  await page.waitForTimeout(220);
+  await shot('20-marketplace-mcp');
+  await page.locator('.mkt-search input').fill('github');
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('.mkt-card')];
+    return cards.length === 1 && cards[0].textContent.includes('Demo GitHub MCP');
+  }, null, { timeout: 10000 });
+  await page.locator('.mkt-card').first().click();
+  await page.waitForSelector('.mkt-drawer');
+  check('MCP detail offers npm method with required environment input', (await page.locator('.mkt-drawer').innerText()).includes('DEMO_TOKEN') && (await page.locator('.mkt-method.is-selected').innerText()).includes('npm'));
+  await page.locator('.mkt-field input').fill('demo-secret-token');
+  await page.locator('.mkt-drawer-foot-right .btn-primary').click();
+  await page.waitForSelector('.mkt-installed-box', { timeout: 15000 });
+  await page.waitForTimeout(260);
+  const cfgAfterMcp = await api('/api/config');
+  const installedMcp = cfgAfterMcp.config.mcpServers?.['com-demo-github-mcp'];
+  check('marketplace installs MCP server with env and generated args', installedMcp?.transport === 'stdio' && installedMcp?.env?.DEMO_TOKEN === 'demo-secret-token' && Array.isArray(installedMcp?.args) && installedMcp.args.includes('--readonly'), `command=${installedMcp?.command} args=${JSON.stringify(installedMcp?.args)}`);
+  await shot('21-marketplace-mcp-installed');
+  await page.locator('.mkt-drawer-close').click();
+  await page.waitForSelector('.mkt-drawer', { state: 'detached' });
+
+  // Skills tab.
+  await page.locator('.mkt-tab', { hasText: 'Навыки' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length >= 4, null, { timeout: 15000 });
+  check('marketplace skills tab lists open skills', (await page.locator('.mkt-card').count()) >= 4);
+  await page.locator('.mkt-search input').fill('design');
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('.mkt-card:not(.mkt-skeleton)')];
+    return cards.length === 1 && cards[0].textContent.includes('demo-design');
+  }, null, { timeout: 10000 });
+  await page.waitForTimeout(220);
+  await shot('22-marketplace-skill');
+  await page.locator('.mkt-card').first().click();
+  await page.waitForSelector('.mkt-drawer');
+  await page.locator('.mkt-drawer-foot-right .btn-primary').click();
+  await page.waitForSelector('.mkt-installed-box', { timeout: 15000 });
+  await page.waitForTimeout(240);
+  const installedSkillFile = path.join(home, 'skills', 'mk-anthropic-demo-design', 'SKILL.md');
+  check('marketplace installs skill folder', fs.existsSync(installedSkillFile) && fs.readFileSync(installedSkillFile, 'utf8').includes('Demo Design'));
+  await shot('22b-marketplace-skill-installed');
+  await page.locator('.mkt-drawer-close').click();
+
+  // Plugins tab.
+  await page.locator('.mkt-tab', { hasText: 'Плагины' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length >= 4, null, { timeout: 15000 });
+  await page.locator('.mkt-search input').fill('Demo Plugin');
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('.mkt-card:not(.mkt-skeleton)')];
+    return cards.some((card) => card.textContent.includes('Demo Plugin')) && cards.length === 1;
+  }, null, { timeout: 10000 });
+  check('marketplace plugin tab lists official catalog', (await page.locator('.mkt-card').first().innerText()).includes('Demo Plugin'));
+  await page.waitForTimeout(220);
+  await shot('23-marketplace-plugin');
+  await page.locator('.mkt-card').first().click();
+  await page.waitForSelector('.mkt-drawer');
+  await page.locator('.mkt-drawer-foot-right .btn-primary').click();
+  await page.waitForSelector('.mkt-installed-box', { timeout: 20000 });
+  await page.waitForTimeout(260);
+  const marketplacePluginDir = path.join(home, 'plugins', 'mk-official-demo-plugin');
+  const installedManifest = fs.existsSync(path.join(marketplacePluginDir, 'plugin.json')) ? JSON.parse(fs.readFileSync(path.join(marketplacePluginDir, 'plugin.json'), 'utf8')) : {};
+  const adaptedHooks = fs.existsSync(path.join(marketplacePluginDir, 'hooks.json')) ? JSON.parse(fs.readFileSync(path.join(marketplacePluginDir, 'hooks.json'), 'utf8')) : {};
+  check('marketplace installs and adapts Claude plugin files', installedManifest.version === '1.3.0' && fs.existsSync(path.join(marketplacePluginDir, 'skills', 'demo-plugin-skill', 'SKILL.md')) && fs.existsSync(path.join(marketplacePluginDir, 'commands', 'demo-command.md')) && adaptedHooks['session.start']?.[0] === 'node ./hook.js');
+  const pluginsAfter = await api(`/api/plugins?cwd=${encodeURIComponent(workspace)}`);
+  const loadedPlugin = pluginsAfter.plugins.find((p) => p.id === 'mk-official-demo-plugin');
+  check('installed plugin is discovered with skills, commands and MCP servers', loadedPlugin?.skills === 1 && loadedPlugin?.commands === 1 && loadedPlugin?.mcpServers?.length === 2, JSON.stringify({ skills: loadedPlugin?.skills, commands: loadedPlugin?.commands, mcp: loadedPlugin?.mcpServers }));
+  await shot('24-marketplace-plugin-installed');
+  await page.locator('.mkt-drawer-close').click();
+
+  // Installed-only filter on the plugins tab.
+  await page.locator('.mkt-installed-filter').click();
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length === 1, null, { timeout: 10000 });
+  check('installed-only filter shows installed plugin', (await page.locator('.mkt-card').first().innerText()).includes('Demo Plugin'));
+  await page.locator('.mkt-installed-filter').click();
+
+  // Uninstall the MCP server through the drawer (two-step confirmation).
+  await page.locator('.mkt-tab', { hasText: 'MCP-серверы' }).click();
+  await page.waitForSelector('.mkt-card:not(.mkt-skeleton)');
+  await page.locator('.mkt-search input').fill('github');
+  await page.waitForFunction(() => [...document.querySelectorAll('.mkt-card:not(.mkt-skeleton)')].some((card) => card.textContent.includes('Demo GitHub MCP')), null, { timeout: 10000 });
+  await page.locator('.mkt-card').filter({ hasText: 'Demo GitHub MCP' }).click();
+  await page.waitForSelector('.mkt-installed-box');
+  await page.locator('.mkt-drawer-foot .btn-danger-text, .mkt-drawer-foot .btn-danger').first().click();
+  await page.locator('.mkt-drawer-foot .btn-danger').click();
+  await page.waitForFunction(() => !document.querySelector('.mkt-installed-box'), null, { timeout: 10000 });
+  const cfgAfterUninstall = await api('/api/config');
+  check('marketplace uninstall removes MCP server from config', !cfgAfterUninstall.config.mcpServers?.['com-demo-github-mcp']);
+  await page.locator('.mkt-drawer-close').click();
 
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });

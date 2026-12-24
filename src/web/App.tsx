@@ -11,6 +11,7 @@ import { ChatPage } from './pages/ChatPage';
 
 const SkalDeepPage = lazy(() => import('./pages/SkalDeepPage').then((m) => ({ default: m.SkalDeepPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const MarketplacePage = lazy(() => import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage })));
 
 const THEME_COLORS: Record<string, string> = {
   obsidian: '#0c0d0e',
@@ -140,6 +141,7 @@ export default function App() {
               <Route path="/" element={<ChatPage />} />
               <Route path="/chat/:id" element={<ChatPage />} />
               <Route path="/skaldeep" element={<SkalDeepPage />} />
+              <Route path="/marketplace" element={<MarketplacePage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/settings/:section" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
