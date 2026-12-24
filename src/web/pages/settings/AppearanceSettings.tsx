@@ -3,14 +3,14 @@ import { useAppStore, DEFAULT_PREFS, type AccentName, type DensityName, type The
 import { useI18n } from '../../lib/i18n';
 import { Segmented, SettingRow, Toggle } from './controls';
 
-const THEMES: ThemeName[] = ['obsidian', 'paper', 'midnight'];
-const ACCENTS: AccentName[] = ['lime', 'amber', 'coral', 'cobalt', 'mint', 'rose'];
+const THEMES: ThemeName[] = ['paper', 'obsidian', 'midnight'];
+const ACCENTS: AccentName[] = ['cobalt', 'coral', 'amber', 'mint', 'rose', 'lime'];
 const DENSITIES: DensityName[] = ['compact', 'cozy', 'spacious'];
 
 const THEME_SWATCHES: Record<ThemeName, { bg: string; surface: string; text: string; muted: string }> = {
-  obsidian: { bg: '#0c0d0e', surface: '#191b1d', text: '#f2f0e9', muted: '#868882' },
-  paper: { bg: '#f4f1e9', surface: '#fbfaf6', text: '#1d1c18', muted: '#77766d' },
-  midnight: { bg: '#080b11', surface: '#151c29', text: '#eef1f7', muted: '#7d8aa3' },
+  obsidian: { bg: '#171716', surface: '#252523', text: '#f0ece2', muted: '#a39e92' },
+  paper: { bg: '#efeae0', surface: '#f8f4eb', text: '#211f1a', muted: '#5f594d' },
+  midnight: { bg: '#10161f', surface: '#1d2937', text: '#edf0f4', muted: '#93a1b3' },
 };
 
 export function AppearanceSettings() {

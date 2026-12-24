@@ -14,9 +14,9 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ de
 const MarketplacePage = lazy(() => import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage })));
 
 const THEME_COLORS: Record<string, string> = {
-  obsidian: '#0c0d0e',
-  paper: '#f4f1e9',
-  midnight: '#080b11',
+  obsidian: '#171716',
+  paper: '#efeae0',
+  midnight: '#10161f',
 };
 
 export default function App() {
@@ -33,7 +33,7 @@ export default function App() {
     if (window.innerWidth < 960) updatePrefs({ sidebarOpen: false });
     if (window.innerWidth < 1180) updatePrefs({ rightPanelOpen: false });
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', THEME_COLORS[prefs.theme] || '#111311');
+    if (meta) meta.setAttribute('content', THEME_COLORS[prefs.theme] || '#efeae0');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -51,7 +51,7 @@ export default function App() {
     root.dataset.codeWrap = prefs.codeWrap ? 'on' : 'off';
     root.style.setProperty('--font-scale', String(prefs.fontScale));
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', THEME_COLORS[prefs.theme] || '#111311');
+    if (meta) meta.setAttribute('content', THEME_COLORS[prefs.theme] || '#efeae0');
   }, [prefs]);
 
   // Language attribute for accessibility / spellchecking.

@@ -33,7 +33,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {

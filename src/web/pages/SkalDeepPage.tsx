@@ -566,22 +566,15 @@ export function SkalDeepPage() {
     <div className="deep-page">
       <header className="deep-hero">
         <div className="deep-hero-main">
-          <div className="hero-kicker"><span className="hero-kicker-line" aria-hidden="true" /><span>{t('skaldeep.kicker')}</span></div>
-          <h1 className="deep-title">{t('skaldeep.title1')} <em>{t('skaldeep.titleEm')}</em></h1>
+          <h1 className="deep-title">{t('skaldeep.title1')} {t('skaldeep.titleEm')}</h1>
         </div>
         <div className="deep-hero-side">
           <p>{t('skaldeep.subtitle')}</p>
-          <div className="deep-senses">
-            <span><Eye size={13} /> Screen</span>
-            <span><Waves size={13} /> Audio</span>
-            <span><AudioLines size={13} /> Voice</span>
-          </div>
         </div>
       </header>
 
       {!modelReady && (
         <div className="setup-banner deep-setup">
-          <span className="setup-icon"><Brain size={17} /></span>
           <div className="setup-text">
             <strong>{t('chat.setupTitle')}</strong>
             <span>{readiness?.reason ? t('skaldeep.setupWarn', { reason: readiness.reason }) : t('settings.skaldeep.visionNote', { model, profile: profile?.name || '—' })}</span>
@@ -594,25 +587,33 @@ export function SkalDeepPage() {
 
       <div className="deep-grid">
         <aside className="deep-console">
-          <div className="deep-goal-card">
-            <label htmlFor="deep-goal" className="deep-field-label">{t('skaldeep.goalLabel')}</label>
-            <textarea
-              id="deep-goal"
-              ref={goalInputRef}
-              className="deep-goal-input"
-              value={goal}
-              onChange={(event) => { setGoal(event.target.value); setErrorMsg(''); }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && (!isActive || isWatching)) {
-                  event.preventDefault();
-                  if (isWatching) { if (goal.trim()) { setGoal(''); void steer(goal); } } else void start();
-                }
-              }}
-              placeholder={t('skaldeep.goalPlaceholder')}
-              rows={3}
-              disabled={isWorking}
-              spellCheck={false}
-            />
+          <div className={`deep-goal-card ${isActive ? 'is-active' : ''}`}>
+            {!isActive ? (
+              <>
+                <label htmlFor="deep-goal" className="deep-field-label">{t('skaldeep.goalLabel')}</label>
+                <textarea
+                  id="deep-goal"
+                  ref={goalInputRef}
+                  className="deep-goal-input"
+                  value={goal}
+                  onChange={(event) => { setGoal(event.target.value); setErrorMsg(''); }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      void start();
+                    }
+                  }}
+                  placeholder={t('skaldeep.goalPlaceholder')}
+                  rows={3}
+                  spellCheck={false}
+                />
+              </>
+            ) : (
+              <div className="deep-active-head">
+                <span className="deep-field-label">{t('skaldeep.goalLabel')}</span>
+                <p className="deep-active-goal">{state?.goal || goal || t('skaldeep.newObjective')}</p>
+              </div>
+            )}
             {interim && <div className="deep-interim"><Mic size={13} /> <span>{interim}</span></div>}
             {errorMsg && <div className="deep-inline-error" role="alert">{errorMsg}</div>}
             <div className="deep-controls">
@@ -621,23 +622,11 @@ export function SkalDeepPage() {
                   {starting ? <Loader2 size={16} className="spin" /> : <Play size={16} fill="currentColor" />}
                   <span>{starting ? t('skaldeep.starting') : t('skaldeep.start')}</span>
                 </button>
-              ) : isWatching ? (
-                <>
-                  <button type="button" className="btn btn-primary deep-ctrl" disabled={!goal.trim()} onClick={() => { const next = goal.trim(); if (next) { setGoal(''); setErrorMsg(''); void steer(next); } }}>
-                    <Play size={15} fill="currentColor" /> {t('skaldeep.newObjective')}
-                  </button>
-                  <button type="button" className="btn btn-secondary deep-ctrl deep-stop" onClick={() => void stop()}><Square size={13} fill="currentColor" /> {t('skaldeep.stop')}</button>
-                </>
-              ) : (
-                <>
-                  {status === 'running' ? (
-                    <button type="button" className="btn btn-secondary deep-ctrl" onClick={() => void pause()}><Pause size={15} /> {t('skaldeep.pause')}</button>
-                  ) : (
-                    <button type="button" className="btn btn-primary deep-ctrl" onClick={() => void resume()}><Play size={15} /> {t('skaldeep.resume')}</button>
-                  )}
-                  <button type="button" className="btn btn-secondary deep-ctrl deep-stop" onClick={() => void stop()}><Square size={13} fill="currentColor" /> {t('skaldeep.stop')}</button>
-                </>
-              )}
+              ) : status === 'running' ? (
+                <button type="button" className="btn btn-secondary deep-ctrl" onClick={() => void pause()}><Pause size={15} /> {t('skaldeep.pause')}</button>
+              ) : status === 'paused' ? (
+                <button type="button" className="btn btn-primary deep-ctrl" onClick={() => void resume()}><Play size={15} /> {t('skaldeep.resume')}</button>
+              ) : null}
               <button
                 type="button"
                 className={`mic-btn ${listening ? 'is-listening' : ''}`}
@@ -674,20 +663,12 @@ export function SkalDeepPage() {
                 >
                   <span className="deep-quick-index">0{index + 1}</span>
                   <span>{suggestion}</span>
-                  <ArrowRight size={14} />
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="deep-status-card">
-            <div className="deep-status-row">
-              <span className={`deep-status-pill status-${status}`}>
-                {status === 'running' ? <Loader2 size={13} className="spin" /> : status === 'paused' ? <Pause size={13} /> : status === 'watching' ? <Eye size={13} /> : status === 'done' ? <Check size={13} /> : status === 'error' ? <Eye size={13} /> : status === 'stopped' ? <Square size={11} /> : <Circle size={12} />}
-                {t(`skaldeep.status.${status}`)}
-              </span>
-              <span className="deep-model-chip" title={connectedModel}><Gauge size={13} /> {model}</span>
-            </div>
+          <div className="deep-status-card deep-prefs-card">
             <div className="deep-prefs-row">
               <label className="deep-speed">
                 <span>{t('settings.skaldeep.mouseSpeed').replace(/,.*/, '')}</span>
@@ -715,24 +696,13 @@ export function SkalDeepPage() {
                 <Settings2 size={15} />
               </button>
             </div>
-            {state && state.steps.length > 0 && (
-              <div className="deep-progress-line">
-                <span>{TranscriptStepCount(state)} {t('skaldeep.steps')}</span>
-                <span className="deep-esc-hint">{t('skaldeep.escHint')}</span>
-              </div>
-            )}
-            {(state?.status === 'done' || state?.status === 'watching') && state.summary && (
-              <div className={`deep-done-note ${state.status === 'watching' ? 'is-watching' : ''}`}>
-                <Check size={14} /><span>{state.summary}</span>
-              </div>
-            )}
           </div>
         </aside>
 
         <main className="deep-stage-col">
           <div className="deep-stage-wrap">
             <div className="deep-stage-top">
-              <span className={`deep-live-tag ${status === 'running' || status === 'watching' ? 'is-live' : ''} ${isActive ? 'is-active' : ''}`}>
+              <span className={`deep-live-tag status-${status} ${status === 'running' || status === 'watching' ? 'is-live' : ''} ${isActive ? 'is-active' : ''}`}>
                 <span className="deep-live-dot" aria-hidden="true" />
                 {status === 'running' ? t('skaldeep.live') : status === 'watching' ? t('skaldeep.status.watching') : t(`skaldeep.status.${status}`)}
               </span>
@@ -749,12 +719,11 @@ export function SkalDeepPage() {
                     </span>
                   </>
                 )}
-                {isWorking && <><span className="deep-meta-dot">·</span><span className="deep-running-label"><span className="stream-pulse" /> {t('skaldeep.runningNote')}</span></>}
+                {isWorking && <><span className="deep-meta-dot">·</span><span className="deep-running-label">{t('skaldeep.escHint')}</span></>}
               </div>
             </div>
 
             <div className={`deep-screen ${isActive ? 'is-active' : ''} ${state?.latestScreenshot ? 'has-image' : 'is-empty'}`}>
-              <span className="deep-corner tl" aria-hidden="true" /><span className="deep-corner tr" aria-hidden="true" /><span className="deep-corner bl" aria-hidden="true" /><span className="deep-corner br" aria-hidden="true" />
               {state?.latestScreenshot ? (
                 <>
                   <img src={state.latestScreenshot} alt={t('skaldeep.screenshotAlt')} className="deep-screen-img" draggable={false} />
@@ -791,7 +760,6 @@ export function SkalDeepPage() {
                 </>
               ) : (
                 <div className="deep-screen-empty">
-                  <div className="deep-screen-glyph"><Waves size={32} /></div>
                   <h3>{t('skaldeep.idleTitle')}</h3>
                   <p>{t('skaldeep.idleDesc')}</p>
                 </div>
@@ -840,6 +808,12 @@ export function SkalDeepPage() {
               )}
             </div>
 
+            {(status === 'done' || status === 'watching') && state?.summary && (
+              <div className={`deep-done-note ${status === 'watching' ? 'is-watching' : ''}`}>
+                <Check size={14} /><span>{state.summary}</span>
+              </div>
+            )}
+
             {state?.error && (
               <div className="deep-error-banner" role="alert">
                 <Eye size={16} /><span><strong>{t('skaldeep.errorPrefix')}:</strong> {state.error}</span>
@@ -849,13 +823,12 @@ export function SkalDeepPage() {
 
           <section className="deep-timeline">
             <div className="deep-timeline-head">
-              <h3><Brain size={15} /> {t('skaldeep.timeline')}</h3>
+              <h3>{t('skaldeep.timeline')}</h3>
               <span>{state?.steps.length ? `${state.steps.length} ${t('skaldeep.steps')}` : t('skaldeep.status.idle')}</span>
             </div>
             <div className="deep-timeline-scroll" ref={timelineRef}>
               {steps.length === 0 ? (
                 <div className="deep-timeline-empty">
-                  <span className="deep-timeline-empty-mark"><Waves size={18} /></span>
                   <p>{t('skaldeep.timelineEmpty')}</p>
                 </div>
               ) : (

@@ -398,6 +398,8 @@ try {
   await page.goto(`${base}/settings`, { waitUntil: 'networkidle' });
   await page.waitForSelector('.theme-grid');
   await page.waitForTimeout(280);
+  await page.locator('.theme-card', { hasText: 'Обсидиан' }).click();
+  await page.waitForTimeout(500);
   await shot('07-settings-appearance');
   await page.locator('.theme-card', { hasText: 'Бумага' }).click();
   await page.waitForTimeout(700);
@@ -487,11 +489,16 @@ try {
   await shot('12-settings-english');
   await page.locator('.data-language .segment', { hasText: 'RU' }).click();
   await page.waitForTimeout(250);
+  // Return to the paper-first default so SkalDeep and Marketplace shots show the primary art direction.
+  await page.locator('.settings-nav-item', { hasText: 'Внешний вид' }).click();
+  await page.waitForSelector('.theme-grid');
+  await page.locator('.theme-card', { hasText: 'Бумага' }).click();
+  await page.waitForTimeout(500);
 
   // SkalDeep cockpit with simulated desktop.
   await page.goto(base, { waitUntil: 'networkidle' });
   await page.waitForSelector('.empty-hero');
-  await page.locator('.deep-trigger').click();
+  await page.locator('.sidebar-link', { hasText: 'SkalDeep' }).click();
   await page.waitForSelector('.deep-page');
   await page.waitForTimeout(300);
   await shot('13-skaldeep-idle');
@@ -521,27 +528,28 @@ try {
   check('new objective continues the continuous session', (await page.locator('.deep-step').count()) === 6, `steps=${await page.locator('.deep-step').count()}`);
   await shot('15b-skaldeep-watch');
   await page.locator('.deep-reset-btn').click();
-  await page.waitForSelector('.deep-status-pill.status-stopped', { timeout: 5000 });
-  check('Stop ends continuous SkalDeep', (await page.locator('.deep-status-pill.status-stopped').count()) === 1);
+  await page.waitForSelector('.deep-live-tag.status-stopped', { timeout: 5000 });
+  check('Stop ends continuous SkalDeep', (await page.locator('.deep-live-tag.status-stopped').count()) === 1);
 
   // Marketplace: browse, search, inspect, install and uninstall MCP servers, skills and plugins.
   await page.locator('.sidebar-link', { hasText: 'Маркетплейс' }).click();
   await page.waitForSelector('.mkt-page');
-  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length >= 3, null, { timeout: 15000 });
-  check('marketplace shows featured MCP servers', (await page.locator('.mkt-card').first().innerText()).length > 0 && (await page.locator('.mkt-card').filter({ hasText: 'Demo GitHub MCP' }).count()) === 1);
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-row:not(.mkt-skeleton)').length >= 3, null, { timeout: 15000 });
+  check('marketplace shows featured MCP servers', (await page.locator('.mkt-row').first().innerText()).length > 0 && (await page.locator('.mkt-row').filter({ hasText: 'Demo GitHub MCP' }).count()) === 1);
   await page.waitForTimeout(220);
   await shot('20-marketplace-mcp');
   await page.locator('.mkt-search input').fill('github');
   await page.waitForFunction(() => {
-    const cards = [...document.querySelectorAll('.mkt-card')];
+    const cards = [...document.querySelectorAll('.mkt-row')];
     return cards.length === 1 && cards[0].textContent.includes('Demo GitHub MCP');
   }, null, { timeout: 10000 });
-  await page.locator('.mkt-card').first().click();
+  await page.locator('.mkt-row').first().click();
   await page.waitForSelector('.mkt-drawer');
   check('MCP detail offers npm method with required environment input', (await page.locator('.mkt-drawer').innerText()).includes('DEMO_TOKEN') && (await page.locator('.mkt-method.is-selected').innerText()).includes('npm'));
   await page.locator('.mkt-field input').fill('demo-secret-token');
   await page.locator('.mkt-drawer-foot-right .btn-primary').click();
   await page.waitForSelector('.mkt-installed-box', { timeout: 15000 });
+  await page.waitForFunction(() => !document.querySelector('.mkt-drawer-foot-right .btn-primary')?.disabled, null, { timeout: 15000 });
   await page.waitForTimeout(260);
   const cfgAfterMcp = await api('/api/config');
   const installedMcp = cfgAfterMcp.config.mcpServers?.['com-demo-github-mcp'];
@@ -549,43 +557,47 @@ try {
   await shot('21-marketplace-mcp-installed');
   await page.locator('.mkt-drawer-close').click();
   await page.waitForSelector('.mkt-drawer', { state: 'detached' });
+  for (const closeButton of await page.locator('.toast-close').all()) await closeButton.click().catch(() => undefined);
 
   // Skills tab.
   await page.locator('.mkt-tab', { hasText: 'Навыки' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length >= 4, null, { timeout: 15000 });
-  check('marketplace skills tab lists open skills', (await page.locator('.mkt-card').count()) >= 4);
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-row:not(.mkt-skeleton)').length >= 4, null, { timeout: 15000 });
+  check('marketplace skills tab lists open skills', (await page.locator('.mkt-row').count()) >= 4);
   await page.locator('.mkt-search input').fill('design');
   await page.waitForFunction(() => {
-    const cards = [...document.querySelectorAll('.mkt-card:not(.mkt-skeleton)')];
+    const cards = [...document.querySelectorAll('.mkt-row:not(.mkt-skeleton)')];
     return cards.length === 1 && cards[0].textContent.includes('demo-design');
   }, null, { timeout: 10000 });
   await page.waitForTimeout(220);
   await shot('22-marketplace-skill');
-  await page.locator('.mkt-card').first().click();
+  await page.locator('.mkt-row').first().click();
   await page.waitForSelector('.mkt-drawer');
   await page.locator('.mkt-drawer-foot-right .btn-primary').click();
   await page.waitForSelector('.mkt-installed-box', { timeout: 15000 });
+  await page.waitForFunction(() => !document.querySelector('.mkt-drawer-foot-right .btn-primary')?.disabled, null, { timeout: 15000 });
   await page.waitForTimeout(240);
   const installedSkillFile = path.join(home, 'skills', 'mk-anthropic-demo-design', 'SKILL.md');
   check('marketplace installs skill folder', fs.existsSync(installedSkillFile) && fs.readFileSync(installedSkillFile, 'utf8').includes('Demo Design'));
   await shot('22b-marketplace-skill-installed');
   await page.locator('.mkt-drawer-close').click();
+  for (const closeButton of await page.locator('.toast-close').all()) await closeButton.click().catch(() => undefined);
 
   // Plugins tab.
   await page.locator('.mkt-tab', { hasText: 'Плагины' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length >= 4, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-row:not(.mkt-skeleton)').length >= 4, null, { timeout: 15000 });
   await page.locator('.mkt-search input').fill('Demo Plugin');
   await page.waitForFunction(() => {
-    const cards = [...document.querySelectorAll('.mkt-card:not(.mkt-skeleton)')];
+    const cards = [...document.querySelectorAll('.mkt-row:not(.mkt-skeleton)')];
     return cards.some((card) => card.textContent.includes('Demo Plugin')) && cards.length === 1;
   }, null, { timeout: 10000 });
-  check('marketplace plugin tab lists official catalog', (await page.locator('.mkt-card').first().innerText()).includes('Demo Plugin'));
+  check('marketplace plugin tab lists official catalog', (await page.locator('.mkt-row').first().innerText()).includes('Demo Plugin'));
   await page.waitForTimeout(220);
   await shot('23-marketplace-plugin');
-  await page.locator('.mkt-card').first().click();
+  await page.locator('.mkt-row').first().click();
   await page.waitForSelector('.mkt-drawer');
   await page.locator('.mkt-drawer-foot-right .btn-primary').click();
   await page.waitForSelector('.mkt-installed-box', { timeout: 20000 });
+  await page.waitForFunction(() => !document.querySelector('.mkt-drawer-foot-right .btn-primary')?.disabled, null, { timeout: 15000 });
   await page.waitForTimeout(260);
   const marketplacePluginDir = path.join(home, 'plugins', 'mk-official-demo-plugin');
   const installedManifest = fs.existsSync(path.join(marketplacePluginDir, 'plugin.json')) ? JSON.parse(fs.readFileSync(path.join(marketplacePluginDir, 'plugin.json'), 'utf8')) : {};
@@ -599,16 +611,16 @@ try {
 
   // Installed-only filter on the plugins tab.
   await page.locator('.mkt-installed-filter').click();
-  await page.waitForFunction(() => document.querySelectorAll('.mkt-card:not(.mkt-skeleton)').length === 1, null, { timeout: 10000 });
-  check('installed-only filter shows installed plugin', (await page.locator('.mkt-card').first().innerText()).includes('Demo Plugin'));
+  await page.waitForFunction(() => document.querySelectorAll('.mkt-row:not(.mkt-skeleton)').length === 1, null, { timeout: 10000 });
+  check('installed-only filter shows installed plugin', (await page.locator('.mkt-row').first().innerText()).includes('Demo Plugin'));
   await page.locator('.mkt-installed-filter').click();
 
   // Uninstall the MCP server through the drawer (two-step confirmation).
   await page.locator('.mkt-tab', { hasText: 'MCP-серверы' }).click();
-  await page.waitForSelector('.mkt-card:not(.mkt-skeleton)');
+  await page.waitForSelector('.mkt-row:not(.mkt-skeleton)');
   await page.locator('.mkt-search input').fill('github');
-  await page.waitForFunction(() => [...document.querySelectorAll('.mkt-card:not(.mkt-skeleton)')].some((card) => card.textContent.includes('Demo GitHub MCP')), null, { timeout: 10000 });
-  await page.locator('.mkt-card').filter({ hasText: 'Demo GitHub MCP' }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.mkt-row:not(.mkt-skeleton)')].some((card) => card.textContent.includes('Demo GitHub MCP')), null, { timeout: 10000 });
+  await page.locator('.mkt-row').filter({ hasText: 'Demo GitHub MCP' }).click();
   await page.waitForSelector('.mkt-installed-box');
   await page.locator('.mkt-drawer-foot .btn-danger-text, .mkt-drawer-foot .btn-danger').first().click();
   await page.locator('.mkt-drawer-foot .btn-danger').click();

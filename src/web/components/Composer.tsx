@@ -503,11 +503,6 @@ export function Composer() {
             <button type="button" className="toolbar-btn attach-btn" onClick={() => fileInputRef.current?.click()} disabled={uploadingCount > 0} aria-label={t('chat.attach')} title={`${t('chat.attach')} — ${t('chat.attachHint')}`}>
               {uploadingCount > 0 ? <Loader2 size={17} className="spin" /> : <Paperclip size={17} />}
             </button>
-            <span className="composer-mode-chip" title={mode ? `${modeLabel(mode)} — ${mode.description || ''}` : undefined}>
-              <ModeIcon size={14} />
-              <span>{mode ? modeLabel(mode) : selectedMode}</span>
-              {mode && mode.permission !== 'ask' && <i className={`perm-dot perm-dot-${mode.permission}`} />}
-            </span>
             <button
               ref={modelTriggerRef}
               type="button"
@@ -554,13 +549,6 @@ export function Composer() {
             )}
           </div>
         </div>
-      </div>
-      <div className="composer-under">
-        <span className={`composer-permission ${mode?.permission === 'readonly' ? 'is-readonly' : mode?.permission === 'ask' ? 'is-ask' : 'is-auto'}`}>
-          {footerHint}
-        </span>
-        <span className="composer-under-dot">·</span>
-        <span className="composer-under-path" title={cwd}>{basename(cwd)}</span>
       </div>
     </div>
   );

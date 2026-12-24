@@ -325,12 +325,10 @@ export function MarketplacePage() {
       <div className="mkt-inner">
         <header className="mkt-head">
           <div className="mkt-head-copy">
-            <div className="mkt-kicker"><span className="mkt-kicker-line" />{t('marketplace.kicker')}</div>
             <h1 className="mkt-title">{t('marketplace.title')}</h1>
             <p className="mkt-sub">{t('marketplace.subtitle')}</p>
           </div>
           <div className="mkt-head-side">
-            <div className="mkt-open-badge"><span className="mkt-live-dot" /><Globe size={13} /><span>{t('marketplace.openSources')}</span></div>
             <button type="button" className="btn btn-secondary btn-sm mkt-refresh" onClick={() => void refreshCatalog()} disabled={refreshing || loading}>
               {refreshing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
               {t('marketplace.refresh')}
@@ -339,7 +337,7 @@ export function MarketplacePage() {
         </header>
 
         <div className="mkt-tabs" role="tablist" aria-label={t('marketplace.title')}>
-          {TABS.map(({ id, icon: Icon }) => (
+          {TABS.map(({ id }) => (
             <button
               key={id}
               type="button"
@@ -348,12 +346,8 @@ export function MarketplacePage() {
               className={`mkt-tab ${tab === id ? 'is-active' : ''}`}
               onClick={() => { if (tab !== id) { setSelected(null); setTab(id); setQueryInput(''); setQuery(''); } }}
             >
-              <span className="mkt-tab-icon"><Icon size={16} /></span>
-              <span className="mkt-tab-text">
-                <strong>{t(`marketplace.tab.${id}`)}</strong>
-                <em>{t(`marketplace.tabHint.${id}`)}</em>
-              </span>
-              <span className="mkt-tab-count">{typeof tabTotals[id] === 'number' ? tabTotals[id] : '·'}</span>
+              <span className="mkt-tab-label">{t(`marketplace.tab.${id}`)}</span>
+              {typeof tabTotals[id] === 'number' && <span className="mkt-tab-count">{tabTotals[id]}</span>}
             </button>
           ))}
         </div>
@@ -404,13 +398,6 @@ export function MarketplacePage() {
             {tab === 'plugin' && <span className="mkt-context-note">{t('marketplace.pluginsSourceNote')}</span>}
           </div>
           <div className="mkt-status-right">
-            {pageData?.sources?.length ? (
-              <span className="mkt-source-links">
-                {pageData.sources.slice(0, 4).map((source) => (
-                  <a key={source.id} href={source.url} target="_blank" rel="noreferrer noopener" title={source.label}>{source.label}<ExternalLink size={10} /></a>
-                ))}
-              </span>
-            ) : null}
             {!loading && !error && <span className="mkt-count-badge">{t('marketplace.found', { n: tab === 'plugin' && pageData?.total !== undefined ? pageData.total : pageData?.total ?? items.length })}</span>}
           </div>
         </div>
@@ -425,7 +412,7 @@ export function MarketplacePage() {
           <div className="mkt-source-strip" aria-label={t('marketplace.sourcesAria')}>
             <span className="mkt-source-strip-label">{t('marketplace.sourcesLabel')}</span>
             {pageData.sources.map((source) => (
-              <a key={source.id} className="mkt-source-chip" href={source.url} target="_blank" rel="noreferrer noopener">{source.label}<ExternalLink size={11} /></a>
+              <a key={source.id} className="mkt-source-chip" href={source.url} target="_blank" rel="noreferrer noopener">{source.label}</a>
             ))}
           </div>
         )}
@@ -440,7 +427,7 @@ export function MarketplacePage() {
         ) : loading && items.length === 0 ? (
           <div className="mkt-grid" aria-busy="true" aria-label={t('marketplace.loading')}>
             {Array.from({ length: skeletonCount }).map((_, index) => (
-              <div className="mkt-card mkt-skeleton" key={index}><span className="mkt-skeleton-icon" /><span className="mkt-skeleton-line is-title" /><span className="mkt-skeleton-line" /><span className="mkt-skeleton-line is-short" /></div>
+              <div className="mkt-row mkt-skeleton" key={index}><span className="mkt-skeleton-line is-title" /><span className="mkt-skeleton-line" /><span className="mkt-skeleton-line is-short" /></div>
             ))}
           </div>
         ) : items.length === 0 ? (
@@ -457,8 +444,8 @@ export function MarketplacePage() {
         ) : (
           <>
             <div className="mkt-grid">
-              {items.map((item) => (
-                <MarketplaceCard key={item.id} item={item} locale={locale} onOpen={() => openItem(item)} />
+              {items.map((item, index) => (
+                <MarketplaceCard key={item.id} item={item} index={index + 1} locale={locale} onOpen={() => openItem(item)} />
               ))}
             </div>
             {tab === 'mcp' && (
@@ -494,7 +481,6 @@ export function MarketplacePage() {
         <div className={`mkt-drawer-layer ${installing ? 'is-busy' : ''}`} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !installing) setSelected(null); }}>
           <aside className="mkt-drawer" role="dialog" aria-modal="true" aria-label={selected.title || selected.name}>
             <div className="mkt-drawer-head">
-              <div className={`mkt-drawer-icon kind-${selected.kind}`}><SelectedIcon size={19} /></div>
               <div className="mkt-drawer-title">
                 <span className="mkt-drawer-kicker">{kindLabel(selected.kind, locale)} · {selected.source}</span>
                 <h2>{selected.title || selected.name}</h2>
@@ -512,7 +498,7 @@ export function MarketplacePage() {
                     <span>{t('marketplace.drawer.installedMeta', { id: selected.installId || '—', version: selected.installedVersion || '—' })}</span>
                     {selected.updateAvailable && <em>{t('marketplace.drawer.updateAvailable')}</em>}
                   </div>
-                  <span className={`mkt-status-badge ${selected.updateAvailable ? 'is-update' : 'is-installed'}`}>{selected.updateAvailable ? t('marketplace.updateBadge') : t('marketplace.installedBadge')}</span>
+                  {selected.updateAvailable && <span className="mkt-status-badge is-update">{t('marketplace.updateBadge')}</span>}
                 </div>
               )}
 
@@ -635,35 +621,32 @@ export function MarketplacePage() {
   );
 }
 
-function MarketplaceCard({ item, locale, onOpen }: { item: MarketplaceItem; locale: string; onOpen: () => void }) {
+function MarketplaceCard({ item, index, locale, onOpen }: { item: MarketplaceItem; index: number; locale: string; onOpen: () => void }) {
   const { t } = useI18n();
-  const Icon = displayKindIcon(item.kind);
+  const kindText = item.kind === 'mcp' ? 'MCP' : item.kind === 'skill' ? (locale === 'en' ? 'SKILL' : 'НАВЫК') : locale === 'en' ? 'PLUGIN' : 'ПЛАГИН';
+  const meta = item.kind === 'mcp'
+    ? methodSummary(item.methods[0], locale)
+    : item.kind === 'skill'
+      ? item.category ? categoryLabel(item.category, locale) : item.versionText || 'SKILL.md'
+      : item.category ? categoryLabel(item.category, locale) : (item.versionText || 'plugin');
+  const secondary = item.kind === 'mcp'
+    ? `${item.name} · ${item.version}`
+    : item.kind === 'skill'
+      ? `${item.source}${item.author && item.author !== item.source ? ` · ${item.author}` : ''}`
+      : `${item.author || item.source}${item.versionText && !item.installed ? ` · ${item.versionText}` : ''}`;
   return (
-    <button type="button" className={`mkt-card kind-${item.kind} ${item.installed ? 'is-installed' : ''}`} onClick={onOpen} aria-label={`${item.title || item.name} — ${t('marketplace.openDetails')}`}>
-      <div className="mkt-card-top">
-        <span className={`mkt-card-icon kind-${item.kind}`}>
-          {item.kind === 'mcp' && item.icon ? (
-            <img src={item.icon} alt="" loading="lazy" onError={(event) => { event.currentTarget.style.display = 'none'; }} />
-          ) : null}
-          <Icon size={18} />
-        </span>
-        <div className="mkt-card-badges">
-          {item.installed && <span className={`mkt-badge is-installed ${item.updateAvailable ? 'is-update' : ''}`}><Check size={11} />{item.updateAvailable ? t('marketplace.updateBadge') : t('marketplace.installedBadge')}</span>}
-          {item.category && <span className="mkt-badge is-category">{categoryLabel(item.category, locale)}</span>}
-        </div>
-      </div>
-      <div className="mkt-card-title">
-        <strong>{item.title || item.name}</strong>
-        {item.title && item.title !== item.name && item.kind !== 'skill' && <span>{item.name}</span>}
-      </div>
-      <p className="mkt-card-desc">{item.description}</p>
-      <div className="mkt-card-foot">
-        <span className="mkt-card-source">{item.kind === 'mcp' ? (item.author || 'MCP Registry') : item.kind === 'skill' ? item.source : (item.author || item.source)}</span>
-        <span className="mkt-card-method">
-          {item.kind === 'mcp' ? methodSummary(item.methods[0], locale) : item.kind === 'skill' ? (item.versionText || 'SKILL.md') : (item.category ? categoryLabel(item.category, locale) : 'plugin')}
-        </span>
-        <span className="mkt-card-arrow"><ChevronRight size={15} /></span>
-      </div>
+    <button type="button" className={`mkt-row kind-${item.kind} ${item.installed ? 'is-installed' : ''}`} onClick={onOpen} aria-label={`${item.title || item.name} — ${t('marketplace.openDetails')}`}>
+      <span className="mkt-row-index" aria-hidden="true">{String(index).padStart(2, '0')}</span>
+      <span className="mkt-row-main">
+        <span className="mkt-row-title">{item.title || item.name}</span>
+        <span className="mkt-row-desc">{item.description.replace(/\s+/g, ' ').trim()}</span>
+        <span className="mkt-row-sub">{kindText} · {secondary}</span>
+      </span>
+      <span className="mkt-row-meta">
+        <span className="mkt-row-method">{meta}</span>
+        {item.installed && <span className={`mkt-row-state ${item.updateAvailable ? 'is-update' : ''}`}>{item.updateAvailable ? t('marketplace.updateBadge') : t('marketplace.installedBadge')}</span>}
+      </span>
+      <span className="mkt-row-arrow" aria-hidden="true"><ChevronRight size={16} /></span>
     </button>
   );
 }

@@ -43,13 +43,11 @@ export function ModeControl() {
   const primary = modes.filter((m) => ['plan', 'agent', 'auto'].includes(m.id));
   const current = modes.find((m) => m.id === selectedMode);
   const isPrimary = primary.some((m) => m.id === selectedMode);
-  const CurrentIcon = modeIcon(current?.id ?? selectedMode, current?.icon);
 
   return (
     <div className="mode-control" ref={wrapRef}>
       <div className="segmented" role="group" aria-label={t('mode.label')}>
         {primary.map((mode) => {
-          const Icon = modeIcon(mode.id, mode.icon);
           const active = selectedMode === mode.id;
           return (
             <button
@@ -60,14 +58,12 @@ export function ModeControl() {
               title={modeDescription(mode)}
               aria-pressed={active}
             >
-              <Icon size={14} strokeWidth={2} />
               <span>{modeLabel(mode)}</span>
             </button>
           );
         })}
         {!isPrimary && current && (
           <button type="button" className="segment is-active" title={modeDescription(current)} aria-pressed="true">
-            <CurrentIcon size={14} />
             <span>{modeLabel(current)}</span>
           </button>
         )}

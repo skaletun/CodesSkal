@@ -1,38 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import {
-  ArrowDown,
-  ArrowRight,
-  AudioLines,
-  Cpu,
-  Download,
-  FileText,
-  FolderClosed,
-  GitFork,
-  Image as ImageIcon,
-  Map as MapIcon,
-  Minimize2,
-  Sparkles,
-  Video,
-  Zap,
-} from 'lucide-react';
+import { ArrowDown, ArrowRight, Download, GitFork, Minimize2 } from 'lucide-react';
 import type { ChatMessage, ToolCall } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
-import { basename, formatDateTime, formatTokens } from '../lib/format';
+import { formatDateTime, formatTokens } from '../lib/format';
 import { MessageView, StreamingMessage } from '../components/MessageView';
 import { Composer } from '../components/Composer';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { RightPanel } from '../components/RightPanel';
 import { LogoMark } from '../components/Logo';
 import { ToolCard } from '../components/ToolCard';
-import { modeIcon } from '../components/ModeControl';
 import { Markdown as LazyMarkdown } from '../components/LazyMarkdown';
 
 export function ChatPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { t, locale, list, modeLabel } = useI18n();
+  const { t, locale, list } = useI18n();
   const hydrated = useAppStore((s) => s.hydrated);
   const context = useAppStore((s) => s.context);
   const config = useAppStore((s) => s.config);
@@ -181,7 +165,6 @@ export function ChatPage() {
 
   const exportHref = session ? `/api/sessions/${encodeURIComponent(session.id)}/export?format=md` : undefined;
   const suggestions = list('suggestions');
-  const ModeIcon = modeIcon(mode?.id || selectedMode, mode?.icon);
   const compaction = session?.meta?.compaction;
 
   return (
@@ -233,18 +216,13 @@ export function ChatPage() {
             </div>
           ) : !hasConversation ? (
             <div className="empty-hero">
-              <div className="hero-kicker">
-                <span className="hero-kicker-line" aria-hidden="true" />
-                <span>{t('chat.emptyKicker')}</span>
-              </div>
               <h2 className="hero-title">
-                {t('chat.emptyTitle1')} <em>{t('chat.emptyTitleEm')}</em><span className="hero-dot">?</span>
+                {t('chat.emptyTitle1')} {t('chat.emptyTitleEm')}?
               </h2>
               <p className="hero-sub">{t('chat.emptySubtitle')}</p>
 
               {readiness && !readiness.ready && (
                 <div className="setup-banner">
-                  <span className="setup-icon"><Sparkles size={17} /></span>
                   <div className="setup-text">
                     <strong>{t('chat.setupTitle')}</strong>
                     <span>{t('chat.setupDesc')}</span>
@@ -258,38 +236,10 @@ export function ChatPage() {
               <div className="hero-suggestions" role="group" aria-label={locale === 'en' ? 'Prompt ideas' : 'Идеи запросов'}>
                 {suggestions.map((suggestion, index) => (
                   <button type="button" key={suggestion} className="hero-suggestion" onClick={() => useSuggestion(suggestion)}>
-                    <span className="suggestion-meta">
-                      <span className="suggestion-index">0{index + 1}</span>
-                      <span className="suggestion-tag">{t(`chat.suggestionTag.${index}`)}</span>
-                    </span>
-                    <span className="suggestion-body">
-                      <span className="suggestion-text">{suggestion}</span>
-                      <ArrowRight size={15} className="suggestion-arrow" />
-                    </span>
+                    <span className="suggestion-index">0{index + 1}</span>
+                    <span className="suggestion-text">{suggestion}</span>
                   </button>
                 ))}
-              </div>
-
-              <div className="hero-context">
-                <span className="hero-context-item" title={cwd}><FolderClosed size={13} /> {basename(cwd) || t('chat.workspaceLabel')}</span>
-                <span className="hero-context-sep" />
-                <span className="hero-context-item"><Cpu size={13} /> {profile?.name || '—'} <i>/</i> {selectedModel || profile?.model || '—'}</span>
-                <span className="hero-context-sep" />
-                <span className="hero-context-item"><ModeIcon size={13} /> {mode ? modeLabel(mode) : selectedMode}</span>
-                {context?.instructions.length ? (
-                  <>
-                    <span className="hero-context-sep" />
-                    <span className="hero-context-item"><FileText size={13} /> {context.instructions.length} {locale === 'en' ? 'rules' : 'правил'}</span>
-                  </>
-                ) : null}
-                {!!context?.skills.length && (
-                  <>
-                    <span className="hero-context-sep" />
-                    <span className="hero-context-item"><Sparkles size={13} /> {context.skills.length} {t('chat.skillsLabel').toLowerCase()}</span>
-                  </>
-                )}
-                <span className="hero-context-sep hero-context-sense" />
-                <span className="hero-context-item hero-context-sense" title="SkalDeep Sense"><ImageIcon size={13} /><AudioLines size={13} /><Video size={13} /></span>
               </div>
             </div>
           ) : (

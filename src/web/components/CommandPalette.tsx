@@ -113,7 +113,7 @@ export function CommandPalette() {
     });
 
     const gSettings = t('palette.groupNavigate');
-    for (const section of ['appearance', 'providers', 'agent', 'skaldeep', 'media', 'mcp', 'plugins', 'shortcuts', 'data']) {
+    for (const section of ['appearance', 'providers', 'agent', 'media', 'mcp', 'plugins', 'shortcuts', 'data']) {
       all.push({
         id: `settings:${section}`, group: gSettings, label: t(`settings.nav.${section}`), hint: t(`settings.nav.${section}Hint`) || undefined, icon: section === 'appearance' ? Palette : section === 'providers' ? Sparkles : section === 'agent' ? Command : Settings,
         keywords: `settings ${section} настройки`,
@@ -225,7 +225,6 @@ export function CommandPalette() {
                     <span className="palette-item-icon"><Icon size={16} /></span>
                     <span className="palette-item-label">{item.label}</span>
                     {item.hint && <span className="palette-item-hint">{item.hint}</span>}
-                    <span className="palette-item-enter">↵</span>
                   </button>
                 </div>
               );
@@ -236,7 +235,6 @@ export function CommandPalette() {
           <span><kbd>↑</kbd><kbd>↓</kbd> {t('palette.hintNavigate')}</span>
           <span><kbd>Enter</kbd> {t('palette.hintOpen')}</span>
           <span><kbd>Esc</kbd> {t('palette.hintClose')}</span>
-          <span className="palette-foot-brand">CodesSkal</span>
         </footer>
       </div>
     </div>,

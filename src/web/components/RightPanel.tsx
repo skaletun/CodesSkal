@@ -130,34 +130,14 @@ function SectionTitle({ children, action }: { children: React.ReactNode; action?
 }
 
 function OverviewTab() {
-  const { t, locale, modeLabel } = useI18n();
-  const navigate = useNavigate();
+  const { t } = useI18n();
   const context = useAppStore((s) => s.context);
-  const config = useAppStore((s) => s.config);
   const session = useAppStore((s) => s.session);
   const plan = useAppStore((s) => s.plan);
   const liveUsage = useAppStore((s) => s.liveUsage);
-  const selectedMode = useAppStore((s) => s.selectedMode);
-  const selectedModel = useAppStore((s) => s.selectedModel);
-  const gitStatus = useAppStore((s) => s.gitStatus);
-  const forkSession = useAppStore((s) => s.forkSession);
-  const toast = useAppStore((s) => s.toast);
-  const cwd = session?.cwd || useAppStore.getState().workspaces?.current || '';
-  const mode = context?.modes.find((m) => m.id === (session?.mode || selectedMode));
   const usage = liveUsage || session?.meta.usage;
   const done = plan.filter((p) => p.status === 'done').length;
   const progress = plan.length ? done / plan.length : 0;
-  const profile = config?.profiles[session?.provider || config.provider];
-  const Icon = modeIcon(mode?.id || selectedMode, mode?.icon);
-
-  const copyPath = async () => {
-    try {
-      await navigator.clipboard.writeText(cwd);
-      toast(t('common.pathCopied'), 'success');
-    } catch {
-      toast(t('errors.copyFailed'), 'error');
-    }
-  };
 
   return (
     <div className="rp-stack">
@@ -186,28 +166,7 @@ function OverviewTab() {
         <SectionTitle>{t('panel.context')}</SectionTitle>
         <dl className="rp-facts">
           <div className="rp-fact">
-            <dt><Folder size={14} /> {t('panel.workspace')}</dt>
-            <dd>
-              <span className="rp-fact-strong">{basename(cwd) || '—'}</span>
-              <span className="rp-fact-path" title={cwd}>{shortPath(cwd, 34)}</span>
-            </dd>
-          </div>
-          <div className="rp-fact">
-            <dt><Code2 size={14} /> {t('panel.model')}</dt>
-            <dd>
-              <span className="rp-fact-strong">{selectedModel || profile?.model || '—'}</span>
-              <span className="rp-fact-path">{profile?.name || ''}</span>
-            </dd>
-          </div>
-          <div className="rp-fact">
-            <dt><Icon size={14} /> {t('panel.mode')}</dt>
-            <dd>
-              <span className="rp-fact-strong">{mode ? modeLabel(mode) : selectedMode}</span>
-              <span className="rp-fact-path">{mode ? `${mode.name} · ${t(`mode.perm.${mode.permission}`)}` : ''}</span>
-            </dd>
-          </div>
-          <div className="rp-fact">
-            <dt><FileText size={14} /> {t('panel.rules')}</dt>
+            <dt>{t('panel.rules')}</dt>
             <dd>
               {context?.instructions.length ? (
                 <span className="rp-fact-chips">{context.instructions.slice(0, 4).map((name) => <span className="mini-chip" key={name}>{basename(name)}</span>)}</span>
@@ -217,25 +176,12 @@ function OverviewTab() {
             </dd>
           </div>
           <div className="rp-fact">
-            <dt><FileCode2 size={14} /> {t('panel.skills')}</dt>
+            <dt>{t('panel.skills')}</dt>
             <dd>
               {context?.skills.length ? (
                 <span className="rp-fact-chips">{context.skills.slice(0, 5).map((skill) => <span className="mini-chip" key={skill.name}>{skill.name}</span>)}</span>
               ) : (
                 <span className="rp-fact-muted">{t('panel.noSkills')}</span>
-              )}
-            </dd>
-          </div>
-          <div className="rp-fact">
-            <dt><GitBranch size={14} /> {t('panel.git')}</dt>
-            <dd>
-              {gitStatus?.isRepo ? (
-                <span className="rp-fact-chips">
-                  <span className="mini-chip mono">{gitStatus.branch || 'HEAD'}</span>
-                  <span className={`mini-chip ${gitStatus.files.length ? 'chip-warn' : ''}`}>{gitStatus.files.length ? t('panel.changes', { n: gitStatus.files.length }) : t('panel.clean')}</span>
-                </span>
-              ) : (
-                <span className="rp-fact-muted">{t('panel.notRepo')}</span>
               )}
             </dd>
           </div>
@@ -268,23 +214,6 @@ function OverviewTab() {
         )}
       </section>
 
-      <section className="rp-section">
-        <SectionTitle>{t('panel.quick')}</SectionTitle>
-        <div className="rp-quick-grid">
-          <button type="button" className="rp-quick-btn" disabled={!session} onClick={async () => { const fork = await forkSession(); if (fork) { await useAppStore.getState().loadSession(fork.id); navigate(`/chat/${fork.id}`); toast(t('chat.branchCreated'), 'success'); } }}>
-            <GitFork size={15} /><span>{t('panel.quickFork')}</span>
-          </button>
-          <a className={`rp-quick-btn ${!session ? 'is-disabled' : ''}`} href={session ? `/api/sessions/${encodeURIComponent(session.id)}/export?format=md` : undefined} download onClick={(e) => { if (!session) e.preventDefault(); }}>
-            <Download size={15} /><span>{t('panel.quickExport')}</span>
-          </a>
-          <button type="button" className="rp-quick-btn" onClick={copyPath}>
-            <Copy size={15} /><span>{t('panel.quickCopyPath')}</span>
-          </button>
-          <button type="button" className="rp-quick-btn" onClick={() => navigate('/settings/agent')}>
-            <Settings2 size={15} /><span>{t('panel.quickSettings')}</span>
-          </button>
-        </div>
-      </section>
     </div>
   );
 }

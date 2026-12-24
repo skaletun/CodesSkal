@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  AudioWaveform,
   ChevronDown,
   FolderClosed,
   FolderSearch,
@@ -9,7 +8,6 @@ import {
   PanelLeft,
   PanelRight,
   Search,
-  Settings,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
@@ -151,14 +149,12 @@ function WorkspaceSwitcher() {
 
 export function Topbar() {
   const { t } = useI18n();
-  const navigate = useNavigate();
   const location = useLocation();
   const prefs = useAppStore((s) => s.prefs);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const openPalette = useAppStore((s) => s.openPalette);
   const gitStatus = useAppStore((s) => s.gitStatus);
   const isChat = location.pathname === '/' || location.pathname.startsWith('/chat/');
-  const isDeep = location.pathname === '/skaldeep';
 
   return (
     <header className="topbar">
@@ -190,10 +186,6 @@ export function Topbar() {
           <span className="palette-trigger-label">{t('topbar.commandPalette')}</span>
           <kbd>Ctrl K</kbd>
         </button>
-        <button type="button" className={`deep-trigger ${isDeep ? 'is-active' : ''}`} onClick={() => navigate('/skaldeep')} title={t('nav.skalDeep')}>
-          <span className="deep-trigger-wave"><AudioWaveform size={15} /></span>
-          <span>SkalDeep</span>
-        </button>
         {isChat && (
           <button
             type="button"
@@ -205,9 +197,6 @@ export function Topbar() {
             <PanelRight size={17} />
           </button>
         )}
-        <button type="button" className="icon-btn" onClick={() => navigate('/settings')} aria-label={t('nav.settings')} title={t('nav.settings')}>
-          <Settings size={17} />
-        </button>
       </div>
     </header>
   );

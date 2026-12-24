@@ -9,7 +9,6 @@ import {
   Pin,
   PinOff,
   Plus,
-  Puzzle,
     Search,
     Settings,
     Store,
@@ -38,8 +37,6 @@ export function Sidebar() {
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const prefs = useAppStore((s) => s.prefs);
-  const config = useAppStore((s) => s.config);
-  const capabilities = useAppStore((s) => s.capabilities);
   const context = useAppStore((s) => s.context);
   const newSession = useAppStore((s) => s.newSession);
   const forkSession = useAppStore((s) => s.forkSession);
@@ -124,9 +121,6 @@ export function Sidebar() {
     }
   };
 
-  const activeProfile = config?.profiles[config.provider];
-  const readiness = capabilities?.profiles.find((p) => p.id === config?.provider);
-
   const renderRow = (session: Session) => {
     const active = session.id === activeSessionId;
     const menuOpen = menuId === session.id;
@@ -201,7 +195,7 @@ export function Sidebar() {
           <button type="button" className="brand-button" onClick={goNew} aria-label="CodesSkal — новая сессия">
             <Logo serif={prefs.wordmarkSerif} />
           </button>
-            <span className="version-chip" title="CodesSkal 0.3.0">0.3.0</span>
+            <span className="version-chip" title="CodesSkal 0.4.0">0.4.0</span>
         </div>
 
         <div className="sidebar-actions">
@@ -260,29 +254,16 @@ export function Sidebar() {
             <button type="button" className={`sidebar-link sidebar-link-deep ${location.pathname === '/skaldeep' ? 'is-active' : ''}`} onClick={() => go('/skaldeep')}>
               <span className="deep-icon"><AudioWaveform size={17} /></span>
               <span className="sidebar-link-text">{t('nav.skalDeep')}</span>
-              <span className="live-badge"><span className="live-dot" />LIVE</span>
             </button>
             <button type="button" className={`sidebar-link ${location.pathname === '/marketplace' ? 'is-active' : ''}`} onClick={() => go('/marketplace')}>
               <Store size={16} />
               <span className="sidebar-link-text">{t('nav.marketplace')}</span>
             </button>
-            <button type="button" className={`sidebar-link ${location.pathname === '/settings/plugins' ? 'is-active' : ''}`} onClick={() => go('/settings/plugins')}>
-              <Puzzle size={16} />
-              <span className="sidebar-link-text">{t('nav.plugins')}</span>
-            </button>
-            <button type="button" className={`sidebar-link ${location.pathname.startsWith('/settings') && location.pathname !== '/settings/plugins' ? 'is-active' : ''}`} onClick={() => go('/settings')}>
+            <button type="button" className={`sidebar-link ${location.pathname.startsWith('/settings') ? 'is-active' : ''}`} onClick={() => go('/settings')}>
               <Settings size={16} />
               <span className="sidebar-link-text">{t('nav.settings')}</span>
             </button>
           </nav>
-          <button type="button" className={`provider-card ${readiness && !readiness.ready ? 'is-warning' : ''}`} onClick={() => go('/settings/providers')} title={readiness?.reason || activeProfile?.notes}>
-            <span className={`provider-status-dot ${readiness?.ready ? 'is-ready' : 'is-warn'}`} />
-            <span className="provider-card-text">
-              <span className="provider-card-name">{activeProfile?.name || 'Провайдер'}</span>
-              <span className="provider-card-model">{activeProfile?.model || '—'}</span>
-            </span>
-            <span className="provider-card-state">{readiness?.ready ? t('nav.ready') : t('nav.noKey')}</span>
-          </button>
         </div>
       </aside>
 

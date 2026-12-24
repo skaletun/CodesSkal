@@ -57,8 +57,8 @@ export interface UiPrefs {
 }
 
 export const DEFAULT_PREFS: UiPrefs = {
-  theme: 'obsidian',
-  accent: 'lime',
+  theme: 'paper',
+  accent: 'cobalt',
   density: 'cozy',
   fontScale: 1,
   interfaceFont: 'manrope',
@@ -78,7 +78,7 @@ export const DEFAULT_PREFS: UiPrefs = {
   rightPanelOpen: true,
 };
 
-const PREFS_KEY = 'codeskal.prefs.v1';
+const PREFS_KEY = 'codeskal.prefs.v2';
 
 function loadPrefs(): UiPrefs {
   try {
