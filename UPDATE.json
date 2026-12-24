@@ -1,23 +1,18 @@
 {
-  "version": "0.8.2",
-  "channel": "global",
-  "publishedAt": "2026-12-24T14:10:42.721Z",
+  "version": "0.8.3-latest.1",
+  "channel": "latest",
+  "publishedAt": "2026-12-24T14:29:26.060Z",
   "notes": [
-    "Исправлен SkalDeep: микрофон больше не зависает в «Слушаю / Распознаю» — умное определение речи замолкает в тишине и шуме, а зависшее распознавание прерывается по таймауту",
-    "SkalDeep снова озвучивает ответы: локальный системный синтез речи с очередью, повторами после сбоя и мгновенным прерыванием голосом",
-    "Голосовое общение стало непрерывным: просто говорите, микрофон выключается только вашей кнопкой; SkalDeep можно перебивать, пока он говорит",
-    "Клавиатура больше не перехватывает озвучку: на время речи ввод ненадолго ставится на паузу, а затем продолжается автоматически",
-    "Новый интерактивный оверлей: HUD с живым статусом и кнопками подтверждения, а в режиме ожидания — командная строка с кнопками голоса и отправки",
-    "SkalDeep стал устойчивее: повтор запросов при временных сбоях провайдера, таймауты, понятные фазы работы и речевое подтверждение «да/нет» без ручного ввода",
-    "Локальное распознавание Whisper стало точнее на коротких фразах и отбрасывает ложные «[MUSIC]» / «[BLANK_AUDIO]» на тишине",
-    "Всё лучшее из 0.8.0: редактирование, откат и удаление запросов, очередь сообщений, автоматическая совместимость с провайдерами и ComputerUse"
+    "Свежее превью 0.8.3-latest.1 для Windows: исправления SkalDeep — непрерывный голос без зависаний, системное озвучивание, перебивание голосом и умная пауза ввода",
+    "Интерактивный оверлей-командная строка, подтверждения голосом и кнопками, повторы при сбоях провайдера и фазы активности",
+    "Всё лучшее из стабильной 0.8.2 и 0.8.0: запросы под контролем, очередь сообщений, умные провайдеры и ComputerUse",
+    "Превью может содержать ошибки — для повседневной работы выбирайте канал Global"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.8.2-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.8.2-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.2-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.2-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.8.3-latest.1/CodesSkal-Setup-0.8.3-latest.1-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip",
+    "source": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.8.2",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.8.3-latest.1",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }
