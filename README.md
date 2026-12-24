@@ -146,7 +146,7 @@ CodesSkal сам проверяет новые версии по **Git-ветк�
 2. **Latest:** обновите ветку `dev-latest` (например, из `main`), в её `UPDATE.json` поставьте больший prerelease (`0.6.1-latest.1`), `channel: "latest"`, свои заметки и ссылки; `git push origin dev-latest`.
 3. `available = compareVersions(remote.version, currentVersion) > 0`. Для зеркал/тестов доступны `CODESKAL_UPDATE_REPO`, `CODESKAL_UPDATE_TOKEN` и внедрение `fetchImpl`.
 
-Сейчас: `main` и `global` — **0.6.0**, `dev-latest` — **0.6.1-latest.1** (превью-канал сообщит о доступном обновлении).
+Сейчас: `main` и `global` — **0.6.0** (стабильный установщик в [релизе v0.6.0](https://github.com/skaletun/CodesSkal/releases/tag/v0.6.0)); `dev-latest` — **0.6.1-latest.1**, для него опубликован настоящий превью-установщик в [Pre-release v0.6.1-latest.1](https://github.com/skaletun/CodesSkal/releases/tag/v0.6.1-latest.1). Пользователи канала Latest увидят его сразу и смогут скачать кнопкой «Скачать».
 
 ## CLI
 
