@@ -44,8 +44,7 @@ CodesSkal — настольное приложение для работы с �
 |---|---|---|
 | **Windows 10/11 x64** | [Установщик CodesSkal 0.9.0](https://github.com/skaletun/CodesSkal/releases/download/v0.9.0/CodesSkal-Setup-0.9.0-x64.exe) | 254,9 МБ |
 | Windows x64 | [Портативная версия 0.9.0](https://github.com/skaletun/CodesSkal/releases/download/v0.9.0/CodesSkal-Portable-0.9.0-x64.exe) — без установки | 225,8 МБ |
-| **Linux x64** | AppImage и .deb — в [стабильной версии 0.8.2](https://github.com/skaletun/CodesSkal/releases/tag/v0.8.2); Linux-сборка 0.9.0 появится в ближайшем обновлении | — |
-
+| **Linux x64** | [AppImage 0.9.0](https://github.com/skaletun/CodesSkal/releases/download/v0.9.0/CodesSkal-0.9.0-linux-x86_64.AppImage) · [.deb 0.9.0](https://github.com/skaletun/CodesSkal/releases/download/v0.9.0/CodesSkal-0.9.0-linux-amd64.deb) | ~267 / ~225 МБ |
 | macOS | Собирается автоматически для Apple Silicon и Intel | — |
 
 Хотите первым пробовать новое? Скачайте [превью 0.9.1-latest.1 для Windows](https://github.com/skaletun/CodesSkal/releases/tag/v0.9.1-latest.1). Оно может содержать ошибки — для повседневной работы выбирайте стабильную 0.9.0.
