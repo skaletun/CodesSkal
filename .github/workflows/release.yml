@@ -1,0 +1,102 @@
+name: Release
+
+# Only release creation runs in CI: pushing a version tag builds the installers
+# and publishes them as a GitHub Release. No tests or pull-request checks here.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build · ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            args: --win nsis portable --x64
+            artifact: codeskal-windows-x64
+          - name: macOS Apple Silicon
+            os: macos-14
+            args: --mac dmg zip --arm64
+            artifact: codeskal-macos-arm64
+          - name: macOS Intel
+            os: macos-15-intel
+            args: --mac dmg zip --x64
+            artifact: codeskal-macos-x64
+          - name: Linux x64
+            os: ubuntu-22.04
+            args: --linux AppImage deb --x64
+            artifact: codeskal-linux-x64
+    runs-on: ${{ matrix.os }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools rpm
+      - run: npm ci
+      - run: npm run build
+      - name: Build installers
+        shell: bash
+        run: npx electron-builder ${{ matrix.args }} --publish never
+      - name: Collect installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          path: |
+            release/CodesSkal-Setup-*.exe
+            release/CodesSkal-Portable-*.exe
+            release/CodesSkal-*-mac-*.dmg
+            release/CodesSkal-*-mac-*.zip
+            release/CodesSkal-*-linux-*.AppImage
+            release/CodesSkal-*-linux-*.deb
+
+  release:
+    name: Publish GitHub Release
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: CodesSkal ${{ github.ref_name }}
+          body: |
+            ## CodesSkal ${{ github.ref_name }}
+
+            Ваш личный ИИ-разработчик, который доводит задачи до конца.
+
+            ### Что скачать
+
+            - **Windows:** установщик `CodesSkal-Setup-…-x64.exe` (рекомендуется) или портативная версия `CodesSkal-Portable-…-x64.exe`.
+            - **macOS:** `.dmg` или `.zip` для Apple Silicon и Intel.
+            - **Linux:** `AppImage` или `.deb`.
+
+            Все файлы — в разделе **Assets** ниже. Сборки не подписаны платными сертификатами: SmartScreen или Gatekeeper могут попросить подтверждение.
+
+            ### С чего начать
+
+            1. Установите CodesSkal и откройте приложение.
+            2. В «Настройках → Модель и провайдеры» выберите провайдера и укажите API-ключ.
+            3. На стартовом экране выберите папку проекта и опишите задачу.
+            4. Для большой задачи используйте `/goal <цель>` — агент сам составит план и доведёт её до результата.
+
+            Свежие, но ещё не проверенные версии выходят в канале **Latest**. Для повседневной работы выбирайте **Global**.
+          files: dist-artifacts/**/*
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: false
