@@ -1,6 +1,6 @@
 {
   "name": "codeskal",
-  "version": "0.8.3-latest.1",
+  "version": "0.9.1-latest.1",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",

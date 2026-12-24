@@ -65,12 +65,106 @@ describe('SkalDeep decision parsing', () => {
     expect(bad.error).toBeTruthy();
     expect(bad.decision).toBeUndefined();
   });
+
 });
 
 describe('SkalDeep engine', () => {
   const cleanups: Array<() => void> = [];
   afterEach(() => {
     while (cleanups.length) cleanups.pop()!();
+  });
+
+
+  it('instant risky command still asks the user (approval applies to voice/text grammar too)', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.verifyFinish = false;
+    config.computer.approvalMode = 'risky';
+    saveConfig(config);
+    const computer = new FakeComputer();
+    let release: (() => void) | undefined;
+    let calls = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream() {
+        calls++;
+        if (calls === 1) {
+          await new Promise<void>((resolve) => { release = resolve; });
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Жду', actions: [{ type: 'wait', amount: 5 }] }) };
+        } else {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Готово.' }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    await engine.start('Проверь что-нибудь', { voice: false });
+    await waitFor(engine, () => !!release);
+    // Voice command that types + presses Enter is classified as sending → approval required before input.
+    expect(engine.steer('нажми ctrl+delete')).toBe(true);
+    release?.();
+    const waiting = await waitFor(engine, (s) => s.status === 'awaiting_approval', 3000);
+    expect(waiting.pendingApproval?.title).toContain('Удаление');
+    // The pending model step was allowed to finish its harmless wait; no destructive input ran without consent.
+    expect(computer.executed.filter((action) => action.type === 'hotkey')).toEqual([]);
+    expect(engine.steer('Да')).toBe(true);
+    const done = await waitFor(engine, (s) => s.status === 'done' || s.status === 'error', 4000);
+    expect(computer.executed.some((a) => a.type === 'hotkey' && (a.keys ?? []).join('+').toUpperCase().includes('DELETE'))).toBe(true);
+    expect(done.memory?.some((m) => m.kind === 'steer' && m.text.includes('ctrl+delete'))).toBe(true);
+  });
+
+  it('records audit events and exposes working memory/outcome evidence without leaking typed secrets', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.verifyFinish = false;
+    config.computer.approvalMode = 'off';
+    saveConfig(config);
+    let call = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream() {
+        call++;
+        if (call === 1) yield { type: 'text', delta: JSON.stringify({ thought: 'Печатаю', say: 'Ввожу текст.', actions: [{ type: 'type', text: 'мой password: topsecret', risk: 'high' }] }) };
+        else yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Готово.' }] }) };
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer: new FakeComputer() });
+    await engine.start('Введи текст', { voice: false });
+    const done = await waitFor(engine, (s) => s.status === 'done' || s.status === 'error', 3000);
+    expect(done.status).toBe('done');
+    expect(done.memory?.some((m) => m.kind === 'action' && m.ok === true)).toBe(true);
+    const audit = JSON.stringify(engine.recentAudit());
+    expect(audit).toContain('action');
+    expect(audit).not.toContain('topsecret');
+    expect(audit).not.toContain('password: topsecret');
+    expect(done.annotations).toEqual([]);
+  });
+
+  it('Guide mode publishes persistent guidance annotations for the stage', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
+    saveConfig(config);
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream() {
+        yield { type: 'text', delta: JSON.stringify({ thought: 'Цель — кнопка', say: 'Нажмите «Новая заметка».', actions: [{ type: 'click', x: 752, y: 252 }] }) };
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer: new FakeComputer() });
+    await engine.start('Где новая заметка?', { voice: false, mode: 'guide' });
+    const done = await waitFor(engine, (s) => s.status === 'done', 3000);
+    expect(done.annotations?.some((a) => a.kind === 'text' && a.text?.includes('Новая заметка'))).toBe(true);
+    expect(done.annotations?.some((a) => a.kind === 'circle' && a.x === 752)).toBe(true);
   });
 
   it('runs a real multi-step control loop, executes actions, narrates and finishes', async () => {

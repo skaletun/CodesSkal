@@ -32,13 +32,13 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.8.3-latest.1']);
+git(['commit', '-m', 'Aurora Notes 0.9.1-latest.1']);
 
 function mockDesktopSvg() {
   const width = 1280;
   const height = 720;
   const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.8.3-latest.1'],
+    ['Сегодня', 'Собрать заметки по релизу 0.9.1-latest.1'],
     ['Идеи', 'Добавить экспорт в Markdown'],
     ['Покупки', 'Хлеб, кофе, зелёный чай'],
     ['Встреча', 'Обсудить парсер аргументов'],
@@ -73,7 +73,7 @@ function mockDesktopSvg() {
     <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
     <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
     <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.8.3-latest.1</text>
+    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.9.1-latest.1</text>
     <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
     <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
     <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
@@ -193,7 +193,7 @@ async function createMarketplaceFixture() {
       _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true, updatedAt: '2026-01-03T10:00:00Z' } },
     },
     {
-      server: { name: 'io.demo/sqlite-mcp', title: 'Demo SQLite', description: 'Query local SQLite databases and inspect schemas safely.', version: '0.9.0', packages: [{ registryType: 'pypi', identifier: 'demo-sqlite-mcp', version: '0.9.0', runtimeHint: 'uvx', transport: { type: 'stdio' }, environmentVariables: [{ name: 'DB_PATH', description: 'Path to the database file', default: './data.db' }] }] },
+      server: { name: 'io.demo/sqlite-mcp', title: 'Demo SQLite', description: 'Query local SQLite databases and inspect schemas safely.', version: '0.9.1-latest.1', packages: [{ registryType: 'pypi', identifier: 'demo-sqlite-mcp', version: '0.9.1-latest.1', runtimeHint: 'uvx', transport: { type: 'stdio' }, environmentVariables: [{ name: 'DB_PATH', description: 'Path to the database file', default: './data.db' }] }] },
       _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
     },
     {
@@ -680,6 +680,17 @@ try {
     await page.waitForSelector('.deep-page');
     await page.locator('.deep-mode-btn', { hasText: 'Действие' }).click();
     await page.waitForFunction(() => document.querySelector('.deep-mode-btn.is-active')?.textContent?.includes('Действие'), null, { timeout: 5000 });
+    await overlay.evaluate(() => { document.body.classList.add('is-lit', 'is-wake'); document.getElementById('wake').style.display = 'inline-flex'; });
+    const strayAudit = await overlay.evaluate(() => {
+      const allowed = new Set(['svg', 'hud', 'wake']);
+      const extras = [...document.querySelectorAll('#stage > svg:not(#svg)')];
+      const wakeRect = document.getElementById('wake').getBoundingClientRect();
+      const big = [...document.querySelectorAll('#hud svg, #wake svg')].map((el) => ({ id: el.parentElement?.id, r: el.getBoundingClientRect() })).filter((x) => x.r.width > 0 && (x.r.width > 40 || x.r.height > 40 || x.r.left < wakeRect.left - 2 || x.r.right > wakeRect.right + 2 || x.r.top < wakeRect.top - 2 || x.r.bottom > wakeRect.bottom + 2));
+      const alpha = extras.length;
+      allowed.clear();
+      return { extras: alpha, big: big.length, wake: [wakeRect.x | 0, wakeRect.y | 0, wakeRect.width | 0, wakeRect.height | 0], icons: [...document.querySelectorAll('#wake svg')].map((el) => { const r = el.getBoundingClientRect(); return [r.width | 0, r.height | 0]; }) };
+    });
+    check('no stray or oversized SVG escapes the HUD/wake pill (giant white glyph regression)', strayAudit.extras === 0 && strayAudit.big === 0 && strayAudit.icons.every(([w, h]) => w >= 10 && w <= 20 && h >= 10 && h <= 20), JSON.stringify(strayAudit));
     // The previous reset leaves a stopped state. Switch to a fresh non-continuous run from API for deterministic overlay check.
     await api('/api/skaldeep/reset', 'POST', {});
     await api('/api/skaldeep/start', 'POST', { goal: 'Отправь сообщение «Готово»', voice: false, continuous: false });

@@ -540,7 +540,7 @@ export interface SkalDeepFrame {
 
 export interface SkalDeepAction {
   type: 'move' | 'click' | 'double_click' | 'right_click' | 'middle_click' | 'drag' | 'scroll'
-    | 'type' | 'key' | 'hotkey' | 'wait' | 'say' | 'finish';
+    | 'type' | 'key' | 'hotkey' | 'wait' | 'say' | 'finish' | 'inspect';
   x?: number;
   y?: number;
   toX?: number;
@@ -555,6 +555,17 @@ export interface SkalDeepAction {
   /** The model can mark an action as consequential; the safety gate also classifies actions independently. */
   risk?: 'low' | 'medium' | 'high';
   reason?: string;
+  /** Region of interest for `inspect` (normalized 0..1000 grid). */
+  w?: number;
+  h?: number;
+}
+
+export interface SkalDeepRiskDecision {
+  risky: boolean;
+  risk: 'medium' | 'high';
+  title: string;
+  reason: string;
+  detail: string;
 }
 
 export interface SkalDeepPendingApproval {
@@ -579,6 +590,12 @@ export interface SkalDeepStep {
   pointer?: { x: number; y: number };
   error?: string;
   durationMs?: number;
+  /** Evidence: what changed on screen after this step, and whether the step was verified. */
+  screenChanged?: boolean;
+  /** Independent policy verdict computed before any input. */
+  policy?: { risky: boolean; title?: string; reason?: string };
+  /** Monotonic id used by the overlay to draw annotations. */
+  seq?: number;
 }
 
 export interface SkalDeepState {
@@ -608,13 +625,15 @@ export interface SkalDeepState {
     unchangedStreak: number;
     skippedRepeats: number;
     lastScreenChanged?: boolean;
+    repeatedActions?: number;
   };
   verification?: {
     status: 'verified' | 'rejected' | 'inconclusive';
     note?: string;
+    checkedAt?: string;
   };
   /** Live activity phase of the current step (observation memory, planning, acting, waiting etc.). */
-  activity?: 'idle' | 'observing' | 'planning' | 'acting' | 'waiting' | 'verifying' | 'recovering' | 'speaking';
+  activity?: 'idle' | 'observing' | 'planning' | 'acting' | 'waiting' | 'verifying' | 'recovering' | 'speaking' | 'guiding';
   /** Native desktop input is momentarily suspended so narration isn't typed into the target app. */
   inputPaused?: boolean;
   /** Short human-readable description of the current internal phase, if any. */
@@ -627,5 +646,39 @@ export interface SkalDeepState {
     skippedRepeats: number;
     verificationRejects: number;
     startedAt: string;
+    tokensIn?: number;
+    tokensOut?: number;
   };
+  /** Rolling working memory (observations + completed actions) for long tasks. */
+  memory?: SkalDeepMemoryEntry[];
+  /** Active application/window at the latest observation. */
+  activeWindow?: string;
+  /** Annotations shown on the overlay (current guidance or latest click target). */
+  annotations?: SkalDeepAnnotation[];
+  /** Last independent policy verdicts for the current step. */
+  lastRisk?: SkalDeepRiskDecision;
+  /** Streamed planner progress text. */
+  streamingText?: string;
+}
+
+export interface SkalDeepMemoryEntry {
+  at: string;
+  kind: 'observation' | 'action' | 'outcome' | 'steer' | 'note';
+  text: string;
+  ok?: boolean;
+  step?: number;
+}
+
+export interface SkalDeepAnnotation {
+  id: string;
+  kind: 'point' | 'circle' | 'arrow' | 'rect' | 'text';
+  x?: number;
+  y?: number;
+  toX?: number;
+  toY?: number;
+  w?: number;
+  h?: number;
+  text?: string;
+  color?: string;
+  expiresAt?: string;
 }

@@ -12,6 +12,7 @@
     #stage { position: fixed; inset: 0; }
     #svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
     .hud svg, .wake svg { position: static; inset: auto; display: block; flex: none; overflow: visible; }
+    #stage > svg:not(#svg) { display: none !important; }
     .shape { fill: none; stroke: #9db8ff; stroke-width: 2.5; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)); }
     .shape.click { animation: ringPulse 1.1s ease-out both; }
     .shape.mark { opacity: .9; }
@@ -142,7 +143,7 @@
       <div class="hud-foot"><span id="hudVoice" class="hud-voice">Слушаю…</span><span id="hudTip" class="hud-tip">Говорите в любой момент — можно направлять, уточнять и отменять</span></div>
     </div>
 
-    <div id="wake" class="wake" role="region" aria-label="Голосовое управление SkalDeep"><span id="wakeDot" class="wake-dot"></span><span id="wakeText" class="wake-text">SkalDeep слушает — скажите задачу</span><div class="wake-input-wrap"><input id="wakeInput" class="wake-input" placeholder="Сказать или напечатать задачу…" autocomplete="off" spellcheck="false" aria-label="Задача или сообщение для SkalDeep" /><button id="wakeSend" class="wake-send" title="Отправить" aria-label="Отправить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></div><button id="wakeMic" class="wake-mic" title="Выключить микрофон" aria-label="Выключить микрофон"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button></div>
+    <div id="wake" class="wake" role="region" aria-label="Голосовое управление SkalDeep"><span id="wakeDot" class="wake-dot"></span><span id="wakeText" class="wake-text">SkalDeep слушает — скажите задачу</span><div class="wake-input-wrap"><input id="wakeInput" class="wake-input" placeholder="Сказать или напечатать задачу…" autocomplete="off" spellcheck="false" aria-label="Задача или сообщение для SkalDeep" /><button id="wakeSend" class="wake-send" title="Отправить" aria-label="Отправить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></div><button id="wakeMic" class="wake-mic" title="Выключить микрофон" aria-label="Выключить микрофон"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button></div>
   </div>
   <script src="/skaldeep-voice.js"></script>
   <script>
