@@ -37,7 +37,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.8.3';
+export const APP_VERSION = '0.9.0';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -1401,6 +1401,11 @@ export function createApp(options: CreateAppOptions = {}) {
     await runtime.skaldeep.reset();
     res.json({ state: runtime.skaldeep.snapshot() });
   }));
+  // Read-only diagnostics: recent audit events of the current run (no screenshots or secrets).
+  app.get('/api/skaldeep/audit', (req, res) => {
+    const limit = Math.min(300, Math.max(1, Number(req.query.limit) || 100));
+    res.json({ runId: runtime.skaldeep.snapshot().id, entries: runtime.skaldeep.recentAudit(limit) });
+  });
 
   // -------------------------------------------------------------------------
   // Doctor

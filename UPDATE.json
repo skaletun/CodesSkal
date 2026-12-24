@@ -1,18 +1,20 @@
 {
-  "version": "0.8.3",
+  "version": "0.9.0",
   "channel": "global",
-  "publishedAt": "2026-12-24T14:44:57.690Z",
+  "publishedAt": "2026-12-24T15:43:18.819Z",
   "notes": [
-    "Срочное исправление оверлея SkalDeep: убрана случайная белая иконка во весь экран, которая перекрывала приложение",
-    "Оверлей снова показывает только аккуратную панель управления и строку голосового ввода внизу экрана",
-    "Всё лучшее из 0.8.2: SkalDeep с непрерывным голосом, озвучкой, перебиванием и умной паузой ввода; запросы под контролем и очередь сообщений"
+    "SkalDeep полностью переписан: новое ядро, студия и голосовой контур",
+    "Новая архитектура: протокол действий, рабочая память, журнал аудита без секретов, независимая проверка безопасности и результата",
+    "Умный ввод текста и клавиш, устойчивость к сбоям провайдера, таймауты и восстановление после ошибок",
+    "Обновлённая студия SkalDeep: живой экран, фазы активности, разговор, таймлайн, память, подтверждения голосом и кнопками",
+    "Всё лучшее из 0.8.3: исправленный оверлей без белой фигуры, голос без зависаний, озвучивание, перебивание и управление голосом"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.8.3-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.8.3-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.3-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.8.3-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.9.0-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.9.0-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.9.0-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.9.0-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.8.3",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.0",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }
