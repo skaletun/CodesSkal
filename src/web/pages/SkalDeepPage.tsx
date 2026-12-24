@@ -5,6 +5,7 @@ import {
   AudioLines,
   Brain,
   Check,
+  CheckCheck,
   ChevronDown,
   Circle,
   Eye,
@@ -17,13 +18,16 @@ import {
   RotateCcw,
   SendHorizontal,
   Settings2,
+  ShieldAlert,
+  ShieldCheck,
   Square,
   Volume2,
   VolumeX,
   Waves,
+  X,
   type LucideIcon,
 } from 'lucide-react';
-import type { SkalDeepAction, SkalDeepFrame, SkalDeepState, SkalDeepStatus, SkalDeepStep } from '../../core/types';
+import type { SkalDeepAction, SkalDeepFrame, SkalDeepMode, SkalDeepState, SkalDeepStatus, SkalDeepStep } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 import { getJson, postJson, putJson, type ConfigResponse } from '../lib/api';
@@ -56,6 +60,7 @@ const STATUS_ICONS: Record<SkalDeepStatus, LucideIcon> = {
   idle: Circle,
   running: Loader2,
   paused: Pause,
+  awaiting_approval: ShieldAlert,
   watching: Eye,
   done: Check,
   stopped: Square,
@@ -124,10 +129,12 @@ export function SkalDeepPage() {
   const speakEnabled = localSpeak ?? config?.computer.voiceAutoSpeak ?? true;
   speakRef.current = speakEnabled;
   const status: SkalDeepStatus = state?.status || 'idle';
-  const isWorking = status === 'running' || status === 'paused';
+  const isWorking = status === 'running' || status === 'paused' || status === 'awaiting_approval';
   const isWatching = status === 'watching';
   const isActive = isWorking || isWatching;
   const continuous = state?.continuous ?? config?.computer.continuous ?? false;
+  const mode: SkalDeepMode = state?.mode ?? config?.computer.mode ?? 'act';
+  const pendingApproval = status === 'awaiting_approval' ? state?.pendingApproval : undefined;
   const steps = state?.steps ?? [];
   const transcript = state?.transcript ?? [];
   const lastAssistant = [...transcript].reverse().find((entry) => entry.role === 'assistant');
@@ -434,7 +441,7 @@ export function SkalDeepPage() {
     const clean = (textOverride ?? steerText).trim();
     if (!clean) return;
     const current = stateRef.current;
-    if (current && (current.status === 'running' || current.status === 'paused' || current.status === 'watching')) {
+    if (current && (current.status === 'running' || current.status === 'paused' || current.status === 'awaiting_approval' || current.status === 'watching')) {
       try {
         const res = await postJson<{ ok: boolean; state: SkalDeepState }>('/api/skaldeep/steer', { text: clean });
         setState(res.state);
@@ -453,7 +460,7 @@ export function SkalDeepPage() {
   useEffect(() => {
     voiceHandlerRef.current = (text: string) => {
       const current = stateRef.current;
-      if (current && (current.status === 'running' || current.status === 'paused' || current.status === 'watching')) {
+      if (current && (current.status === 'running' || current.status === 'paused' || current.status === 'awaiting_approval' || current.status === 'watching')) {
         void steer(text);
       } else {
         setGoal(text);
@@ -474,6 +481,26 @@ export function SkalDeepPage() {
     try {
       const res = await postJson<{ state: SkalDeepState }>('/api/skaldeep/resume', {});
       setState(res.state);
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+  const respondApproval = useCallback(async (approved: boolean, remember = false) => {
+    try {
+      const res = await postJson<{ ok: boolean; state: SkalDeepState }>('/api/skaldeep/approve', { approved, remember });
+      setState(res.state);
+      if (approved) toast(remember ? (locale === 'en' ? 'Approved for the rest of this task.' : 'Разрешено до конца задачи.') : (locale === 'en' ? 'Action approved.' : 'Действие разрешено.'), 'success');
+      else toast(locale === 'en' ? 'Action rejected.' : 'Действие отклонено.', 'info');
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  }, [locale, toast]);
+  const changeMode = async (next: SkalDeepMode) => {
+    if (next === mode) return;
+    try {
+      const res = await postJson<{ ok: boolean; mode: SkalDeepMode; state: SkalDeepState }>('/api/skaldeep/mode', { mode: next });
+      setState(res.state);
+      await refreshConfig();
     } catch (error) {
       toast((error as Error).message, 'error');
     }
@@ -509,8 +536,9 @@ export function SkalDeepPage() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (event.target instanceof HTMLElement && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA')) return;
+      if (stateRef.current?.pendingApproval) return;
       const now = Date.now();
-      if (now - lastEscRef.current < 1000 && stateRef.current && (stateRef.current.status === 'running' || stateRef.current.status === 'paused' || stateRef.current.status === 'watching')) {
+      if (now - lastEscRef.current < 1000 && stateRef.current && (stateRef.current.status === 'running' || stateRef.current.status === 'paused' || stateRef.current.status === 'awaiting_approval' || stateRef.current.status === 'watching')) {
         lastEscRef.current = 0;
         void stop();
       } else {
@@ -521,6 +549,21 @@ export function SkalDeepPage() {
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // While a confirmation is pending: Enter approves once, Escape rejects; inputs keep their normal typing behavior.
+  useEffect(() => {
+    if (!pendingApproval) return;
+    const onApprovalKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      const target = event.target;
+      if (target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void respondApproval(event.key === 'Enter');
+    };
+    window.addEventListener('keydown', onApprovalKey, true);
+    return () => window.removeEventListener('keydown', onApprovalKey, true);
+  }, [pendingApproval, respondApproval]);
 
   const updateComputer = async (patch: Record<string, unknown>) => {
     try {
@@ -669,6 +712,27 @@ export function SkalDeepPage() {
           </div>
 
           <div className="deep-status-card deep-prefs-card">
+            <div className="deep-mode-row" role="group" aria-label={locale === 'en' ? 'SkalDeep mode' : 'Режим SkalDeep'}>
+              <span className="deep-mode-label">{locale === 'en' ? 'Mode' : 'Режим'}</span>
+              <div className="deep-mode-options">
+                {([
+                  { id: 'act' as SkalDeepMode, ru: 'Действие', en: 'Act', titleRu: 'Управляет мышью и клавиатурой', titleEn: 'Controls mouse and keyboard' },
+                  { id: 'dry-run' as SkalDeepMode, ru: 'Превью', en: 'Dry run', titleRu: 'Dry-run: планирует и показывает шаги, ничего не нажимая', titleEn: 'Plans and shows steps without clicking' },
+                  { id: 'guide' as SkalDeepMode, ru: 'Подсказка', en: 'Guide', titleRu: 'Показывает, куда нажать — действие выполняете вы', titleEn: 'Points at the target for you to act' },
+                ]).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`deep-mode-btn ${mode === item.id ? 'is-active' : ''}`}
+                    aria-pressed={mode === item.id}
+                    onClick={() => void changeMode(item.id)}
+                    title={locale === 'en' ? item.titleEn : item.titleRu}
+                  >
+                    {locale === 'en' ? item.en : item.ru}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="deep-prefs-row">
               <label className="deep-speed">
                 <span>{t('settings.skaldeep.mouseSpeed').replace(/,.*/, '')}</span>
@@ -710,6 +774,20 @@ export function SkalDeepPage() {
                 <span>{model}</span>
                 <span className="deep-meta-dot">·</span>
                 <span>{connected ? t('skaldeep.connected') : t('skaldeep.connecting')}</span>
+                {mode !== 'act' && (
+                  <>
+                    <span className="deep-meta-dot">·</span>
+                    <span className="deep-mode-chip">{mode === 'dry-run' ? (locale === 'en' ? 'Preview only' : 'Только предпросмотр') : (locale === 'en' ? 'Guide only' : 'Режим подсказки')}</span>
+                  </>
+                )}
+                {isWorking && (state?.guards?.unchangedStreak ?? 0) > 0 && (
+                  <>
+                    <span className="deep-meta-dot">·</span>
+                    <span className="deep-guard-chip" title={locale === 'en' ? 'Progress guard pauses the task if nothing changes after four action steps.' : 'Контроль прогресса: если экран не меняется 4 шага подряд, задача встанет на паузу для вашей проверки.'}>
+                      <ShieldAlert size={12} /> {locale === 'en' ? `no change ${state?.guards?.unchangedStreak}/4` : `без изменений ${state?.guards?.unchangedStreak}/4`}
+                    </span>
+                  </>
+                )}
                 {continuous && isActive && (
                   <>
                     <span className="deep-meta-dot">·</span>
@@ -776,6 +854,24 @@ export function SkalDeepPage() {
               </div>
             </div>
 
+            {pendingApproval && (
+              <div className="deep-approval-card" role="alertdialog" aria-label={locale === 'en' ? 'Confirm SkalDeep action' : 'Подтвердите действие SkalDeep'} aria-live="assertive">
+                <div className={`deep-approval-icon risk-${pendingApproval.risk}`}><ShieldAlert size={19} /></div>
+                <div className="deep-approval-main">
+                  <span className="deep-approval-kicker">{locale === 'en' ? 'Confirmation needed' : 'Нужно ваше подтверждение'} · {pendingApproval.risk === 'high' ? (locale === 'en' ? 'important' : 'важно') : (locale === 'en' ? 'check' : 'проверьте')}</span>
+                  <strong>{pendingApproval.title}</strong>
+                  <p>{pendingApproval.reason}</p>
+                  {pendingApproval.detail && <code className="deep-approval-detail">{pendingApproval.detail}</code>}
+                  <span className="deep-approval-hint">{locale === 'en' ? 'Enter — approve once · Esc — reject' : 'Enter — разрешить один раз · Esc — отклонить'}</span>
+                </div>
+                <div className="deep-approval-actions">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void respondApproval(true)}><Check size={14} /> {locale === 'en' ? 'Allow once' : 'Разрешить'}</button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void respondApproval(true, true)} title={locale === 'en' ? 'Approve similar actions for the rest of this task' : 'Разрешать дальнейшие действия в этой задаче без вопросов'}><CheckCheck size={14} /> {locale === 'en' ? 'Always here' : 'Всегда в задаче'}</button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => void respondApproval(false)}><X size={14} /> {locale === 'en' ? 'Reject' : 'Отклонить'}</button>
+                </div>
+              </div>
+            )}
+
             <div className="deep-steer-row">
               <div className="deep-steer-input-wrap">
                 <AudioLines size={15} className="deep-steer-icon" />
@@ -811,6 +907,16 @@ export function SkalDeepPage() {
             {(status === 'done' || status === 'watching') && state?.summary && (
               <div className={`deep-done-note ${status === 'watching' ? 'is-watching' : ''}`}>
                 <Check size={14} /><span>{state.summary}</span>
+              </div>
+            )}
+
+            {state?.verification && (
+              <div className={`deep-verify-note is-${state.verification.status}`} role="status">
+                {state.verification.status === 'verified' ? <ShieldCheck size={15} /> : <ShieldAlert size={15} />}
+                <span>
+                  <strong>{state.verification.status === 'verified' ? (locale === 'en' ? 'Result checked' : 'Результат проверен') : state.verification.status === 'rejected' ? (locale === 'en' ? 'Verifier asks to continue' : 'Контролёр попросил продолжить') : (locale === 'en' ? 'Verifier note' : 'Заметка контролёра')}:</strong>{' '}
+                  {state.verification.note || (locale === 'en' ? 'The final screenshot was evaluated independently.' : 'Финальный скриншот оценён отдельной проверкой.')}
+                </span>
               </div>
             )}
 

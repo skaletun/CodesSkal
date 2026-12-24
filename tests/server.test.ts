@@ -83,7 +83,7 @@ describe('HTTP server', () => {
     cleanups.push(server.close);
     const health = await request<{ ok: boolean; name: string; version: string }>(server, '/api/health');
     expect(health.status).toBe(200);
-    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.6.0' });
+    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.7.0' });
 
     const config = await request<{ config: { provider: string; agent: { maxSteps: number } }; capabilities: { media: { available: boolean }; profiles: Array<{ id: string; ready: boolean }> } }>(server, '/api/config');
     expect(config.status).toBe(200);

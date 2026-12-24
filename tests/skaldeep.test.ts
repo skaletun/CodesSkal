@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { SkalDeepEngine, normalizeDecision, parseComputerDecision, type SkalDeepComputer } from '../src/core/skaldeep.js';
+import { SkalDeepEngine, classifyActionRisk, normalizeDecision, parseComputerDecision, parseComputerVerification, parseInstantCommand, type SkalDeepComputer } from '../src/core/skaldeep.js';
 import type { ProviderAdapter, ProviderProfile, SkalDeepAction, SkalDeepState } from '../src/core/types.js';
 import { defaultConfig, saveConfig } from '../src/core/config.js';
 import { setupTestEnv } from './helpers.js';
@@ -80,6 +80,8 @@ describe('SkalDeep engine', () => {
     config.provider = 'deepseek';
     config.profiles.deepseek.apiKey = 'test-key';
     config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
     saveConfig(config);
 
     const computer = new FakeComputer();
@@ -139,6 +141,8 @@ describe('SkalDeep engine', () => {
     const config = defaultConfig();
     config.profiles.deepseek.apiKey = 'test-key';
     config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
     saveConfig(config);
     const computer = new FakeComputer();
     let releaseGate: (() => void) | undefined;
@@ -225,6 +229,8 @@ describe('SkalDeep engine', () => {
     config.computer.stepDelayMs = 0;
     config.computer.continuousFps = 8;
     config.computer.continuous = true;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
     saveConfig(config);
     const jpeg = Buffer.from(TINY_JPEG_DATA_URL.split(',')[1], 'base64');
     let captures = 0;
@@ -307,5 +313,208 @@ describe('SkalDeep engine', () => {
     await new Promise((resolve) => setTimeout(resolve, 260));
     expect(captures).toBe(afterStop);
     expect(afterStop).toBeGreaterThanOrEqual(beforeStop);
+  });
+
+  it('parses deterministic instant commands without a model and classifies risky actions outside the model', () => {
+    expect(parseInstantCommand('Прокрути вниз на 4')).toMatchObject({ actions: [{ type: 'scroll', direction: 'down', amount: 4 }] });
+    expect(parseInstantCommand('scroll up')).toMatchObject({ actions: [{ type: 'scroll', direction: 'up', amount: 3 }] });
+    expect(parseInstantCommand('ещё немного', { direction: 'down', amount: 4, at: Date.now() })).toMatchObject({ actions: [{ type: 'scroll', direction: 'down', amount: 2 }] });
+    expect(parseInstantCommand('напечатай "Привет, мир"')).toMatchObject({ actions: [{ type: 'type', text: 'Привет, мир' }] });
+    expect(parseInstantCommand('нажми ctrl+c')).toMatchObject({ actions: [{ type: 'hotkey', keys: ['CTRL', 'C'] }] });
+    expect(parseInstantCommand('press enter')).toMatchObject({ actions: [{ type: 'key', key: 'ENTER' }] });
+    expect(parseInstantCommand('pause')).toMatchObject({ control: 'pause' });
+    expect(parseInstantCommand('продолжай')).toMatchObject({ control: 'resume' });
+    expect(parseInstantCommand('напиши письмо коллеге')).toBeUndefined();
+    expect(parseInstantCommand('прокрути вниз')).toBeDefined();
+    // Harness policy catches send/pay/delete even when the model forgot to mark risk.
+    const submit = classifyActionRisk([{ type: 'type', text: 'Готово' }, { type: 'key', key: 'ENTER' }], 'risky');
+    expect(submit).toMatchObject({ risky: true, risk: 'high' });
+    expect(submit.title).toContain('Отправка');
+    expect(classifyActionRisk([{ type: 'click', x: 10, y: 20 }], 'risky', 'Нажимаю кнопку Отправить')).toMatchObject({ risky: true, risk: 'high' });
+    expect(classifyActionRisk([{ type: 'click', x: 10, y: 20 }], 'risky', 'Открываю настройки')).toMatchObject({ risky: false });
+    expect(classifyActionRisk([{ type: 'click', x: 10, y: 20, risk: 'high', reason: 'Оформить заказ' }], 'risky')).toMatchObject({ risky: true, risk: 'high' });
+    expect(classifyActionRisk([{ type: 'click', x: 10, y: 20 }], 'all')).toMatchObject({ risky: true });
+    expect(classifyActionRisk([{ type: 'key', key: 'ENTER' }], 'off')).toMatchObject({ risky: false });
+    expect(parseComputerVerification('```json\n{"done":false,"reason":"Поле пустое"}\n```')).toEqual({ done: false, reason: 'Поле пустое' });
+    expect(parseComputerVerification('не JSON')).toBeUndefined();
+  });
+
+  it('supports Dry-run and Guide modes without posting any real input', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
+    saveConfig(config);
+    const computer = new FakeComputer();
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream(req) {
+        const system = req.system;
+        if (system.includes('DRY-RUN')) {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'План', say: 'Показываю шаги.', actions: [{ type: 'click', x: 100, y: 200 }, { type: 'type', text: 'пример' }, { type: 'finish', summary: 'План из двух шагов.' }] }) };
+        } else if (system.includes('GUIDE')) {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Цель — кнопка', say: 'Нажмите на кнопку «Новая заметка».', actions: [{ type: 'click', x: 752, y: 252 }] }) };
+        } else {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Готово.' }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    await engine.start('Открой заметку', { voice: false, mode: 'dry-run' });
+    expect(engine.snapshot().mode).toBe('dry-run');
+    const dry = await waitFor(engine, (s) => s.status === 'done');
+    expect(dry.summary).toBe('План из двух шагов.');
+    expect(computer.executed).toEqual([]);
+    expect(dry.steps[0].executed.map((a) => a.type)).toEqual(['click', 'type', 'finish']);
+    await engine.reset();
+    await engine.start('Куда нажать?', { voice: false, mode: 'guide' });
+    const guide = await waitFor(engine, (s) => s.status === 'done' && s.goal === 'Куда нажать?');
+    expect(guide.mode).toBe('guide');
+    expect(guide.summary).toContain('Новая заметка');
+    expect(computer.executed).toEqual([]);
+    expect(guide.steps[0].executed[0]).toMatchObject({ type: 'click', x: 752, y: 252 });
+  });
+
+  it('asks for approval before a consequential action and honours approve / reject', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.verifyFinish = false;
+    config.computer.approvalMode = 'risky';
+    saveConfig(config);
+    const computer = new FakeComputer();
+    let call = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream() {
+        call++;
+        if (call === 1) yield { type: 'text', delta: JSON.stringify({ thought: 'Отправляю ответ', say: 'Печатаю и отправляю.', actions: [{ type: 'type', text: 'Готово!' }, { type: 'key', key: 'ENTER' }] }) };
+        else if (call === 2) yield { type: 'text', delta: JSON.stringify({ thought: 'Отправляю снова', actions: [{ type: 'type', text: 'Готово!' }, { type: 'key', key: 'ENTER' }] }) };
+        else yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Отправлено.' }] }) };
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    await engine.start('Отправь ответ', { voice: false });
+    const waiting = await waitFor(engine, (s) => s.status === 'awaiting_approval');
+    expect(waiting.pendingApproval?.title).toContain('Отправка');
+    expect(waiting.pendingApproval?.detail).toContain('ENTER');
+    expect(computer.executed).toEqual([]);
+    expect(engine.resolveApproval(false)).toBe(true);
+    const secondWait = await waitFor(engine, (s) => s.status === 'awaiting_approval' && s.steps.length === 2, 5000);
+    expect(secondWait.steps[0].error).toContain('Отклонено');
+    expect(computer.executed).toEqual([]);
+    expect(engine.resolveApproval(true, true)).toBe(true);
+    const done = await waitFor(engine, (s) => s.status === 'done');
+    expect(done.summary).toBe('Отправлено.');
+    expect(computer.executed.map((a) => a.type)).toEqual(['type', 'key']);
+    expect(engine.resolveApproval(true)).toBe(false);
+  });
+
+  it('skips an identical action when the screen has not changed and reports the guard', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
+    saveConfig(config);
+    const computer = new FakeComputer();
+    let call = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream(req) {
+        call++;
+        if (call === 1) yield { type: 'text', delta: JSON.stringify({ thought: 'Клик', actions: [{ type: 'click', x: 500, y: 500 }] }) };
+        else if (call === 2) yield { type: 'text', delta: JSON.stringify({ thought: 'Ещё раз', actions: [{ type: 'click', x: 500, y: 500 }] }) };
+        else {
+          expect(req.messages.some((message) => String(message.content).includes('Защита от циклов'))).toBe(true);
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Завершено.' }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    await engine.start('Нажми кнопку', { voice: false });
+    const done = await waitFor(engine, (s) => s.status === 'done');
+    expect(computer.executed.map((a) => a.type)).toEqual(['click']);
+    expect(done.steps[1].error).toContain('Защита от циклов');
+    expect(done.guards).toMatchObject({ skippedRepeats: 1, lastScreenChanged: false });
+    expect(done.summary).toBe('Завершено.');
+  });
+
+  it('verifies finish against a fresh screenshot and continues when the verifier rejects', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = true;
+    saveConfig(config);
+    const computer = new FakeComputer();
+    let mainCalls = 0;
+    let verifyCalls = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream(req) {
+        if (req.system.includes('SkalDeep Verifier')) {
+          verifyCalls++;
+          yield { type: 'text', delta: JSON.stringify(verifyCalls === 1 ? { done: false, reason: 'На экране пока пустое поле.' } : { done: true, reason: 'Текст виден в поле.' }) };
+        } else {
+          mainCalls++;
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', say: 'Всё готово.', actions: [{ type: 'finish', summary: 'Текст введён.' }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    await engine.start('Введи текст', { voice: false });
+    const done = await waitFor(engine, (s) => s.status === 'done', 5000);
+    expect(done.summary).toBe('Текст введён.');
+    expect(done.verification).toMatchObject({ status: 'verified', note: 'Текст виден в поле.' });
+    expect(mainCalls).toBe(2);
+    expect(verifyCalls).toBe(2);
+    expect(done.transcript.some((t) => t.text.includes('На экране пока пустое поле'))).toBe(true);
+  });
+
+  it('executes an instant voice/text command without consuming a model call', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
+    saveConfig(config);
+    const computer = new FakeComputer();
+    let releaseFirst: (() => void) | undefined;
+    let mainCalls = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream() {
+        mainCalls++;
+        if (mainCalls === 1) {
+          await new Promise<void>((resolve) => { releaseFirst = resolve; });
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Первый шаг', actions: [{ type: 'wait', amount: 10 }] }) };
+        } else {
+          expect(releaseFirst).toBeDefined();
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Прокручено.' }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    await engine.start('Прокрути список', { voice: false });
+    await waitFor(engine, () => !!releaseFirst);
+    expect(engine.steer('Прокрути вниз на 2')).toBe(true);
+    expect(engine.snapshot().transcript.some((t) => t.text === 'Прокрути вниз на 2')).toBe(true);
+    releaseFirst?.();
+    const done = await waitFor(engine, (s) => s.status === 'done');
+    expect(computer.executed).toContainEqual({ type: 'scroll', direction: 'down', amount: 2 });
+    expect(done.steps.some((s) => s.thought?.includes('Мгновенная команда'))).toBe(true);
+    expect(mainCalls).toBe(2);
   });
 });

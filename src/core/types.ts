@@ -225,6 +225,12 @@ export interface AppConfig {
     continuous: boolean;
     /** Target continuous capture rate in frames per second (1–10). */
     continuousFps: number;
+    /** act = clicks and types; dry-run = plans every step without touching mouse/keyboard; guide = points at the first target only. */
+    mode: SkalDeepMode;
+    /** risky = confirm consequential actions (default); all = confirm every input batch; off = fully automatic. */
+    approvalMode: SkalDeepApprovalMode;
+    /** Ask the model to verify the final screen before accepting finish. */
+    verifyFinish: boolean;
   };
   mcpServers: Record<string, McpServerConfig>;
   plugins: {
@@ -516,7 +522,9 @@ export interface VideoFrame {
   mimeType: string;
 }
 
-export type SkalDeepStatus = 'idle' | 'running' | 'paused' | 'watching' | 'done' | 'stopped' | 'error';
+export type SkalDeepStatus = 'idle' | 'running' | 'paused' | 'awaiting_approval' | 'watching' | 'done' | 'stopped' | 'error';
+export type SkalDeepMode = 'act' | 'dry-run' | 'guide';
+export type SkalDeepApprovalMode = 'risky' | 'all' | 'off';
 
 export interface SkalDeepFrame {
   dataUrl: string;
@@ -544,6 +552,19 @@ export interface SkalDeepAction {
   direction?: 'up' | 'down' | 'left' | 'right';
   amount?: number;
   summary?: string;
+  /** The model can mark an action as consequential; the safety gate also classifies actions independently. */
+  risk?: 'low' | 'medium' | 'high';
+  reason?: string;
+}
+
+export interface SkalDeepPendingApproval {
+  id: string;
+  title: string;
+  detail: string;
+  reason: string;
+  risk: 'medium' | 'high';
+  actions: SkalDeepAction[];
+  requestedAt: string;
 }
 
 export interface SkalDeepStep {
@@ -579,4 +600,17 @@ export interface SkalDeepState {
   watchingSince?: string;
   frameSeq?: number;
   frameRate?: number;
+  mode?: SkalDeepMode;
+  approvalMode?: SkalDeepApprovalMode;
+  pendingApproval?: SkalDeepPendingApproval;
+  /** Harness-level safeguards: progress telemetry and anti-loop counters. */
+  guards?: {
+    unchangedStreak: number;
+    skippedRepeats: number;
+    lastScreenChanged?: boolean;
+  };
+  verification?: {
+    status: 'verified' | 'rejected' | 'inconclusive';
+    note?: string;
+  };
 }

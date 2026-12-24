@@ -24,6 +24,9 @@ export function SkalDeepSettings() {
     voiceAutoSpeak: config?.computer.voiceAutoSpeak ?? true,
     continuous: config?.computer.continuous ?? false,
     continuousFps: config?.computer.continuousFps ?? 4,
+    mode: config?.computer.mode ?? 'act',
+    approvalMode: config?.computer.approvalMode ?? 'risky',
+    verifyFinish: config?.computer.verifyFinish !== false,
   });
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -40,6 +43,9 @@ export function SkalDeepSettings() {
       voiceAutoSpeak: config.computer.voiceAutoSpeak,
       continuous: config.computer.continuous ?? false,
       continuousFps: config.computer.continuousFps ?? 4,
+      mode: config.computer.mode ?? 'act',
+      approvalMode: config.computer.approvalMode ?? 'risky',
+      verifyFinish: config.computer.verifyFinish !== false,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config]);
@@ -58,6 +64,9 @@ export function SkalDeepSettings() {
           voiceAutoSpeak: form.voiceAutoSpeak,
           continuous: form.continuous,
           continuousFps: Math.min(10, Math.max(1, Math.round(Number(form.continuousFps) || 4))),
+          mode: form.mode,
+          approvalMode: form.approvalMode,
+          verifyFinish: form.verifyFinish,
         },
       });
       applyConfig(res.config, res.capabilities);
@@ -127,6 +136,35 @@ export function SkalDeepSettings() {
           )}
           <div className="form-section-rule" />
           <div className="form-section-title">{t('settings.skaldeep.behaviorTitle')}</div>
+          <SettingRow title={t('settings.skaldeep.defaultMode')} desc={t('settings.skaldeep.defaultModeHint')}>
+            <Segmented
+              value={form.mode}
+              options={[
+                { value: 'act', label: locale === 'en' ? 'Act' : 'Действие' },
+                { value: 'dry-run', label: locale === 'en' ? 'Dry run' : 'Превью' },
+                { value: 'guide', label: locale === 'en' ? 'Guide' : 'Подсказка' },
+              ]}
+              onChange={(mode) => update('mode', mode)}
+              ariaLabel={t('settings.skaldeep.defaultMode')}
+            />
+          </SettingRow>
+          <SettingRow title={t('settings.skaldeep.approvalMode')} desc={t('settings.skaldeep.approvalModeHint')}>
+            <Segmented
+              value={form.approvalMode}
+              options={[
+                { value: 'risky', label: locale === 'en' ? 'Risky only' : 'Опасные' },
+                { value: 'all', label: locale === 'en' ? 'Every step' : 'Каждый шаг' },
+                { value: 'off', label: locale === 'en' ? 'Automatic' : 'Автоматически' },
+              ]}
+              onChange={(approvalMode) => update('approvalMode', approvalMode)}
+              ariaLabel={t('settings.skaldeep.approvalMode')}
+            />
+          </SettingRow>
+          <SettingRow title={t('settings.skaldeep.verifyFinish')} desc={t('settings.skaldeep.verifyFinishHint')}>
+            <button type="button" role="switch" aria-checked={form.verifyFinish} aria-label={t('settings.skaldeep.verifyFinish')} className={`toggle ${form.verifyFinish ? 'is-on' : ''}`} onClick={() => update('verifyFinish', !form.verifyFinish)}>
+              <span className="toggle-knob" />
+            </button>
+          </SettingRow>
           <SettingRow title={t('settings.skaldeep.continuous')} desc={t('settings.skaldeep.continuousHint')}>
             <button type="button" role="switch" aria-checked={form.continuous} aria-label={t('settings.skaldeep.continuous')} className={`toggle ${form.continuous ? 'is-on' : ''}`} onClick={() => update('continuous', !form.continuous)}>
               <span className="toggle-knob" />

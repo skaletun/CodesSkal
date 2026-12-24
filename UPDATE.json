@@ -1,22 +1,21 @@
 {
-  "version": "0.6.0",
+  "version": "0.7.0",
   "channel": "global",
-  "publishedAt": "2026-12-24T12:30:00Z",
+  "publishedAt": "2026-12-24T11:14:11.111Z",
   "notes": [
-    "Новый спокойный интерфейс в духе Codex — в фирменных цветах CodesSkal",
-    "Выбор глубины рассуждения модели прямо над полем ввода",
-    "Цель /goal и план задачи всегда перед глазами: агент сам доводит работу до результата",
-    "Системные уведомления с мягким звуком: готовность, подтверждение, ошибка и достигнутая цель",
-    "Плагины с MCP-инструментами работают сразу после установки",
-    "Классический мастер установки для Windows: выбор папки, ярлыки и запуск приложения сразу после установки",
-    "Два канала обновлений: стабильный Global и свежий Latest"
+    "SkalDeep стал полноценным компьютерным агентом: режимы «Действие», «Превью» и «Подсказка»",
+    "Подтверждение важных действий: отправка, оплата, удаление и закрытие — с понятным описанием шага и кнопками «Разрешить» / «Отклонить»",
+    "Контролёр результата сверяет свежий скриншот с целью, а защита от циклов не даёт агенту повторять бесполезные действия",
+    "Мгновенные голосовые и текстовые команды вроде «прокрути вниз» или «нажми Enter» выполняются без ожидания модели",
+    "Обновлённая студия SkalDeep в стиле Codex, с аккуратной типографикой и понятными настройками",
+    "Всё лучшее из 0.6.0: интерфейс Codex в цветах CodesSkal, выбор рассуждения, /goal и закреплённый план, уведомления со звуком, MCP плагинов, два канала обновлений"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.6.0-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.6.0-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.6.0-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.6.0-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.7.0-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.7.0-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.7.0-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.7.0-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.6.0",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.7.0",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }
