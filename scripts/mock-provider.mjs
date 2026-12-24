@@ -177,6 +177,34 @@ function decide(body) {
 }
 
 const server = http.createServer((req, res) => {
+  if (req.method === 'GET') {
+    const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    if (pathname === '/v1/models' || pathname === '/models') {
+      if (req.headers.authorization !== 'Bearer mock-key') {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid API key for mock provider' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        object: 'list',
+        data: [
+          { id: 'mock-coder', object: 'model', created: 1770000000, owned_by: 'codeskal', context_length: 64000, supported_parameters: ['tools'] },
+          { id: 'mock-coder-pro', object: 'model', created: 1775000000, owned_by: 'codeskal', context_length: 128000, supported_parameters: ['tools', 'reasoning'] },
+          { id: 'mock-vision', object: 'model', created: 1771000000, owned_by: 'codeskal', context_length: 64000, supported_parameters: ['tools'], architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'], modality: 'text+image->text' } },
+          { id: 'mock-audio-preview', object: 'model', created: 1772000000, owned_by: 'codeskal', supported_parameters: ['tools'], architecture: { input_modalities: ['text', 'audio'], output_modalities: ['text'], modality: 'text+audio->text' } },
+          { id: 'text-embedding-3-small', object: 'model', created: 1760000000, owned_by: 'codeskal' },
+          { id: 'whisper-1', object: 'model', created: 1750000000, owned_by: 'codeskal' },
+          { id: 'tts-1', object: 'model', created: 1755000000, owned_by: 'codeskal' },
+          { id: 'dall-e-3', object: 'model', created: 1756000000, owned_by: 'codeskal' },
+        ],
+      }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Not found' } }));
+    return;
+  }
   if (req.method !== 'POST') {
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'Not found' } }));

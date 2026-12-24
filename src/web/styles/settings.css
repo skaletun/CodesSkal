@@ -132,6 +132,23 @@
 .inline-confirm { display: inline-flex; align-items: center; gap: 5px; }
 .model-suggestion-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .model-chip-static { cursor: default; }
+.model-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.model-section-head .discover-models-btn { height: 29px; padding: 0 10px; text-transform: none; letter-spacing: normal; font-family: var(--font-ui); font-size: 0.72rem; font-weight: 640; }
+.discover-models-help { margin: -1px 0 10px; max-width: 72ch; }
+.models-textarea { min-height: 54px; height: auto; resize: vertical; line-height: 1.55; padding-top: 9px; padding-bottom: 9px; }
+.model-chip-select { cursor: pointer; }
+.model-suggestion-more { align-self: center; padding: 0 4px; font-family: var(--font-mono); font-size: 0.61rem; color: var(--text-4); white-space: nowrap; }
+.model-discovery-result { display: flex; flex-direction: column; gap: 7px; margin: 2px 0 4px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--green) 26%, var(--border)); border-radius: 9px; background: color-mix(in srgb, var(--green-bg) 55%, var(--surface-2)); }
+.model-discovery-head { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--text); font-size: 0.76rem; line-height: 1.45; }
+.model-discovery-head > svg { color: var(--green); flex: none; }
+.model-discovery-head strong { font-weight: 680; letter-spacing: -0.005em; }
+.model-discovery-counts { color: var(--text-2); font-size: 0.72rem; }
+.model-discovery-warning { display: flex; align-items: flex-start; gap: 6px; font-size: 0.7rem; line-height: 1.45; color: var(--amber); }
+.model-discovery-warning svg { flex: none; margin-top: 1px; }
+.model-discovery-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 0.69rem; line-height: 1.45; color: var(--text-3); }
+.model-discovery-foot code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 0.61rem; color: var(--text-4); }
+.model-discovery-error { display: flex; align-items: flex-start; gap: 7px; margin: 2px 0 4px; padding: 9px 11px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--red) 28%, var(--border)); background: var(--red-bg); color: var(--red); font-size: 0.73rem; line-height: 1.5; }
+.model-discovery-error svg { flex: none; margin-top: 1px; }
 .compact-toggle-wrap { display: inline-flex; align-items: center; gap: 9px; }
 .compact-toggle-label { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-4); white-space: nowrap; }
 .compact-toggle-label.is-on { color: var(--accent-text); }

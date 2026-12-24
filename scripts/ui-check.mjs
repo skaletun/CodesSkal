@@ -295,6 +295,44 @@ try {
   await page.waitForTimeout(280);
   await shot('09-settings-providers');
   check('provider editor shows mock deepseek profile', (await page.locator('.provider-editor').innerText()).includes('mock-coder'));
+  // Custom provider: check models button queries GET /v1/models and fills model hints + default/vision/audio models.
+  await page.locator('.provider-add-btn').click();
+  await page.waitForSelector('#new-profile-name');
+  await page.locator('#new-profile-name').fill('Mock Gateway');
+  await page.locator('#new-profile-id').fill('mock-gateway');
+  await page.locator('#profile-baseurl').fill(`http://127.0.0.1:${mockPort}/v1`);
+  await page.locator('#profile-apikey').fill('mock-key');
+  await page.waitForFunction(() => !document.querySelector('.discover-models-btn')?.disabled);
+  await page.locator('.discover-models-btn').click();
+  await page.waitForSelector('.model-discovery-result', { timeout: 15000 });
+  const discoveredDefault = await page.locator('#profile-model').inputValue();
+  const discoveredModels = await page.locator('#profile-models').inputValue();
+  const discoveredVision = await page.locator('#profile-vision').inputValue();
+  const discoveredAudio = await page.locator('#profile-audio').inputValue();
+  check(
+    'model check fills default, vision and audio models automatically',
+    discoveredDefault === 'mock-coder-pro' && discoveredVision === 'mock-vision' && discoveredAudio === 'mock-audio-preview',
+    `default=${discoveredDefault}; vision=${discoveredVision}; audio=${discoveredAudio}`,
+  );
+  check(
+    'model check adds every discovered model, including non-chat ones, to hints',
+    ['mock-coder', 'mock-coder-pro', 'mock-vision', 'mock-audio-preview', 'text-embedding-3-small', 'whisper-1', 'tts-1', 'dall-e-3'].every((m) => discoveredModels.includes(m)),
+  );
+  check('model discovery shows a summary of found models', (await page.locator('.model-discovery-counts').innerText()).includes('8 моделей'));
+  // Dismiss the transient toast and centre the auto-filled model fields for a readable screenshot.
+  for (const closeButton of await page.locator('.toast-close').all()) await closeButton.click().catch(() => undefined);
+  await page.locator('#profile-models').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(280);
+  await shot('09b-provider-discovery');
+  await page.locator('.provider-editor-foot-right .btn-primary').click();
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.provider-list-item')).some((el) => el.textContent?.includes('Mock Gateway')), null, { timeout: 10000 });
+  const savedGateway = await api('/api/config');
+  const gatewayProfile = savedGateway.config.profiles['mock-gateway'];
+  check(
+    'custom provider saves discovered model catalog',
+    gatewayProfile?.model === 'mock-coder-pro' && gatewayProfile?.visionModel === 'mock-vision' && gatewayProfile?.audioModel === 'mock-audio-preview' && gatewayProfile?.models?.length === 8,
+    `models=${gatewayProfile?.models?.length}`,
+  );
   await page.locator('.settings-nav-item', { hasText: 'Агент и режимы' }).click();
   await page.waitForSelector('.modes-grid');
   await page.waitForTimeout(220);

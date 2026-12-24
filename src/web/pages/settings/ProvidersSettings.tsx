@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Eye, EyeOff, Plus, Save, ShieldCheck, Star, Trash2, TriangleAlert } from 'lucide-react';
+import { Check, CheckCircle2, Eye, EyeOff, Loader2, Plus, RefreshCw, Save, ShieldCheck, Star, Trash2, TriangleAlert } from 'lucide-react';
 import type { ProviderProfile, ReasoningEffort } from '../../../core/types';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../lib/i18n';
@@ -17,6 +17,28 @@ interface FormState {
   audioModel: string;
   reasoningEffort: ReasoningEffort;
   notes: string;
+}
+
+interface DiscoveredModelInfo {
+  id: string;
+  name?: string;
+  ownedBy?: string;
+  contextLength?: number;
+  capabilities: { chat: boolean; vision: boolean; audio: boolean; tools: boolean; reasoning: boolean };
+  capabilitySource?: string;
+}
+
+interface DiscoverModelsResponse {
+  source: string;
+  endpoint: string;
+  ids: string[];
+  textModels: string[];
+  visionModels: string[];
+  audioModels: string[];
+  reasoningModels: string[];
+  models: DiscoveredModelInfo[];
+  recommended: { model: string; visionModel?: string; audioModel?: string };
+  warnings: string[];
 }
 
 function emptyForm(kind: 'openai-compatible' | 'anthropic' = 'openai-compatible'): FormState {
@@ -57,6 +79,9 @@ export function ProvidersSettings() {
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
+  const [discovering, setDiscovering] = useState(false);
+  const [discovery, setDiscovery] = useState<DiscoverModelsResponse | null>(null);
+  const [discoveryError, setDiscoveryError] = useState('');
 
   const isNew = selectedId === '__new__';
   const profile = isNew ? undefined : config?.profiles[selectedId];
@@ -69,6 +94,8 @@ export function ProvidersSettings() {
     setShowKey(false);
     setError('');
     setConfirmDelete(false);
+    setDiscovery(null);
+    setDiscoveryError('');
     if (id === '__new__') setForm(emptyForm());
     else {
       const p = config?.profiles[id];
@@ -89,7 +116,55 @@ export function ProvidersSettings() {
 
   if (!config) return null;
 
-  const update = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((prev) => ({ ...prev, [key]: value }));
+  const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setError('');
+    // Results of a previous probe are stale as soon as connection settings change.
+    if (key === 'baseUrl' || key === 'kind' || key === 'apiKey') {
+      setDiscovery(null);
+      setDiscoveryError('');
+    }
+  };
+
+  const discoverModels = async () => {
+    if (discovering) return;
+    setDiscoveryError('');
+    setError('');
+    const baseUrl = form.baseUrl.trim();
+    if (!baseUrl) {
+      setDiscoveryError(t('settings.providers.discoverNeedUrl'));
+      return;
+    }
+    setDiscovering(true);
+    try {
+      const res = await postJson<DiscoverModelsResponse>('/api/providers/discover-models', {
+        kind: form.kind,
+        baseUrl,
+        apiKey: form.apiKey,
+        profileId: isNew ? undefined : selectedId,
+        name: form.name.trim() || undefined,
+        currentModel: form.model.trim() || undefined,
+        currentVisionModel: form.visionModel.trim() || undefined,
+        currentAudioModel: form.audioModel.trim() || undefined,
+      });
+      setDiscovery(res);
+      setForm((prev) => ({
+        ...prev,
+        modelsText: res.ids.join(', '),
+        model: res.recommended.model || prev.model,
+        // The server keeps a valid current vision/audio choice, otherwise fills the best detected candidate (or clears a stale one).
+        visionModel: res.recommended.visionModel || '',
+        audioModel: res.recommended.audioModel || '',
+      }));
+      toast(t('settings.providers.discovered', { n: res.ids.length }), 'success');
+    } catch (err) {
+      const message = (err as Error).message;
+      setDiscoveryError(message);
+      toast(message, 'error');
+    } finally {
+      setDiscovering(false);
+    }
+  };
 
   const save = async () => {
     if (saving) return;
@@ -119,12 +194,14 @@ export function ProvidersSettings() {
         await refreshConfig();
         setSelectedId(res.profile.id);
         setForm(formFromProfile(res.profile));
+        setError('');
         toast(t('settings.providers.saved'), 'success');
       } else {
         const res = await putJson<{ profile: ProviderProfile; config: typeof config }>(`/api/profiles/${encodeURIComponent(selectedId)}`, payload);
         applyConfig(res.config);
         await refreshConfig();
         setForm(formFromProfile(res.profile));
+        setError('');
         toast(t('settings.providers.saved'), 'success');
       }
       setConfirmDelete(false);
@@ -175,6 +252,12 @@ export function ProvidersSettings() {
   };
 
   const readyLabel = state?.ready ? t('settings.providers.ready') : state?.reason || '';
+  const parsedModelIds = form.modelsText.split(/[\n,]+/).map((m) => m.trim()).filter(Boolean);
+  const availableModelIds = discovery?.ids?.length ? discovery.ids : parsedModelIds;
+  const rankedModelIds = discovery?.ids?.length ? (discovery.textModels.length ? discovery.textModels : discovery.ids) : parsedModelIds;
+  const suggestionModelIds = rankedModelIds.slice(0, 12);
+  const extraModelCount = Math.max(0, rankedModelIds.length - suggestionModelIds.length);
+  const discoveredInfo = new Map((discovery?.models ?? []).map((m) => [m.id, m]));
 
   return (
     <div className="providers-layout">
@@ -256,7 +339,17 @@ export function ProvidersSettings() {
 
         <div className="form-field">
           <label className="field-label" htmlFor="profile-baseurl">{t('settings.providers.baseUrl')}</label>
-          <input id="profile-baseurl" className="input input-mono" value={form.baseUrl} onChange={(e) => update('baseUrl', e.target.value)} placeholder={form.kind === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.deepseek.com'} spellCheck={false} autoComplete="off" />
+          <input
+            id="profile-baseurl"
+            className="input input-mono"
+            value={form.baseUrl}
+            onChange={(e) => update('baseUrl', e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && form.baseUrl.trim() && !discovering) { e.preventDefault(); void discoverModels(); } }}
+            placeholder={form.kind === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.deepseek.com'}
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <span className="field-help">{t('settings.providers.baseUrlHint')}</span>
         </div>
 
         <div className="form-field">
@@ -268,6 +361,7 @@ export function ProvidersSettings() {
               type={showKey ? 'text' : 'password'}
               value={form.apiKey}
               onChange={(e) => update('apiKey', e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && form.baseUrl.trim() && !discovering) { e.preventDefault(); void discoverModels(); } }}
               placeholder={t('settings.providers.keyPlaceholder')}
               spellCheck={false}
               autoComplete="off"
@@ -282,11 +376,51 @@ export function ProvidersSettings() {
         </div>
 
         <div className="form-section-rule" />
-        <div className="form-section-title">{locale === 'en' ? 'Text model' : 'Текстовая модель'}</div>
+        <div className="form-section-title model-section-head">
+          <span>{locale === 'en' ? 'Text model' : 'Текстовая модель'}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm discover-models-btn"
+            disabled={discovering || !form.baseUrl.trim()}
+            onClick={() => void discoverModels()}
+            title={t('settings.providers.discoverHint')}
+          >
+            {discovering ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+            {discovering ? t('settings.providers.discovering') : t('settings.providers.discover')}
+          </button>
+        </div>
+        <div className="field-help discover-models-help">{t('settings.providers.discoverHint')}</div>
+        {discoveryError && (
+          <div className="model-discovery-error" role="alert">
+            <TriangleAlert size={15} />
+            <span>{discoveryError}</span>
+          </div>
+        )}
+        {discovery && (
+          <div className="model-discovery-result" role="status">
+            <div className="model-discovery-head">
+              <CheckCircle2 size={15} />
+              <strong>{t('settings.providers.discoveredTitle')}</strong>
+              <span className="model-discovery-counts">{t('settings.providers.discoveredSummary', {
+                total: discovery.ids.length,
+                chat: discovery.textModels.length,
+                vision: discovery.visionModels.length,
+                audio: discovery.audioModels.length,
+              })}</span>
+            </div>
+            {discovery.warnings.map((warning) => (
+              <div className="model-discovery-warning" key={warning}><TriangleAlert size={13} /><span>{warning}</span></div>
+            ))}
+            <div className="model-discovery-foot">
+              <span>{t('settings.providers.discoveredSavedHint')}</span>
+              <code title={discovery.endpoint}>{discovery.endpoint}</code>
+            </div>
+          </div>
+        )}
         <div className="form-grid">
           <div className="form-field">
             <label className="field-label" htmlFor="profile-model">{t('settings.providers.model')}</label>
-            <input id="profile-model" className="input input-mono" value={form.model} onChange={(e) => update('model', e.target.value)} placeholder="deepseek-chat" spellCheck={false} />
+            <input id="profile-model" className="input input-mono" list="profile-model-options" value={form.model} onChange={(e) => update('model', e.target.value)} placeholder="deepseek-chat" spellCheck={false} autoComplete="off" />
           </div>
           <div className="form-field">
             <label className="field-label" htmlFor="profile-reasoning">{t('settings.providers.reasoning')}</label>
@@ -300,8 +434,32 @@ export function ProvidersSettings() {
         </div>
         <div className="form-field">
           <label className="field-label" htmlFor="profile-models">{t('settings.providers.models')}</label>
-          <input id="profile-models" className="input input-mono" value={form.modelsText} onChange={(e) => update('modelsText', e.target.value)} placeholder="deepseek-chat, deepseek-reasoner" spellCheck={false} />
-          {form.modelsText.trim() && <div className="model-suggestion-row">{form.modelsText.split(/[\n,]+/).map((m) => m.trim()).filter(Boolean).slice(0, 8).map((m) => <button type="button" key={m} className={`model-chip model-chip-static ${m === form.model ? 'is-active' : ''}`} onClick={() => update('model', m)}>{m}</button>)}</div>}
+          <textarea id="profile-models" className="input input-mono models-textarea" rows={2} value={form.modelsText} onChange={(e) => update('modelsText', e.target.value)} placeholder="deepseek-chat, deepseek-reasoner" spellCheck={false} />
+          {suggestionModelIds.length > 0 && (
+            <div className="model-suggestion-row" aria-label={t('settings.providers.models')}>
+              {suggestionModelIds.map((m) => {
+                const meta = discoveredInfo.get(m);
+                const flags = [
+                  meta?.capabilities.vision ? 'vision' : '',
+                  meta?.capabilities.audio ? 'audio' : '',
+                  meta?.capabilities.reasoning ? 'reasoning' : '',
+                ].filter(Boolean);
+                return (
+                  <button
+                    type="button"
+                    key={m}
+                    className={`model-chip model-chip-select ${m === form.model ? 'is-active' : ''}`}
+                    onClick={() => update('model', m)}
+                    title={`${t('settings.providers.useAsDefault')}${flags.length ? ` · ${flags.join(' · ')}` : ''}`}
+                  >
+                    {m}
+                  </button>
+                );
+              })}
+              {extraModelCount > 0 && <span className="model-suggestion-more">{t('settings.providers.modelsMore', { n: extraModelCount })}</span>}
+            </div>
+          )}
+          <datalist id="profile-model-options">{availableModelIds.map((m) => <option key={m} value={m} />)}</datalist>
         </div>
 
         <div className="form-section-rule" />
@@ -309,12 +467,14 @@ export function ProvidersSettings() {
         <div className="form-grid">
           <div className="form-field">
             <label className="field-label" htmlFor="profile-vision">{t('settings.providers.visionModel')} <span className="field-optional">{t('common.optional')}</span></label>
-            <input id="profile-vision" className="input input-mono" value={form.visionModel} onChange={(e) => update('visionModel', e.target.value)} placeholder="gpt-4o / qwen2.5-vl / gemini-2.5-pro" spellCheck={false} />
+            <input id="profile-vision" className="input input-mono" list="profile-vision-options" value={form.visionModel} onChange={(e) => update('visionModel', e.target.value)} placeholder="gpt-4o / qwen2.5-vl / gemini-2.5-pro" spellCheck={false} autoComplete="off" />
+            <datalist id="profile-vision-options">{(discovery?.visionModels ?? []).map((m) => <option key={m} value={m} />)}</datalist>
             <span className="field-help">{t('settings.providers.visionHint')}</span>
           </div>
           <div className="form-field">
             <label className="field-label" htmlFor="profile-audio">{t('settings.providers.audioModel')} <span className="field-optional">{t('common.optional')}</span></label>
-            <input id="profile-audio" className="input input-mono" value={form.audioModel} onChange={(e) => update('audioModel', e.target.value)} placeholder="gpt-4o-audio-preview" spellCheck={false} />
+            <input id="profile-audio" className="input input-mono" list="profile-audio-options" value={form.audioModel} onChange={(e) => update('audioModel', e.target.value)} placeholder="gpt-4o-audio-preview" spellCheck={false} autoComplete="off" />
+            <datalist id="profile-audio-options">{(discovery?.audioModels ?? []).map((m) => <option key={m} value={m} />)}</datalist>
             <span className="field-help">{t('settings.providers.audioHint')}</span>
           </div>
         </div>
@@ -343,7 +503,7 @@ export function ProvidersSettings() {
           </div>
           <div className="provider-editor-foot-right">
             {!isNew && <span className="provider-saved-hint">{saving ? t('settings.providers.saving') : state?.ready ? <><Check size={13} /> {t('settings.providers.ready')}</> : state?.reason}</span>}
-            <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void save()}>
+            <button type="button" className="btn btn-primary" disabled={saving || discovering} onClick={() => void save()}>
               <Save size={15} /> {saving ? t('settings.providers.saving') : t('settings.providers.save')}
             </button>
           </div>

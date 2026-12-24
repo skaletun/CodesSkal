@@ -1,4 +1,4 @@
-# CodesSkal 0.2.0
+# CodesSkal 0.2.1
 
 **Локальный ИИ-агент для разработки — веб-студия, CLI и нативное приложение.** CodesSkal читает и правит код, запускает команды в настоящем PTY-терминале, работает с Git, MCP, плагинами, субагентами и медиа. SkalDeep управляет компьютером по живому потоку кадров и остаётся в режиме наблюдения после завершения этапа.
 
@@ -6,7 +6,7 @@
 
 ![CodesSkal — стартовый экран](docs/screenshots/01-hero.png)
 
-## Что нового в 0.2.0
+## Что нового
 
 - **Настоящий PTY-терминал** в студии: `xterm.js` + `node-pty` + WebSocket, интерактивные `vim`, `top`, REPL, изменение размера, несколько клиентов на одну сессию. Это уже не «консоль после завершения».
 - **Непрерывный SkalDeep**: фоновый поток кадров экрана (1–10 к/с), живой предпросмотр в студии, статус **«Наблюдает»** после `finish`, новая цель/подсказка без перезапуска, плавный останов. В Electron — прозрачный click-through оверлей поверх всего рабочего стола: указатель, кольца клика, линии перетаскивания, подписи действий и субтитры.
@@ -27,6 +27,7 @@
 | ![PTY-терминал](docs/screenshots/05b-terminal.png) Настоящий PTY-терминал | ![SkalDeep наблюдает](docs/screenshots/15b-skaldeep-watch.png) SkalDeep: живой поток и наблюдение |
 | ![Настройки](docs/screenshots/07-settings-appearance.png) Внешний вид | ![Бумажная тема](docs/screenshots/08-settings-paper.png) Тема «Бумага» |
 | ![Electron](docs/screenshots/19-desktop-packaged.png) Упакованный CodesSkal (без Node.js в PATH) | ![Mobile](docs/screenshots/16-mobile-hero.png) Мобильный экран |
+| ![Проверка моделей провайдера](docs/screenshots/09b-provider-discovery.png) Автоматическая проверка моделей провайдера | ![MCP HTTP и OAuth](docs/screenshots/11b-settings-mcp.png) MCP: Streamable HTTP и OAuth |
 
 Остальные кадры — в [docs/screenshots](docs/screenshots): подтверждения с diff, Git, предпросмотр файлов, палитра команд, провайдеры, агент, диагностика, English UI, SkalDeep, MCP/OAuth и STT.
 
@@ -36,15 +37,15 @@
 
 | Платформа | Файлы | Примечание |
 |---|---|---|
-| Windows x64 | `CodesSkal-Setup-0.2.0-x64.exe` — установщик, 176,5 МБ (NSIS: выбор папки, ярлыки, деинсталлятор); `CodesSkal-Portable-0.2.0-x64.exe` — портативный, 147,5 МБ | Собрано, установлено и проверено локально на Windows 11 |
-| Linux x64 | `linux/CodesSkal-0.2.0-linux-x86_64.AppImage` (185,4 МБ), `linux/CodesSkal-0.2.0-linux-amd64.deb` (142,9 МБ) | Собрано в Ubuntu 24.04 (WSL) реальным `electron-builder`; приложение запущено под Xvfb, CI собирает на Ubuntu 22.04 |
+| Windows x64 | `CodesSkal-Setup-0.2.1-x64.exe` — установщик, 176,6 МБ (NSIS: выбор папки, ярлыки, деинсталлятор); `CodesSkal-Portable-0.2.1-x64.exe` — портативный, 147,5 МБ | Собрано, установлено и проверено локально на Windows 11 |
+| Linux x64 | `linux/CodesSkal-0.2.1-linux-x86_64.AppImage` (185,5 МБ), `linux/CodesSkal-0.2.1-linux-amd64.deb` (142,9 МБ) | Собрано в Ubuntu 24.04 (WSL) реальным `electron-builder`; приложение запущено под Xvfb, CI собирает на Ubuntu 22.04 |
 | macOS Apple Silicon / Intel | `.dmg` и `.zip` для `arm64` и `x64` (CI) | Собираются workflow `.github/workflows/build.yml` на `macos-14` и `macos-15-intel`; локально Mac-сборка не выполнялась |
 
 Сборки **не подписаны** (нет сертификатов Apple/Microsoft). Windows SmartScreen и macOS Gatekeeper могут предупредить: на macOS откройте приложение через «Открыть» в контекстном меню или `xattr -dr com.apple.quarantine /Applications/CodesSkal.app`. Для подписи добавьте сертификаты в секреты CI.
 
 **Приложение не требует системного Node.js.** Сервер, `node-pty`, `sharp` и захват экрана работают внутри Electron. Для инструментов `listen_audio`/`watch_video` нужен `ffmpeg`/`ffprobe` в `PATH` (или путь в настройках); диагностика подскажет, если их нет. Ollama, если используется, запускается отдельно.
 
-Linux: сделайте файл исполняемым (`chmod +x CodesSkal-*.AppImage`) или установите `sudo apt install ./CodesSkal-0.2.0-linux-amd64.deb`. Для SkalDeep в X11/Wayland (через XWayland) могут понадобиться права на захват экрана и эмуляцию ввода.
+Linux: сделайте файл исполняемым (`chmod +x CodesSkal-*.AppImage`) или установите `sudo apt install ./CodesSkal-0.2.1-linux-amd64.deb`. Для SkalDeep в X11/Wayland (через XWayland) могут понадобиться права на захват экрана и эмуляцию ввода.
 
 ### Из исходников
 
@@ -146,6 +147,14 @@ SkalDeep — кросс-платформенный аналог SkyDive: аге�
 
 Встроенные профили: **DeepSeek**, **OpenAI**, **Anthropic**, **OpenRouter**, **Ollama** (локально, без ключа), плюс свои OpenAI-совместимые и Anthropic-совместимые профили. Поддерживаются streaming SSE, reasoning/thinking-дельты, tool calls, usage, vision и нативный звук (`audioModel`), повторы при несовместимых параметрах. Ключи можно задать в настройках или через `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `CODESKAL_API_KEY`. **Демо-провайдера нет**: без настроенного профиля приложение подсказывает, что подключить; mock-провайдер используется только в тестах.
 
+**Проверка моделей.** Заполните Base URL и API-ключ в карточке провайдера (для нового профиля — «Добавить свой API») и нажмите «Проверить модели» или Enter в поле Base URL / API-ключа. Сервер (`POST /api/providers/discover-models`) сам определяет протокол:
+
+- OpenAI-совместимые API и шлюзы: `GET {base}/models` (при 404 — `{base}/v1/models`), Bearer-токен; понимает форматы `data`, `models`, `items` и plain-array, включая метаданные OpenRouter (`architecture.input_modalities`, `supported_parameters`, `context_length`).
+- Anthropic: `GET {base}/v1/models` с `x-api-key` и `anthropic-version`, постраничная выборка (`has_more` / `last_id` → `after_id`).
+- Ollama: `/v1/models` и/или нативные `/api/tags` + `/api/show` (capabilities `tools`, `vision`, `thinking`); работает даже на старых версиях Ollama без OpenAI-эндпоинта.
+
+Найденные модели (все, включая embedding, TTS, Whisper и image-модели) записываются в «Подсказки моделей». Для чата по умолчанию выбирается сильнейшая подходящая модель (исключаются embedding/whisper/TTS/image/realtime/rerank и т.п.); текущая модель сохраняется, если она есть в новом списке. Vision- и аудиомодель выбираются по метаданным провайдера, а при их отсутствии — по именам (`-vl`, `vision`, `omni`, `audio-preview`, Claude/Gemini/GPT-4o и т. д.); невалидные прежние значения заменяются или очищаются. В форме появляются счётчик найденного, предупреждения, кликабельные чипы (клик делает модель основной) и выпадающие списки для vision/audio. Изменения уже подставлены в форму — проверьте их и нажмите «Сохранить провайдера». При ошибке (401/403, пустой список, 404, таймаут, нет соединения) показывается конкретная причина с подсказкой, что проверить. Живой каталог OpenRouter (490 моделей на момент проверки) был разобран без ключа; полный сценарий для своего провайдера проверяется в UI-тесте.
+
 ## Настройки, данные и безопасность
 
 `~/.codeskal/`: `config.json` (настройки, профили, ключи, MCP), `codeskal.db` (SQLite WAL), `artifacts/`, `uploads/`, `models/transformers/` (локальный Whisper), `plugins/`, `skills/`, `commands/`, `modes/`, глобальные `AGENTS.md`/`CODESKAL.md`.
@@ -159,12 +168,12 @@ SkalDeep — кросс-платформенный аналог SkyDive: аге�
 
 Замеры сделаны на этой машине (Windows 11, Node 24.14.1) по отчёту `vite build`:
 
-| | 0.1.0 | 0.2.0 |
+| | 0.1.0 | 0.2.1 |
 |---|---|---|
-| Основной JS (min) | 896 КБ | 476,7 КБ |
-| Основной JS (gzip) | 262 КБ | 146,2 КБ |
-| CSS (gzip) | ~158 КБ min | 28,8 КБ gzip |
-| Тяжёлые части | всё в одном чанке | Markdown/GFM 49,7 КБ gzip, xterm 86,2 КБ gzip, настройки 20,7 КБ, SkalDeep 7,4 КБ — по требованию |
+| Основной JS (min) | 896 КБ | 479,1 КБ |
+| Основной JS (gzip) | 262 КБ | 146,8 КБ |
+| CSS (gzip) | ~158 КБ min | 29,1 КБ gzip |
+| Тяжёлые части | всё в одном чанке | Markdown/GFM 49,7 КБ gzip, xterm 86,2 КБ gzip, настройки 21,6 КБ, SkalDeep 7,4 КБ — по требованию |
 | Подсветка кода | все языки в основном чанке | highlight.js core + 17 грамматик отдельными ленивыми чанками |
 
 Что изменено по существу:
@@ -174,7 +183,7 @@ SkalDeep — кросс-платформенный аналог SkyDive: аге�
 - **Сеть/SkalDeep**: кадры потока передаются отдельными SSE-событиями, дубликаты отбрасываются по SHA-1, состояние не перепубликуется на каждый кадр; live-предпросмотр хранит только последний кадр. В маршрутах PTY WebSocket бинарные кадры без permessage-deflate; на сервере heartbeat.
 - **Сервер**: SQLite WAL + `synchronous=NORMAL`, кэш страниц 16 МБ, `temp_store=MEMORY`, авто check-point; индексы по сессиям/сообщениям/родителю; статика с `Cache-Control: immutable` для хешированных ассетов, `no-cache` для `index.html`/`sw.js`; `sw.js` версионируется.
 - **Установщик**: `npmRebuild: false` для Electron (нативные модули уже N-API/пребилды), сервер использует Electron как Node, не требуется внешний рантайм; native-зависимости остаются в `node_modules`.
-- **Размер установщиков**: хук `scripts/after-pack.cjs` после упаковки оставляет только ONNX Runtime целевой платформы/архитектуры, удаляет ненужный браузерный `onnxruntime-web`, web-сборку Transformers.js и 327-МБ CUDA-провайдер на Linux. Это уменьшило Windows Setup с 242 до 176,5 МБ, portable с 183 до 147,5 МБ, Linux AppImage примерно с 456 до 185 МБ, `.deb` с 282 до 143 МБ. Локальный Whisper после обрезки проверен в упакованном Windows-приложении.
+- **Размер установщиков**: хук `scripts/after-pack.cjs` после упаковки оставляет только ONNX Runtime целевой платформы/архитектуры, удаляет ненужный браузерный `onnxruntime-web`, web-сборку Transformers.js и 327-МБ CUDA-провайдер на Linux. Это уменьшило Windows Setup с 242 до 176,6 МБ, portable с 183 до 147,5 МБ, Linux AppImage примерно с 456 до 185,5 МБ, `.deb` с 282 до 143 МБ. Локальный Whisper после обрезки проверен в упакованном Windows-приложении.
 
 Узкие места, которые честно остаются: ffmpeg и ML-инференс локального Whisper выполняются в процессе Node (не в отдельных worker-потоках) и могут кратковременно занимать CPU; непрерывный захват экрана на Windows ограничен скоростью `nut-js`/кодировщика (реалистично 4–10 к/с, зависит от разрешения); виртуализации DOM для тысяч сообщений нет — вместо неё батчинг стрима, мемоизация и компактный рендер.
 
@@ -184,17 +193,17 @@ SkalDeep — кросс-платформенный аналог SkyDive: аге�
 npm run typecheck    # TypeScript strict: backend + web
 npm test             # Vitest: ядро, агент, провайдеры, MCP, hooks, SkalDeep, PTY, сервер
 npm run cli:check    # сквозные проверки CLI через реальный HTTP mock-провайдер
-npm run ui:check     # сборка + Playwright: 33 проверки, 24 скриншота
+npm run ui:check     # сборка + Playwright: 37 проверок, 25 скриншотов
 node scripts/desktop-check.mjs --packaged --minimal-path   # упакованный Electron без Node в PATH
 npm run check        # typecheck + build + test + cli:check + ui:check
 ```
 
 Что реально проверено в этом окружении (Windows 11, Node 24.14.1, ffmpeg 8.1.1, Electron 45.8.2):
 
-- **46/46 Vitest в 7 файлах**: SQLite, контекст/плагины, файловые инструменты, shell, Git; `view_image` с реальным PNG; аудио-анализ на реальном MP3; кадры из MP4; OpenAI-совместимый и Anthropic SSE; MCP stdio (текст/изображения), MCP Streamable HTTP (JSON и SSE-ответы, session id, bearer, заголовки), legacy HTTP+SSE, OAuth discovery + DCR + PKCE + refresh; агентный цикл с подтверждениями, памятью разрешений, субагентами, vision-переключением, ошибками, лимитом шагов; автосжатие (порог, резюме, сохранность истории, повторное использование, отключение); плагинные перехватчики `tool.before`/`tool.after`/`assistant.response`/`session.end`; SkalDeep с непрерывным потоком кадров, `watching`, новой целью, остановкой; PTY (реальный shell, ввод, resize, exit) и WebSocket-мост (несколько клиентов); HTTP API.
+- **51/51 Vitest в 8 файлах**: SQLite, контекст/плагины, файловые инструменты, shell, Git; `view_image` с реальным PNG; аудио-анализ на реальном MP3; кадры из MP4; OpenAI-совместимый и Anthropic SSE; MCP stdio (текст/изображения), MCP Streamable HTTP (JSON и SSE-ответы, session id, bearer, заголовки), legacy HTTP+SSE, OAuth discovery + DCR + PKCE + refresh; агентный цикл с подтверждениями, памятью разрешений, субагентами, vision-переключением, ошибками, лимитом шагов; автосжатие (порог, резюме, сохранность истории, повторное использование, отключение); плагинные перехватчики `tool.before`/`tool.after`/`assistant.response`/`session.end`; SkalDeep с непрерывным потоком кадров, `watching`, новой целью, остановкой; PTY (реальный shell, ввод, resize, exit) и WebSocket-мост (несколько клиентов); проверка моделей провайдера: OpenAI-совместимый `/v1/models`, fallback `/models` → `/v1/models`, классификация по метаданным и именам, Ollama `/api/tags` + `/api/show`, пагинация Anthropic, сохранение валидного текущего выбора, 401/404/пустой список/неверный URL; HTTP API.
 - **CLI**: 18/18 проверок, включая версию, config, полный Auto-прогон с созданием файла, Plan без изменений, сессии, плагины; ручной smoke `npm run serve`.
-- **UI**: Playwright 1440×920 и 390×844 — hero, чат, два подтверждения с diff, 9 инструментальных карточек, план, автосжатие с баннером и раскрытием резюме, Git-diff, просмотр файла, настоящий PTY-ввод, палитра, темы, провайдеры, агент, диагностика, MCP HTTP/OAuth-поля, локальный STT-выбор, English/RU, SkalDeep: непрерывный поток → `watching` → новая цель (6 шагов) → стоп, мобильные drawer/ввод; ошибок консоли и страницы нет. Скриншоты в `docs/screenshots`.
-- **Electron/установщики**: `npm run desktop` и `release/win-unpacked/CodesSkal.exe` запускаются; проверка `--packaged --minimal-path` с PATH без Node.js: встроенный backend поднялся, `/api/doctor` показал рабочий захват экрана 1920×1080, PTY-терминал подключился и выполнил `Write-Output ('SKAL_PKG_' + (6*7))` → `SKAL_PKG_42`, загрузилось второе окно оверлея. Тот же набор проверок прошёл для копии, установленной из NSIS-установщика (тихая установка → запуск → тихое удаление). Linux-сборка (AppImage и `.deb`, Ubuntu 24.04 WSL) распакована и запущена под Xvfb: `/api/health` вернул `ok`, `version 0.2.0`, `platform linux`, backend Node `v24.24.0`; `/api/doctor` показал `computerOk: true`; загрузились главное окно и `overlay.html`.
+- **UI**: Playwright 1440×920 и 390×844 — hero, чат, два подтверждения с diff, 9 инструментальных карточек, план, автосжатие с баннером и раскрытием резюме, Git-diff, просмотр файла, настоящий PTY-ввод, палитра, темы, провайдеры, **добавление своего провайдера с кнопкой «Проверить модели»: получение 8 моделей, автозаполнение default/vision/audio и подсказок, сохранение каталога в профиль**, агент, диагностика, MCP HTTP/OAuth-поля, локальный STT-выбор, English/RU, SkalDeep: непрерывный поток → `watching` → новая цель (6 шагов) → стоп, мобильные drawer/ввод; ошибок консоли и страницы нет. Скриншоты в `docs/screenshots`.
+- **Electron/установщики**: `npm run desktop` и `release/win-unpacked/CodesSkal.exe` запускаются; проверка `--packaged --minimal-path` с PATH без Node.js: встроенный backend поднялся, `/api/doctor` показал рабочий захват экрана 1920×1080, PTY-терминал подключился и выполнил `Write-Output ('SKAL_PKG_' + (6*7))` → `SKAL_PKG_42`, загрузилось второе окно оверлея. Тот же набор проверок прошёл для копии, установленной из NSIS-установщика (тихая установка → запуск → тихое удаление). Linux-сборка (AppImage и `.deb`, Ubuntu 24.04 WSL) распакована и запущена под Xvfb: `/api/health` вернул `ok`, `version 0.2.1`, `platform linux`, backend Node `v24.24.0`; `/api/doctor` показал `computerOk: true`; загрузились главное окно и `overlay.html`.
 - **Локальный Whisper**: реальная транскрипция синтезированной речи (SAPI WAV) через `@huggingface/transformers` + `onnxruntime-node`; модель `onnx-community/whisper-tiny` скачалась при первом запуске и выдала «Hello world.». Тот же путь через `POST /api/stt/transcribe` проверен внутри упакованного Electron с `PATH` без Node.js и ffmpeg (ffmpeg передан явным путём) — результат «Hello world.».
 
 Что не проверено локально и требует вашей машины/CI:
@@ -206,11 +215,12 @@ npm run check        # typecheck + build + test + cli:check + ui:check
 - платформенные разрешения macOS (Screen Recording / Accessibility) и подпись/нотаризация сборок;
 - реальный OAuth-вход в сторонний MCP-сервер (протокол проверен end-to-end на локальном OAuth-сервере).
 
-## Честные границы 0.2.0
+## Честные границы 0.2.1
 
 - **SkalDeep** — это не поток токенов модели: кадры экрана идут непрерывно, но модель по-прежнему решает шагами по скриншоту. Оверлей рисует аннотации поверх рабочего стола в Electron; в браузерной версии — указатель, ripple и текстовые аннотации на сцене. В браузере голос — Web Speech API; локальный Whisper подключён для Electron/записи клипов. Реальные манипуляции мышью на вашей ОС зависят от прав и `nut-js`.
 - **Mac/Linux** собираются workflow; локально проверены Windows (включая установку/удаление из NSIS) и Linux-сборка в WSL (headless-запуск под Xvfb). macOS-сборки появятся после запуска CI на macOS-раннере; подпись отсутствует.
 - **MCP** реализует stdio, Streamable HTTP, legacy SSE и OAuth 2.1 (discovery, DCR, PKCE, refresh). Не реализованы MCP resources/prompts как отдельные инструменты и Elicitation; sampling-запросы сервера не поддерживаются.
+- **Проверка моделей** использует то, что отдаёт провайдер: OpenAI-совместимый `/models` часто не содержит модальностей, поэтому vision/audio определяются по именам; у нестандартных названий возможна ручная правка. Anthropic и OpenRouter сообщают метаданные, Ollama — capabilities через `/api/show`. Модель по умолчанию выбирается эвристическим рейтингом, а не замером качества; в спорных случаях выберите чипом вручную.
 - **Плагины** — лёгкий собственный формат с шестью событиями и структурированными перехватчиками. Маркетплейса с рейтингами и автоматических обновлений нет; управление — через UI/CLI и файлы.
 - **STT** встроенный Whisper — модель `tiny` по умолчанию; качество и скорость зависят от выбранной ONNX-модели и CPU. Скачивание модели при первом использовании требует сети; офлайн — после скачивания. Распознавание длинных файлов идёт до 30 минут.
 - **Медиа**: смысл музыки без аудио-модели — это измеренные темп, тональность, LUFS, спектр, структура и расшифровка речи, а не «узнавание песни по названию». Нативное прослушивание зависит от `audioModel` провайдера.
@@ -220,14 +230,14 @@ npm run check        # typecheck + build + test + cli:check + ui:check
 
 ## Дизайн
 
-Направление 0.2.0 — **«тихий измерительный прибор»**: спокойная нейтральная графика, тёплый костяной текст, один сдержанный сигнальный акцент и редакторская типографика. От Codex взяты дисциплина, плотность и ясность действия; от Claude Code — тёплая бумажная тема, выразительный серифный акцент и уважение к чтению; от DSH — командный центр с инспектором, прозрачной работой инструментов и живым потоком состояний. Стартовый экран — не баннер, а «командная колода» из четырёх сценариев с категориями; статусы, планы и подтверждения оформлены как рабочие документы, а не карточки-украшения. Три темы (Обсидиан, Бумага, Полночь), шесть акцентов, настраиваемая плотность и масштаб; все стили написаны вручную в `src/web/styles/` на CSS-переменных, без внешних CDN и декоративных градиентных пятен. Шрифты — Manrope Variable, JetBrains Mono Variable и Instrument Serif (локальные WOFF2, латиница + кириллица). Движение объясняет состояние (появление, прогресс, ripple) и отключается настройкой или `prefers-reduced-motion`.
+Направление 0.2.x — **«тихий измерительный прибор»**: спокойная нейтральная графика, тёплый костяной текст, один сдержанный сигнальный акцент и редакторская типографика. От Codex взяты дисциплина, плотность и ясность действия; от Claude Code — тёплая бумажная тема, выразительный серифный акцент и уважение к чтению; от DSH — командный центр с инспектором, прозрачной работой инструментов и живым потоком состояний. Стартовый экран — не баннер, а «командная колода» из четырёх сценариев с категориями; статусы, планы и подтверждения оформлены как рабочие документы, а не карточки-украшения. Три темы (Обсидиан, Бумага, Полночь), шесть акцентов, настраиваемая плотность и масштаб; все стили написаны вручную в `src/web/styles/` на CSS-переменных, без внешних CDN и декоративных градиентных пятен. Шрифты — Manrope Variable, JetBrains Mono Variable и Instrument Serif (локальные WOFF2, латиница + кириллица). Движение объясняет состояние (появление, прогресс, ripple) и отключается настройкой или `prefers-reduced-motion`.
 
 ## Архитектура
 
 ```text
 src/
   core/          agent.ts, store.ts, config.ts, context.ts, mcp.ts, mcp-oauth.ts, pty.ts,
-                 computer.ts, skaldeep.ts, approval.ts, git.ts, util.ts
+                 provider-models.ts, computer.ts, skaldeep.ts, approval.ts, git.ts, util.ts
     providers/   openai.ts, anthropic.ts, sse.ts, index.ts
     tools/       fs.ts, shell.ts, git-tools.ts, media.ts, index.ts, types.ts
     media/       audio.ts (DSP + STT remote/local), video.ts, attachments.ts
@@ -249,8 +259,9 @@ release/         Windows Setup/Portable + win-unpacked; linux/ AppImage и .deb
 
 **Поток запроса в студии:** `POST /api/chat/stream` → `runAgent` → провайдер (SSE) → события `text_delta`, `reasoning_delta`, `tool_start`, `tool_end`, `plan`, `compaction`, `usage`… → при необходимости `approval_required` → карточка подтверждения → `POST /api/approvals/:id` → инструмент → сообщения в SQLite. Клиент батчит дельты и по `done` перечитывает сессию.
 
-**Новые API 0.2.0:** `GET /api/pty/shells`, `POST /api/pty`, `DELETE /api/pty/:id`, `GET /api/pty`, WebSocket `/api/pty/:id`; `POST /api/skaldeep/continuous {enabled}`, `POST /api/skaldeep/start {goal,voice,continuous}`, SSE `/api/skaldeep/events` (`state` и `frame`); `POST /api/stt/transcribe`; `POST /api/mcp/oauth/start`, `GET /api/mcp/oauth/callback`.
+**Новые API 0.2.x:** `POST /api/providers/discover-models`; `GET /api/pty/shells`, `POST /api/pty`, `DELETE /api/pty/:id`, `GET /api/pty`, WebSocket `/api/pty/:id`; `POST /api/skaldeep/continuous {enabled}`, `POST /api/skaldeep/start {goal,voice,continuous}`, SSE `/api/skaldeep/events` (`state` и `frame`); `POST /api/stt/transcribe`; `POST /api/mcp/oauth/start`, `GET /api/mcp/oauth/callback`.
 
 ## Лицензия
 
 MIT. См. [LICENSE](LICENSE).
+- **Проверка моделей у провайдера**: в карточке любого провайдера (и особенно нового, своего API) появилась кнопка **«Проверить модели»**. Она запрашивает каталог у OpenAI-совместимого `/models`, Anthropic `/v1/models` или Ollama `/api/tags`, определяет назначение моделей и автоматически заполняет подсказки, модель по умолчанию, vision- и аудиомодель.

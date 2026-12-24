@@ -21,7 +21,7 @@ import { getGitDiff, getGitStatus } from '../core/git.js';
 import { writeFileAtomic, safeJsonParse, nowIso, truncate } from '../core/util.js';
 import { makePalette, TerminalRenderer, printApproval, toolHint, type Palette } from './ui.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 
 function makeColors(argv: string[] = process.argv): Palette {
   const enabled = !!process.stdout.isTTY && !process.env.NO_COLOR && !argv.includes('--no-color');

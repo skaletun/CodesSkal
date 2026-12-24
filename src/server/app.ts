@@ -25,6 +25,7 @@ import { getActiveProfile, getHomeDir, loadConfig, providerReadiness, saveConfig
 import { getGitDiff, getGitLog, getGitStatus, gitCommit, gitInit } from '../core/git.js';
 import { loadContext } from '../core/context.js';
 import { beginMcpOAuth, completeMcpOAuth } from '../core/mcp-oauth.js';
+import { discoverProviderModels } from '../core/provider-models.js';
 import { formatBytes, deepMerge, ensureDir, errorMessage, kindForMime, mimeForExtension, nowIso, readJsonFile, resolveWithin, safeJsonParse, slugify, toPosix, uid } from '../core/util.js';
 import { runShellCommand } from '../core/tools/shell.js';
 import { IGNORED_DIRS } from '../core/tools/fs.js';
@@ -32,7 +33,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -277,6 +278,40 @@ export function createApp(options: CreateAppOptions = {}) {
     runtime.skaldeep.setContinuous(runtime.config.computer.continuous !== false);
     const caps = await capabilities(runtime);
     res.json({ config: runtime.config, capabilities: caps, saved: saved.provider });
+  }));
+
+  app.post('/api/providers/discover-models', asyncRoute(async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const baseUrl = String(body.baseUrl ?? '').trim();
+    if (!baseUrl) throw new HttpError(400, 'Укажите Base URL провайдера.');
+    const kind = body.kind === 'anthropic' ? 'anthropic' : 'openai-compatible';
+    const profileId = typeof body.profileId === 'string' && body.profileId ? body.profileId : undefined;
+    const config = runtime.reloadConfig();
+    const existing = profileId ? config.profiles[profileId] : undefined;
+    let apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    // A stored key is reused only when the form did not send one (e.g. built-in profile edited from its card).
+    if (!apiKey && existing?.apiKey) apiKey = existing.apiKey;
+    if (!apiKey) {
+      const envCandidates = [existing?.envKey, kind === 'anthropic' ? 'ANTHROPIC_API_KEY' : undefined, 'CODESKAL_API_KEY'].filter((name): name is string => Boolean(name));
+      for (const envName of envCandidates) {
+        if (process.env[envName]) { apiKey = process.env[envName]!; break; }
+      }
+    }
+    try {
+      const result = await discoverProviderModels({
+        kind,
+        baseUrl,
+        apiKey: apiKey || undefined,
+        providerId: profileId,
+        providerName: typeof body.name === 'string' ? body.name : undefined,
+        currentModel: typeof body.currentModel === 'string' ? body.currentModel : undefined,
+        currentVisionModel: typeof body.currentVisionModel === 'string' ? body.currentVisionModel : undefined,
+        currentAudioModel: typeof body.currentAudioModel === 'string' ? body.currentAudioModel : undefined,
+      });
+      res.json(result);
+    } catch (error) {
+      throw new HttpError(422, errorMessage(error));
+    }
   }));
 
   app.post('/api/profiles', (req, res) => {
