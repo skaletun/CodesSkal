@@ -42,10 +42,10 @@ CodesSkal — настольное приложение для работы с �
 
 | Платформа | Что скачать | Размер |
 |---|---|---|
-| **Windows 10/11 x64** | [Установщик CodesSkal 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-Setup-0.8.0-x64.exe) | {{SETUP_MB}} МБ |
-| Windows x64 | [Портативная версия 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-Portable-0.8.0-x64.exe) — без установки | {{PORTABLE_MB}} МБ |
-| **Linux x64** | [AppImage 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-0.8.0-linux-x86_64.AppImage) | {{APPIMAGE_MB}} МБ |
-| Linux x64 | [.deb пакет 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-0.8.0-linux-amd64.deb) | {{DEB_MB}} МБ |
+| **Windows 10/11 x64** | [Установщик CodesSkal 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-Setup-0.8.0-x64.exe) | 254,9 МБ |
+| Windows x64 | [Портативная версия 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-Portable-0.8.0-x64.exe) — без установки | 225,8 МБ |
+| **Linux x64** | [AppImage 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-0.8.0-linux-x86_64.AppImage) | 266,9 МБ |
+| Linux x64 | [.deb пакет 0.8.0](https://github.com/skaletun/CodesSkal/releases/download/v0.8.0/CodesSkal-0.8.0-linux-amd64.deb) | 224,6 МБ |
 | macOS | Собирается автоматически для Apple Silicon и Intel | — |
 
 Хотите первым пробовать новое? Скачайте [превью 0.8.1-latest.1 для Windows](https://github.com/skaletun/CodesSkal/releases/tag/v0.8.1-latest.1). Оно может содержать ошибки — для повседневной работы выбирайте стабильную 0.8.0.
@@ -140,6 +140,16 @@ ComputerUse — это тот же быстрый и точный «взгляд
 - **Полноценно.** Можно работать в любых приложениях: открыть нужное окно, нажать кнопку, заполнить форму, перетащить объект, прокрутить список, проверить, что получилось. Если нужен только осмотр — просто вызовите инструмент без действий.
 - **Безопасно.** В режиме «Агент» вызов проходит через обычное подтверждение инструментов; можно разрешить один раз или до конца сессии. В «Авто» инструмент действует без остановок. Настройки SkalDeep — режим по умолчанию, скорость курсора, живой поток и другие — действуют и здесь.
 - **Прозрачно.** В таймлайне чата видно, какие действия выполнил ComputerUse, как быстро и какой свежий снимок экрана получила модель.
+
+## Веб-поиск
+
+Инструмент `web_search` даёт агенту свежие результаты из интернета: заголовок, ссылку и краткий фрагмент. Для чтения найденной страницы используйте `fetch_url`.
+
+- **Работает без настройки.** Если ключ поискового API не задан, используется HTML-поиск DuckDuckGo.
+- **Tavily** — задайте `TAVILY_API_KEY`, и агент будет получать до 20 результатов с кратким ответом.
+- **Brave Search** — задайте `BRAVE_SEARCH_API_KEY` (или `BRAVE_API_KEY`).
+- **Фильтры.** Параметры `max_results` (1–20), `freshness` (`any`/`day`/`week`/`month`/`year`), `site`, `include_domains` и `exclude_domains`.
+- **Доступ в режимах.** Инструмент разрешён в «План», «Вопрос», «Ревью», «Агент» и «Авто» и относится к сетевым (не требует подтверждения в одобренном режиме).
 
 ## Провайдеры без ручной настройки
 
