@@ -1,18 +1,18 @@
 {
-  "version": "0.8.1-latest.1",
+  "version": "0.8.3-latest.1",
   "channel": "latest",
-  "publishedAt": "2026-12-24T13:13:48.841Z",
+  "publishedAt": "2026-12-24T14:12:33.890Z",
   "notes": [
-    "Свежее превью 0.8.1-latest.1 для Windows: редактирование, откат и удаление запросов, очередь сообщений",
-    "SkalDeep: непрерывный голос, системное озвучивание, надёжная клавиатура и новый интерактивный оверлей с голосовым управлением",
-    "Всё лучшее из стабильной 0.8.0: умные провайдеры, ComputerUse, режимы SkalDeep, подтверждения и контролёр результата",
+    "Свежее превью 0.8.3-latest.1: исправления SkalDeep — непрерывный голос без зависаний, системное озвучивание, перебивание голосом и умная пауза ввода",
+    "Интерактивный оверлей-командная строка, подтверждения голосом и кнопками, повторы при сбоях провайдера и фазы активности",
+    "Всё лучшее из стабильной 0.8.2 и 0.8.0: запросы под контролем, очередь сообщений, умные провайдеры и ComputerUse",
     "Превью может содержать ошибки — для повседневной работы выбирайте канал Global"
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.8.1-latest.1/CodesSkal-Setup-0.8.1-latest.1-x64.exe",
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.8.3-latest.1/CodesSkal-Setup-0.8.3-latest.1-x64.exe",
     "linux": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip",
     "source": "https://github.com/skaletun/CodesSkal/archive/refs/heads/dev-latest.zip"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.8.1-latest.1",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.8.3-latest.1",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

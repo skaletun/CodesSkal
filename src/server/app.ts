@@ -37,7 +37,7 @@ import { probeComputer } from '../core/computer.js';
 import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.8.1-latest.1';
+export const APP_VERSION = '0.8.3-latest.1';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -1389,6 +1389,13 @@ export function createApp(options: CreateAppOptions = {}) {
   app.post('/api/skaldeep/stop', (_req, res) => {
     runtime.skaldeep.stop();
     res.json({ state: runtime.skaldeep.snapshot() });
+  });
+  // Called by the desktop overlay's voice layer while TTS is actually playing. Held only for
+  // the active run; the engine auto-expires the hold after 45 s if the renderer crashes.
+  app.post('/api/skaldeep/audio-hold', (req, res) => {
+    const speaking = (req.body as { speaking?: boolean } | undefined)?.speaking === true;
+    runtime.skaldeep.setInputPaused(speaking);
+    res.json({ ok: true, inputPaused: runtime.skaldeep.snapshot().inputPaused === true });
   });
   app.post('/api/skaldeep/reset', asyncRoute(async (_req, res) => {
     await runtime.skaldeep.reset();

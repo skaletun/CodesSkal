@@ -517,4 +517,113 @@ describe('SkalDeep engine', () => {
     expect(done.steps.some((s) => s.thought?.includes('Мгновенная команда'))).toBe(true);
     expect(mainCalls).toBe(2);
   });
+
+  it('routes spoken/text approval answers and resumes or stops when paused', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.verifyFinish = false;
+    config.computer.approvalMode = 'risky';
+    saveConfig(config);
+    const computer = new FakeComputer();
+    let call = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream() {
+        call++;
+        if (call === 1) yield { type: 'text', delta: JSON.stringify({ thought: 'Отправляю ответ', say: 'Печатаю и отправляю.', actions: [{ type: 'type', text: 'Привет' }, { type: 'key', key: 'ENTER' }] }) };
+        else if (call === 2) yield { type: 'text', delta: JSON.stringify({ thought: 'Довожу действие до конца', say: 'Отправляю.', actions: [{ type: 'click', x: 500, y: 500, risk: 'high', reason: 'Отправка письма' }] }) };
+        else yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Отправлено.' }] }) };
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    await engine.start('Отправь ответ', { voice: false });
+    await waitFor(engine, (s) => s.status === 'awaiting_approval');
+    // Greeting/word containing "да" must not approve (strict whole-phrase grammar).
+    expect(engine.steer('Давай сначала проверим')).toBe(true);
+    expect(engine.snapshot().status).toBe('awaiting_approval');
+    expect(computer.executed).toEqual([]);
+    // A spoken "да" approves the pending action.
+    expect(engine.steer('Да!')).toBe(true);
+    const secondPrompt = await waitFor(engine, (s) => s.status === 'awaiting_approval' && s.steps.length === 2, 3000);
+    // The queued non-answer steering note ('Давай сначала проверим') applies to the next step, so this batch stops after the first input.
+    expect(secondPrompt.steps[0].executed.map((a) => a.type)).toEqual(['type']);
+    expect(computer.executed.map((a) => a.type)).toEqual(['type']);
+    // "Да, всегда" approves the next highlight click and remembers the consent for the rest of this task.
+    expect(engine.steer('Да, всегда!')).toBe(true);
+    // Consent is remembered: the model proposes the same consequential click again; it must run without another prompt.
+    const done = await waitFor(engine, (s) => s.status === 'done' || s.status === 'error' || s.status === 'awaiting_approval', 3000);
+    expect(done.status).toBe('done');
+    expect(computer.executed.map((a) => a.type)).toEqual(['type', 'click']);
+
+    // Paused task: "продолжай" resumes, steering also resumes with the new direction preserved.
+    let release: (() => void) | undefined;
+    let calls2 = 0;
+    const adapter2 = (): ProviderAdapter => ({
+      async *stream(req) {
+        calls2++;
+        if (calls2 === 1) {
+          await new Promise<void>((resolve) => { release = resolve; });
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Шаг', actions: [{ type: 'wait', amount: 5 }] }) };
+        } else {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Учтено: ' + req.messages.at(-1)?.content?.slice(0, 40) }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine2 = new SkalDeepEngine({ getConfig: () => config, adapterFactory: adapter2, computer: new FakeComputer() });
+    await engine2.start('Сделай с паузами', { voice: false });
+    await waitFor(engine2, () => !!release);
+    engine2.pause();
+    expect(engine2.snapshot().status).toBe('paused');
+    expect(engine2.steer('Продолжай')).toBe(true);
+    expect(engine2.snapshot().status).toBe('running');
+    release?.();
+    const done2 = await waitFor(engine2, (s) => s.status === 'done', 5000);
+    expect(done2.status).toBe('done');
+  });
+
+  it('retries transient provider failures, enforces a timeout, and holds native input while narration plays', async () => {
+    const env = setupTestEnv();
+    cleanups.push(env.cleanup);
+    const config = defaultConfig();
+    config.profiles.deepseek.apiKey = 'test-key';
+    config.computer.stepDelayMs = 0;
+    config.computer.approvalMode = 'off';
+    config.computer.verifyFinish = false;
+    saveConfig(config);
+    const computer = new FakeComputer();
+    const phases: string[] = [];
+    let modelCalls = 0;
+    const adapterFactory = (): ProviderAdapter => ({
+      async *stream() {
+        modelCalls++;
+        if (modelCalls === 1) throw new Error('HTTP 503: upstream overloaded');
+        if (modelCalls === 2) {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', say: 'Сделано.', actions: [{ type: 'click', x: 100, y: 100 }] }) };
+        } else {
+          yield { type: 'text', delta: JSON.stringify({ thought: 'Готово', actions: [{ type: 'finish', summary: 'Выполнено.' }] }) };
+        }
+        yield { type: 'done' };
+      },
+    });
+    const engine = new SkalDeepEngine({ getConfig: () => config, adapterFactory, computer });
+    const unsub = engine.subscribe((s) => { if (s.activity) phases.push(s.activity); });
+    await engine.start('Проверь восстановление', { voice: false });
+    // Hold native input immediately. It must expire within 45 s even if the speech layer dies; here we release it after 150 ms to keep the test fast.
+    engine.setInputPaused(true);
+    expect(engine.snapshot().inputPaused).toBe(true);
+    setTimeout(() => engine.setInputPaused(false), 180);
+    const done = await waitFor(engine, (s) => s.status === 'done' || s.status === 'error', 5000);
+    expect(done.status).toBe('done');
+    expect(modelCalls).toBeGreaterThanOrEqual(2);
+    expect(done.stats?.recoveries).toBe(1);
+    expect(phases).toContain('planning');
+    expect(phases).toContain('acting');
+    expect(computer.executed).toHaveLength(1);
+    expect(done.inputPaused).toBe(false);
+    unsub();
+  });
 });

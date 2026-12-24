@@ -10,7 +10,8 @@
     body { font-family: 'Manrope Variable', 'Segoe UI', system-ui, sans-serif; opacity: 0; transition: opacity .18s ease; }
     body.is-lit { opacity: 1; }
     #stage { position: fixed; inset: 0; }
-    svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    #svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    .hud svg, .wake svg { position: static; inset: auto; display: block; flex: none; overflow: visible; }
     .shape { fill: none; stroke: #9db8ff; stroke-width: 2.5; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)); }
     .shape.click { animation: ringPulse 1.1s ease-out both; }
     .shape.mark { opacity: .9; }
@@ -28,10 +29,20 @@
     .hud { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(740px, calc(100vw - 40px)); display: none; flex-direction: column; gap: 8px; padding: 12px 13px 10px; border-radius: 17px; background: var(--hud); border: 1px solid var(--line); color: var(--paper); box-shadow: 0 18px 55px rgba(0,0,0,.46), 0 2px 8px rgba(0,0,0,.28); backdrop-filter: blur(20px) saturate(1.25); pointer-events: auto; user-select: text; }
     body.is-active .hud { display: flex; }
     .hud-head { display: flex; align-items: center; gap: 8px; min-height: 24px; user-select: none; }
-    .hud-brand { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 11.5px; font-weight: 700; letter-spacing: -.01em; }
+    .live-badge { display: none; align-items: center; gap: 2.5px; height: 18px; padding: 0 6px; border-radius: 99px; background: rgba(123,213,163,.12); color: var(--good); }
+    .live-badge i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; margin-right: 1px; }
+    .live-badge em { width: 2px; border-radius: 2px; background: currentColor; height: 4px; animation: level 0.8s ease-in-out infinite alternate; }
+    .live-badge em:nth-child(3) { animation-delay: .16s; } .live-badge em:nth-child(4) { animation-delay: .32s; } .live-badge em:nth-child(5) { animation-delay: .48s; }
+    .live-badge.is-visible { display: inline-flex; }
+    @keyframes level { from { height: 3px; } to { height: 11px; } }
+    .hud-brand { display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 66%; overflow: hidden; font-size: 11.5px; font-weight: 700; letter-spacing: -.01em; }
+    .hud-brand-name { flex: none; color: var(--paper); }
+    .hud-status { flex: none; white-space: nowrap; }
     .hud-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgba(123,213,163,.14); }
     .hud-dot.is-paused { background: var(--warn); box-shadow: 0 0 0 3px rgba(240,189,109,.14); }
     .hud-dot.is-approval { background: var(--accent); box-shadow: 0 0 0 3px rgba(143,178,255,.16); animation: blink 1s ease-in-out infinite; }
+    .hud-dot.is-done { background: var(--good); }
+    .hud-dot.is-error { background: var(--danger); }
     .hud-status { color: var(--paper); }
     .hud-mode-chip { padding: 1px 6px; border-radius: 5px; background: rgba(143,178,255,.14); color: var(--accent); font-size: 10px; font-weight: 650; }
     .hud-goal { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; font-weight: 520; }
@@ -39,6 +50,8 @@
     .hud-open:hover { background: rgba(255,255,255,.09); color: var(--paper); }
     .hud-caption { display: none; padding: 1px 2px 2px; font-size: 13.5px; line-height: 1.47; font-weight: 520; color: var(--paper); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; user-select: text; }
     .hud-caption.is-empty { display: none; }
+    .hud-interim { display: flex; align-items: center; gap: 6px; padding: 3px 2px 1px; font-size: 11.5px; line-height: 1.4; color: var(--accent); font-weight: 560; }
+    .interim-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: blink 0.9s ease-in-out infinite; }
     .hud-approval { display: none; align-items: center; gap: 9px; flex-wrap: wrap; padding: 9px 10px; border-radius: 11px; background: rgba(75,120,230,.16); border: 1px solid rgba(143,178,255,.28); }
     .hud-approval.is-visible { display: flex; }
     .hud-approval-text { flex: 1; min-width: 160px; display: flex; flex-direction: column; gap: 1px; }
@@ -74,12 +87,24 @@
     .hud-tip { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
     /* Small ambient pill while the SkalDeep studio is open and listening, but no task is running yet. */
-    .wake { position: fixed; right: 20px; bottom: 20px; display: none; align-items: center; gap: 8px; height: 35px; padding: 0 8px 0 12px; border-radius: 99px; background: var(--hud); border: 1px solid var(--line); color: var(--muted); font-size: 11.5px; font-weight: 560; box-shadow: 0 8px 24px rgba(0,0,0,.34); pointer-events: auto; user-select: none; backdrop-filter: blur(16px); }
+    /* Ambient interactive pill while SkalDeep is idle with the microphone on (or the studio page is open). */
+    .wake { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: none; align-items: center; gap: 8px; min-height: 46px; max-width: calc(100vw - 36px); padding: 0 7px 0 14px; border-radius: 99px; background: var(--hud); border: 1px solid var(--line); color: var(--paper); font-size: 12px; font-weight: 560; box-shadow: 0 8px 28px rgba(0,0,0,.36); pointer-events: auto; user-select: none; backdrop-filter: blur(16px); }
     body.is-wake .wake { display: inline-flex; }
-    .wake i { width: 6px; height: 6px; border-radius: 50%; background: var(--good); animation: blink 1.6s ease-in-out infinite; }
-    .wake button { width: 25px; height: 25px; display: grid; place-items: center; border: 0; border-radius: 50%; background: rgba(255,255,255,.07); color: var(--good); cursor: pointer; }
-    .wake button.is-off { color: var(--faint); }
-    .wake button svg { width: 13px; height: 13px; }
+    .wake-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgba(123,213,163,.15); animation: blink 1.6s ease-in-out infinite; }
+    .wake-dot.is-busy { background: var(--accent); box-shadow: 0 0 0 3px rgba(143,178,255,.16); animation: none; }
+    .wake-dot.is-off { background: var(--faint); box-shadow: none; animation: none; }
+    .wake-text { flex: none; white-space: nowrap; color: var(--paper); font-weight: 620; }
+    .wake:not(.is-off) .wake-empty { display: inline; color: var(--muted); }
+    .wake-input-wrap { flex: 1; min-width: 150px; width: 250px; display: flex; align-items: center; height: 33px; padding: 0 3px 0 12px; border-radius: 99px; background: rgba(255,255,255,.07); border: 1px solid var(--line); }
+    .wake-input-wrap:focus-within { border-color: rgba(192,209,255,.55); background: rgba(255,255,255,.1); }
+    .wake-input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--paper); font: inherit; font-size: 12px; }
+    .wake-input::placeholder { color: var(--faint); }
+    .wake-send { flex: none; width: 25px; height: 25px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent); color: #101b33; cursor: pointer; }
+    .wake-send svg { width: 13px; height: 13px; }
+    .wake-mic { flex: none; width: 33px; height: 33px; display: grid; place-items: center; border: 1px solid rgba(123,213,163,.34); border-radius: 50%; background: rgba(123,213,163,.15); color: var(--good); cursor: pointer; }
+    .wake-mic.is-off { border-color: var(--line); background: rgba(255,255,255,.06); color: var(--faint); }
+    .wake-mic svg { width: 15px; height: 15px; }
+    .wake-typing { display: inline-flex; align-items: center; flex: none; padding: 0 4px; color: var(--muted); }
     @media (max-width: 640px) { .hud { bottom: 10px; width: calc(100vw - 16px); padding: 10px; } .hud-tip, .hud-btn .label-wide { display: none; } .hud-btn { padding: 0 9px; } }
     @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
   </style>
@@ -93,11 +118,13 @@
 
     <div id="hud" class="hud" role="region" aria-label="Управление SkalDeep">
       <div class="hud-head">
-        <span class="hud-brand"><span id="hudDot" class="hud-dot"></span><span id="hudStatus" class="hud-status">SkalDeep</span><span id="hudModeChip" class="hud-mode-chip" style="display:none"></span></span>
+        <span id="hudLive" class="live-badge" aria-hidden="true"><i></i><em></em><em></em><em></em><em></em></span>
+        <span class="hud-brand"><span id="hudDot" class="hud-dot"></span><span class="hud-brand-name">SkalDeep</span><span id="hudStatus" class="hud-status"></span><span id="hudModeChip" class="hud-mode-chip" style="display:none"></span></span>
         <span id="hudGoal" class="hud-goal"></span>
         <button id="hudOpen" class="hud-open" title="Открыть CodesSkal" aria-label="Открыть CodesSkal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
       </div>
       <div id="captionText" class="hud-caption"></div>
+      <div id="interim" class="hud-interim" style="display:none"><span class="interim-dot"></span><span id="interimText"></span></div>
       <div id="approvalRow" class="hud-approval">
         <div class="hud-approval-text"><strong id="approvalTitle">Нужно подтверждение</strong><span id="approvalDetail"></span></div>
         <div class="hud-approval-btns">
@@ -115,7 +142,7 @@
       <div class="hud-foot"><span id="hudVoice" class="hud-voice">Слушаю…</span><span id="hudTip" class="hud-tip">Говорите в любой момент — можно направлять, уточнять и отменять</span></div>
     </div>
 
-    <div id="wake" class="wake"><i></i><span id="wakeText">SkalDeep слушает</span><button id="wakeMic" title="Выключить микрофон" aria-label="Выключить микрофон"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button></div>
+    <div id="wake" class="wake" role="region" aria-label="Голосовое управление SkalDeep"><span id="wakeDot" class="wake-dot"></span><span id="wakeText" class="wake-text">SkalDeep слушает — скажите задачу</span><div class="wake-input-wrap"><input id="wakeInput" class="wake-input" placeholder="Сказать или напечатать задачу…" autocomplete="off" spellcheck="false" aria-label="Задача или сообщение для SkalDeep" /><button id="wakeSend" class="wake-send" title="Отправить" aria-label="Отправить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></div><button id="wakeMic" class="wake-mic" title="Выключить микрофон" aria-label="Выключить микрофон"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button></div>
   </div>
   <script src="/skaldeep-voice.js"></script>
   <script>
@@ -131,6 +158,9 @@
       var body = document.body;
       var hud = document.getElementById('hud');
       var hudInput = document.getElementById('hudInput');
+      var wakeInput = document.getElementById('wakeInput');
+      var wake = document.getElementById('wake');
+      var wakeDot = document.getElementById('wakeDot');
       var voice = null;
       var speech = null;
       var micWanted = readBool('codeskal.skaldeep.mic', true);
@@ -139,6 +169,8 @@
       var transcriptCursor = null;
       var isActive = false;
       var interactive = false;
+      var lingerUntil = 0;
+      var lingerTimer = null;
       var channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('codeskal-skaldeep') : null;
       var ACTIVE = { running: 1, paused: 1, awaiting_approval: 1, watching: 1 };
       function readBool(key, fallback) { try { var v = localStorage.getItem(key); return v === null ? fallback : v !== '0'; } catch (e) { return fallback; } }
@@ -183,12 +215,16 @@
         });
         if (shapes.length > 10) shapes = shapes.slice(shapes.length - 10);
       }
+      function wakeText() { return micWanted ? 'Слушаю — скажите задачу' : 'Микрофон выключен'; }
       function statusLabel(st) {
         if (!state) return 'SkalDeep';
         if (st === 'awaiting_approval') return 'Ждёт подтверждения';
         if (st === 'paused') return 'Пауза';
         if (st === 'watching') return 'Наблюдает';
         if (st === 'running') return 'Действует';
+        if (st === 'done') return 'Готово';
+        if (st === 'stopped') return 'Остановлен';
+        if (st === 'error') return 'Ошибка';
         return 'SkalDeep';
       }
       function syncVoice() {
@@ -200,7 +236,10 @@
             lang: speakLang(),
             onSpeaking: function (value) {
               speaking = value;
-              if (voice) voice.setPaused(value);
+              if (voice) voice.setSpeaking(value);
+              // Hold native mouse/keyboard while narration plays so its sound never lands in the target app as hotkeys.
+              fetch('/api/skaldeep/audio-hold', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ speaking: value }) }).catch(function () { /* ignore */ });
+              if (channel) { try { channel.postMessage({ type: 'speaking', value: value }); } catch (e) { /* ignore */ } }
               updateVoiceUi(voice ? voice.state : 'idle', '');
             }
           });
@@ -211,19 +250,21 @@
             voice = new Ctor({
               lang: speakLang(),
               sttUrl: '/api/stt/transcribe',
-              silenceMs: 700,
+              silenceMs: 850,
+              threshold: 0.02,
               onStateChange: function (info) {
-                var on = info.state === 'listening' || info.state === 'speech' || info.state === 'transcribing';
                 updateVoiceUi(info.state, info.error);
-                if (channel) { try { channel.postMessage({ type: 'voice-state', state: info.state, error: info.error || '' }); } catch (e) { /* ignore */ } }
-                if (info.state === 'transcribing' && voice.lastText) {
-                  if (channel) { try { channel.postMessage({ type: 'voice-heard', text: voice.lastText }); } catch (e) { /* ignore */ } }
-                }
+                if (channel) { try { channel.postMessage({ type: 'voice-state', state: info.state, error: info.error || '', transcribing: !!info.transcribing }); } catch (e) { /* ignore */ } }
               },
-              onFinal: function (text) { handleVoiceFinal(text); },
-              onError: function () { /* keep listening after transient STT errors */ }
+              onFinal: function (text) {
+                // Voice replies resume only after the user's utterance has been captured and dispatched.
+                if (voice) voice.setSpeaking(speaking);
+                handleVoiceFinal(text);
+              },
+              onBargeIn: function () { speech.stop(); },
+              onError: function (error) { updateVoiceUi(voice ? voice.state : 'listening', voice ? voice.lastError : error); }
             });
-            voice.start().catch(function (error) {
+            voice.start().then(function () { emitVoiceState(); }).catch(function (error) {
               updateVoiceUi('error', String(error && error.message || error));
               if (channel) { try { channel.postMessage({ type: 'voice-state', state: 'error', error: String(error && error.message || error) }); } catch (e) { /* ignore */ } }
             });
@@ -232,12 +273,20 @@
             if (!voice.running) voice.start().catch(function () { /* shown in UI */ });
             if (speech) speech.setLanguage(speakLang());
           }
-          if (voice) voice.setPaused(speaking);
+          if (voice) voice.setSpeaking(speaking);
         } else if (!want && voice) {
           voice.stop(); voice = null; speaking = false;
           if (channel) { try { channel.postMessage({ type: 'voice-state', state: micWanted ? 'waiting' : 'off', error: '' }); } catch (e) { /* ignore */ } }
         }
         updateVoiceUi(voice ? voice.state : 'idle', '');
+      }
+      function updateWakeOverflow() {
+        try {
+          var narrow = !isActive && window.innerWidth < 760;
+          var extra = document.getElementById('wakeTyping');
+          if (extra) extra.style.display = narrow ? 'none' : 'inline-flex';
+          wakeInput.style.display = (!isActive && micWanted && window.innerWidth < 480) ? 'none' : '';
+        } catch (e) { /* ignore */ }
       }
       function updateVoiceUi(voiceState, error) {
         var micBtn = document.getElementById('micBtn');
@@ -250,6 +299,11 @@
         var wakeMic = document.getElementById('wakeMic');
         wakeMic.classList.toggle('is-off', !micWanted);
         wakeMic.title = micWanted ? 'Выключить микрофон' : 'Включить микрофон';
+        var interimEl = document.getElementById('interim');
+        var interimText = document.getElementById('interimText');
+        var showInterim = micWanted && voice && voice.running && (voiceState === 'speech' || voiceState === 'transcribing');
+        interimEl.style.display = showInterim ? 'flex' : 'none';
+        if (showInterim) interimText.textContent = voiceState === 'transcribing' ? 'Распознаю сказанное…' : 'Слушаю вас… говорите';
         var voiceEl = document.getElementById('hudVoice');
         var text = 'Микрофон выключен';
         var cls = '';
@@ -257,14 +311,33 @@
           if (voiceState === 'speech') { text = 'Слышу вас…'; cls = 'is-on'; }
           else if (voiceState === 'transcribing') { text = 'Распознаю…'; cls = 'is-busy'; }
           else if (voiceState === 'error') { text = 'Микрофон: ' + (error || 'недоступен'); }
-          else if (voice && voice.running && speaking) { text = 'SkalDeep говорит…'; cls = 'is-on'; }
+          else if (voice && voice.running && speaking) { text = 'SkalDeep говорит · скажите, чтобы перебить'; cls = 'is-busy'; }
           else if (on) { text = 'Слушаю…'; cls = 'is-on'; }
           else { text = 'Подключаю микрофон…'; }
         }
         voiceEl.textContent = text; voiceEl.className = 'hud-voice ' + cls;
-        document.getElementById('wakeText').textContent = micWanted ? (on ? 'SkalDeep слушает' : 'SkalDeep · микрофон…') : 'Микрофон SkalDeep выключен';
+        wake.classList.toggle('is-off', !micWanted);
+        wakeDot.className = 'wake-dot' + (!micWanted ? ' is-off' : (voiceState === 'speech' || voiceState === 'transcribing' || speaking) ? ' is-busy' : '');
+        // When the user begins speaking (or is transcribing), show their words/what is heard; otherwise a calm title.
+        var wakeTxt = 'SkalDeep слушает — скажите задачу';
+        if (!micWanted) wakeTxt = 'Микрофон выключен';
+        else if (voiceState === 'speech') wakeTxt = 'Слышу вас…';
+        else if (voiceState === 'transcribing') wakeTxt = 'Распознаю…';
+        else if (voiceState === 'error') wakeTxt = 'Микрофон: ' + (error || 'недоступен');
+        else if (voice && voice.running && speaking) wakeTxt = 'SkalDeep говорит — можно перебить';
+        else if (!on) wakeTxt = 'Подключаю микрофон…';
+        document.getElementById('wakeText').textContent = wakeTxt;
+        wakeInput.placeholder = voiceState === 'speech' || voiceState === 'transcribing' ? 'Говорите — я слушаю…' : 'Сказать или напечатать задачу…';
+        var liveBadge = document.getElementById('hudLive');
+        if (liveBadge) liveBadge.className = 'live-badge' + (on && micWanted && voiceState !== 'error' ? ' is-visible' : '');
+        updateWakeOverflow();
       }
       function broadcastHeard(text) { if (channel) { try { channel.postMessage({ type: 'voice-heard', text: text }); } catch (e) { /* ignore */ } } }
+      function emitVoiceState() {
+        if (!channel) return;
+        var st = !micWanted ? 'off' : (voice && voice.running ? voice.state : (isActive || pageVisible ? 'waiting' : 'idle'));
+        try { channel.postMessage({ type: 'voice-state', state: st, error: voice ? voice.lastError : '' }); } catch (e) { /* ignore */ }
+      }
       function handleVoiceFinal(text) {
         var clean = String(text || '').trim();
         if (!clean) return;
@@ -279,9 +352,8 @@
           void api('/api/skaldeep/steer', { text: clean });
           return;
         }
-        if (window.codeskalDesktop && window.codeskalDesktop.isDesktop) {
-          void api('/api/skaldeep/start', { goal: clean, voice: true });
-        }
+        // Idle: a new spoken/typed command starts a fresh run. The overlay only exists inside CodesSkal's desktop shell.
+        void api('/api/skaldeep/start', { goal: clean, voice: true });
       }
       async function api(url, body) {
         try {
@@ -303,6 +375,12 @@
         hudInput.value = '';
         handleVoiceFinal(text);
       }
+      function sendWakeInput() {
+        var text = String(wakeInput.value || '').trim();
+        if (!text) return;
+        wakeInput.value = '';
+        handleVoiceFinal(text);
+      }
       function setInteractive(next) {
         if (interactive === next) return;
         interactive = next;
@@ -310,11 +388,39 @@
       }
       function render() {
         if (!state) return;
+        var wasActive = isActive;
         isActive = !!ACTIVE[state.status];
+        if (wasActive && !isActive) {
+          // Leave a short completion receipt on screen (done / stopped / error) before returning the desktop.
+          lingerUntil = Date.now() + 3400;
+          if (lingerTimer) clearTimeout(lingerTimer);
+          lingerTimer = setTimeout(function () { lingerUntil = 0; lingerTimer = null; if (state) render(); }, 3500);
+        }
+        var showHud = isActive || Date.now() < lingerUntil;
         body.classList.toggle('is-lit', true);
-        body.classList.toggle('is-active', isActive);
-        body.classList.toggle('is-wake', !isActive && micWanted && pageVisible);
-        if (!isActive) { svg.innerHTML = ''; labels.innerHTML = ''; pointerEl.style.display = 'none'; document.getElementById('mode').style.display = 'none'; setInteractive(false); syncVoice(); return; }
+        body.classList.toggle('is-active', showHud);
+        body.classList.toggle('is-wake', !showHud && micWanted && pageVisible);
+        if (!isActive) {
+          svg.innerHTML = ''; labels.innerHTML = ''; labels.innerHTML = ''; pointerEl.style.display = 'none'; document.getElementById('mode').style.display = 'none';
+          if (showHud) {
+            var term = state.status || 'done';
+            var dotTerminal = document.getElementById('hudDot');
+            dotTerminal.className = 'hud-dot' + (term === 'paused' ? ' is-paused' : term === 'error' || term === 'stopped' ? ' is-error' : ' is-done');
+            document.getElementById('hudStatus').textContent = '· ' + statusLabel(term);
+            var chipTerminal = document.getElementById('hudModeChip'); chipTerminal.style.display = 'none';
+            var goalTerminal = document.getElementById('hudGoal'); goalTerminal.textContent = '';
+            var capTerminal = document.getElementById('captionText');
+            capTerminal.textContent = term === 'error' ? (state.error || 'Ошибка SkalDeep') : (state.summary || state.transcript && state.transcript.length ? state.transcript[state.transcript.length - 1].text : (term === 'stopped' ? 'Остановлено.' : 'Готово.'));
+            capTerminal.classList.toggle('is-empty', !capTerminal.textContent);
+            document.getElementById('approvalRow').classList.remove('is-visible');
+            document.getElementById('pauseBtn').style.display = 'none';
+            document.getElementById('hudLive').className = 'live-badge';
+          }
+          if (!showHud) setInteractive(false);
+          updateVoiceUi(voice ? voice.state : 'idle', voice ? voice.lastError : '');
+          syncVoice();
+          return;
+        }
         var now = Date.now();
         shapes = shapes.filter(function (s) { return s.expiresAt > now; });
         svg.innerHTML = shapes.map(function (s) { return s.html ? '<g data-id="' + s.id + '">' + s.html + '</g>' : ''; }).join('');
@@ -335,12 +441,13 @@
 
         var dot = document.getElementById('hudDot');
         dot.className = 'hud-dot' + (state.status === 'awaiting_approval' ? ' is-approval' : state.status === 'paused' ? ' is-paused' : '');
-        document.getElementById('hudStatus').textContent = 'SkalDeep · ' + statusLabel(state.status);
+        document.getElementById('hudStatus').textContent = '· ' + statusLabel(state.status);
         var chip = document.getElementById('hudModeChip');
         chip.style.display = modeName ? 'inline-block' : 'none'; chip.textContent = modeName;
         var goalText = state.goal || '';
         var goalEl = document.getElementById('hudGoal');
-        goalEl.textContent = goalText; goalEl.title = goalText;
+        var shownGoal = isActive ? goalText : (wakeText());
+        goalEl.textContent = shownGoal; goalEl.title = shownGoal;
 
         var steps = state.steps || [];
         var step = steps[steps.length - 1];
@@ -349,7 +456,7 @@
         var caption = state.status === 'awaiting_approval' && state.pendingApproval
           ? ('Подтверждение · ' + (state.pendingApproval.detail || state.pendingApproval.title))
           : state.status === 'watching' ? (state.summary || 'Наблюдаю за экраном — жду новую цель.')
-            : (step && (step.say || step.thought)) || (last && last.text) || (state.summary || '');
+            : (state.notice || (step && (step.say || step.thought)) || (last && last.text) || (state.summary || ''));
         var cap = document.getElementById('captionText');
         cap.textContent = caption ? String(caption).slice(0, 420) : ''; cap.classList.toggle('is-empty', !caption);
 
@@ -399,27 +506,34 @@
           if (['click','double_click','right_click','middle_click','drag','type'].indexOf(lastAction.type) >= 0) addShapesForStep({ index: step.index, actions: [lastAction] });
         }
       }
-      // Mouse forwarding: overlay is click-through except while the pointer is over the HUD or wake pill.
-      window.addEventListener('mousemove', function (event) {
-        if (interactive) {
-          if (!document.elementFromPoint(event.clientX, event.clientY) || !event.target.closest || !event.target.closest('.hud,.wake')) {
-            if (event.target === document.body || event.target === document.documentElement || event.target === svg) setInteractive(false);
-          }
-          return;
-        }
-        var targets = [hud, document.getElementById('wake')];
+      // Mouse forwarding: the overlay is click-through except while the pointer is inside the HUD/wake pill.
+      // Hit-testing uses element rectangles, not event.target, so SVGs/annotations underneath never steal or block clicks.
+      function overControls(x, y) {
+        var targets = [hud, wake];
         for (var i = 0; i < targets.length; i++) {
           var el = targets[i]; if (!el || getComputedStyle(el).display === 'none') continue;
           var r = el.getBoundingClientRect();
-          if (event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom) { setInteractive(true); return; }
+          if (r.width > 0 && x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2) return true;
         }
+        return false;
+      }
+      window.addEventListener('mousemove', function (event) {
+        var inside = overControls(event.clientX, event.clientY);
+        if (inside !== interactive) setInteractive(inside);
       });
+      // Defensive: when the page/task hides controls while the pointer sits where they were, give clicks back to the desktop.
+      document.addEventListener('mouseleave', function () { setInteractive(false); });
+      window.addEventListener('blur', function () { if (interactive) setInteractive(false); });
       document.addEventListener('mouseleave', function () { setInteractive(false); });
       hud.addEventListener('mouseleave', function (event) { if (!hud.contains(event.relatedTarget)) setInteractive(false); });
       document.getElementById('wake').addEventListener('mouseleave', function (event) { if (!hud.contains(event.relatedTarget)) setInteractive(false); });
       document.getElementById('micBtn').addEventListener('click', toggleMic);
       document.getElementById('wakeMic').addEventListener('click', toggleMic);
       document.getElementById('sendBtn').addEventListener('click', function () { sendHudInput(); hudInput.focus(); });
+      document.getElementById('wakeSend').addEventListener('click', function () { sendWakeInput(); wakeInput.focus(); });
+      wakeInput.addEventListener('keydown', function (event) { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendWakeInput(); } event.stopPropagation(); });
+      wakeInput.addEventListener('keyup', function (event) { event.stopPropagation(); });
+      wakeInput.addEventListener('keypress', function (event) { event.stopPropagation(); });
       hudInput.addEventListener('keydown', function (event) { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendHudInput(); } });
       document.getElementById('pauseBtn').addEventListener('click', function () { void api(state && state.status === 'paused' ? '/api/skaldeep/resume' : '/api/skaldeep/pause', {}); });
       document.getElementById('stopBtn').addEventListener('click', function () { void api('/api/skaldeep/stop', {}); });
@@ -431,9 +545,11 @@
       if (channel) {
         channel.onmessage = function (event) {
           var data = event.data || {};
-          if (data.type === 'page-visible') { pageVisible = !!data.value; if (state) render(); else syncVoice(); }
-          else if (data.type === 'mic') { micWanted = !!data.value; syncVoice(); }
+          if (data.type === 'page-visible') { pageVisible = !!data.value; if (state) render(); else syncVoice(); emitVoiceState(); }
+          else if (data.type === 'mic') { micWanted = !!data.value; syncVoice(); emitVoiceState(); }
           else if (data.type === 'speech') { if (speech) { speech.setEnabled(!!data.value); } }
+          else if (data.type === 'speaking') { speaking = !!data.value; if (voice) voice.setSpeaking(speaking); }
+          else if (data.type === 'shutdown') { micWanted = false; if (speech) speech.stop(); if (voice) { voice.stop(); voice = null; } }
           else if (data.type === 'lang') { if (voice) voice.setLanguage(speakLang()); if (speech) speech.setLanguage(speakLang()); }
         };
       }
@@ -462,6 +578,9 @@
         if (before !== shapes.length && isActive) render();
       }, 220);
       window.addEventListener('resize', function () { if (state) render(); });
+      window.addEventListener('beforeunload', function () { if (voice) voice.stop(); if (speech) speech.stop(); });
+      // Closing the studio tab does not leave an orphaned microphone in the overlay.
+      document.addEventListener('visibilitychange', function () { if (document.hidden && pageVisible) { pageVisible = false; if (state) render(); else syncVoice(); } });
       // First frame: if there is an active session, show it immediately; otherwise stay transparent but keep SSE/voice ready.
       fetch('/api/skaldeep/state').then(function (r) { return r.json(); }).then(function (data) { if (data && data.state) { state = data.state; if (transcriptCursor === null) transcriptCursor = (state.transcript || []).length; render(); } }).catch(function () { /* ignore */ });
     })();

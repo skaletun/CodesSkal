@@ -24,6 +24,7 @@ export interface SkalDeepComputer {
   screenInfo(): Promise<{ width: number; height: number }>;
   capture(options?: { maxWidth?: number; quality?: number }): Promise<ScreenCapture>;
   execute(action: SkalDeepAction, options?: { signal?: AbortSignal; screen?: { width: number; height: number } }): Promise<void>;
+  activeWindowTitle?(): Promise<string | undefined>;
 }
 
 export interface SkalDeepEngineOptions {
@@ -49,6 +50,14 @@ function coerceNumber(value: unknown): number | undefined {
     if (Number.isFinite(n)) return n;
   }
   return undefined;
+}
+
+/** Readable, actionable failure text for the SkalDeep banner (keeps provider details but trims noise). */
+function shortUserError(error: unknown): string {
+  const raw = errorMessage(error).trim();
+  if (!raw) return 'Неизвестная ошибка.';
+  if (/aborted|abort error/i.test(raw)) return 'Операция отменена.';
+  return raw.length > 700 ? `${raw.slice(0, 700)}…` : raw;
 }
 
 export function normalizeDecision(raw: unknown): SkalDeepDecision {
@@ -374,6 +383,8 @@ export class SkalDeepEngine {
   private frameLoopToken = 0;
   private frameSeq = 0;
   private wakeWatch?: () => void;
+  /** Native input is held while the voice layer speaks, so narration never lands in the target app. */
+  private inputPaused = false;
 
   constructor(options: SkalDeepEngineOptions) {
     this.getConfig = options.getConfig;
@@ -395,9 +406,10 @@ export class SkalDeepEngine {
       continuous: this.continuous,
       frameSeq: 0,
       frameRate: 0,
-      mode: this.getConfig().computer?.mode ?? 'act',
-      approvalMode: this.getConfig().computer?.approvalMode ?? 'risky',
-      guards: { unchangedStreak: 0, skippedRepeats: 0 },
+    mode: this.getConfig().computer?.mode ?? 'act',
+    approvalMode: this.getConfig().computer?.approvalMode ?? 'risky',
+    guards: { unchangedStreak: 0, skippedRepeats: 0 },
+    activity: 'idle',
     };
   }
 
@@ -451,6 +463,79 @@ export class SkalDeepEngine {
     const last = this.state.transcript[this.state.transcript.length - 1];
     if (role === 'assistant' && last?.role === 'assistant' && last.text === clean) return;
     this.state.transcript = [...this.state.transcript, { role, text: clean, at: nowIso() }];
+  }
+
+  /** Voice layer hook: pause native mouse/keyboard for a moment while narration is being spoken. */
+  setInputPaused(paused: boolean): void {
+    const next = Boolean(paused) && this.isActive() && !this.state.paused;
+    if (this.inputPaused === next) return;
+    this.inputPaused = next;
+    this.state = { ...this.state, inputPaused: next };
+    this.publish();
+  }
+
+  private async waitIfInputPaused(signal: AbortSignal): Promise<void> {
+    const started = Date.now();
+    // A crashed speech engine must never lock the desktop; the hold expires automatically.
+    while (this.inputPaused && !signal.aborted) {
+      if (Date.now() - started >= 45_000) {
+        this.inputPaused = false;
+        this.state = { ...this.state, inputPaused: false };
+        this.publish();
+        break;
+      }
+      await sleep(80, signal).catch(() => undefined);
+    }
+  }
+
+  /** Set the current phase for the live UI without spamming transcript entries. */
+  private setPhase(activity: NonNullable<SkalDeepState['activity']>, notice?: string, extra: Partial<SkalDeepState> = {}): void {
+    this.state = { ...this.state, activity, notice, ...extra };
+    this.publish();
+  }
+
+  /**
+   * Wrap a model call with a bounded timeout and retries for transient gateway failures
+   * (rate limits, overload, network reset). User-initiated aborts and schema errors are not retried.
+   */
+  private async resilientCompletion(
+    runtime: { config: AppConfig; adapterFactory?: (profile: ProviderProfile) => ProviderAdapter },
+    params: Parameters<typeof quickCompletion>[1],
+    signal: AbortSignal,
+    timeoutMs: number,
+    attempts = 3,
+  ): Promise<{ text: string; reasoning: string }> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+      try {
+        const result = await quickCompletion(runtime, { ...params, signal: controller.signal });
+        if (timedOut && !result.text.trim()) throw new Error('model timeout');
+        return result;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        lastError = error;
+        const message = errorMessage(error);
+        const transient = timedOut || /(^|\D)(429|500|502|503|504|529)(\D|$)|timeout|timed out|overloaded|temporar|try again|rate.?limit|too many requests|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|fetch failed|socket|network|не удалось подключиться|превышено время/i.test(message);
+        if (!transient || attempt >= attempts - 1) {
+          if (timedOut) throw new Error(`Модель не ответила за ${Math.round(timeoutMs / 1000)} с. Проверьте соединение с провайдером или выберите более быструю vision-модель.`);
+          throw error;
+        }
+        const delay = Math.min(4000, 600 * Math.pow(2, attempt));
+        const recoveries = (this.state.stats?.recoveries ?? 0) + 1;
+        this.setPhase('recovering', timedOut ? `Модель не ответила вовремя — пробую ещё раз (${attempt + 2}/${attempts})…` : `Провайдер временно недоступен — пробую ещё раз (${attempt + 2}/${attempts})…`, { stats: { ...(this.state.stats ?? { steps: this.state.steps.length, modelCalls: 0, recoveries: 0, skippedRepeats: 0, verificationRejects: 0, startedAt: this.state.startedAt ?? nowIso() }), recoveries } });
+        await sleep(delay, signal).catch(() => undefined);
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Модель временно недоступна.');
   }
 
   isActive(): boolean {
@@ -557,7 +642,11 @@ export class SkalDeepEngine {
     initial.mode = options.mode && ['act', 'dry-run', 'guide'].includes(options.mode) ? options.mode : (config.computer.mode ?? 'act');
     initial.approvalMode = config.computer.approvalMode ?? 'risky';
     initial.guards = { unchangedStreak: 0, skippedRepeats: 0 };
+    initial.activity = 'observing';
+    initial.notice = 'Делаю первый снимок экрана…';
+    initial.stats = { steps: 0, modelCalls: 0, recoveries: 0, skippedRepeats: 0, verificationRejects: 0, startedAt: initial.startedAt! };
     this.state = initial;
+    this.inputPaused = false;
     this.abort = new AbortController();
     this.publish();
     const signal = this.abort.signal;
@@ -565,7 +654,8 @@ export class SkalDeepEngine {
     this.runPromise = this.runLoop(config, profile, visionModel, cleanGoal, signal).catch((error) => {
       this.frameLoopToken++;
       if (signal.aborted || this.state.status === 'stopped') return;
-      this.state = { ...this.state, status: 'error', error: errorMessage(error), finishedAt: nowIso() };
+      this.inputPaused = false;
+      this.state = { ...this.state, status: 'error', error: shortUserError(error), finishedAt: nowIso(), activity: 'idle', notice: undefined, inputPaused: false };
       this.publish();
     });
     return this.state;
@@ -575,10 +665,42 @@ export class SkalDeepEngine {
     const clean = text.trim();
     if (!clean) return false;
     if (!this.isActive()) return false;
+    // While a safety confirmation is pending, a spoken/text "да"/"нет" (or approve/reject) is an
+    // answer to that prompt, not a new objective.
+    if (this.state.status === 'awaiting_approval' && this.state.pendingApproval) {
+      // Voice transcripts put commas/ellipses everywhere: punctuation is ignored for these one-word answers.
+      const answer = clean.toLowerCase().replace(/[.!?,…;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (/^(да|да конечно|да разреши|да разрешаю|да подтверждаю|да всегда|всегда разрешай|всегда можно|разрешить|разрешаю|подтверждаю|подтверди|подтвердить|делай|давай|можно|конечно|ок|окей|хорошо|agree|approve|allow|yes|yes please|yes always|always allow|always|sure|ok|okay|confirm|go ahead)$/.test(answer)) {
+        this.addTranscript('user', clean);
+        this.resolveApproval(true, /всегда|в дальнейшем|always|always here|always allow/.test(answer));
+        return true;
+      }
+      if (/^(нет|нет не надо|нет спасибо|не разрешать|не надо|не нужно|не хочу|откажи|отклонить|отклоняю|отменить|отмена|стоп|reject|deny|no|no thanks|cancel|don't|do not|stop)$/.test(answer)) {
+        this.addTranscript('user', clean);
+        this.resolveApproval(false, false);
+        return true;
+      }
+    }
+    // A short "продолжай / continue" while the whole task is paused resumes it instead of
+    // queueing a steering note that would never run. Other guidance resumes from pause with the new course applied.
+    if (this.state.status === 'paused') {
+      const resume = parseInstantCommand(clean, this.lastInstantScroll);
+      if (resume?.control === 'stop') { this.addTranscript('user', clean); this.stop(); return true; }
+      this.addTranscript('user', clean);
+      if (resume?.control === 'resume') {
+        this.resume();
+        this.addTranscript('assistant', resume.say || 'Продолжаю.');
+        this.publish();
+        return true;
+      }
+      this.steerQueue.push({ text: clean, kind: 'steer' });
+      this.resume();
+      return true;
+    }
     const watching = this.state.status === 'watching';
     this.addTranscript('user', clean);
     // Instant grammar: short deterministic commands never wait for an LLM round-trip.
-    if (this.state.status === 'running' || this.state.status === 'paused') {
+    if (this.state.status === 'running') {
       const instant = parseInstantCommand(clean, this.lastInstantScroll);
       if (instant?.control === 'pause') { this.pause(); this.addTranscript('assistant', instant.say || 'Пауза.'); this.publish(); return true; }
       if (instant?.control === 'resume') { this.resume(); this.addTranscript('assistant', instant.say || 'Продолжаю.'); this.publish(); return true; }
@@ -618,7 +740,8 @@ export class SkalDeepEngine {
     pending?.({ approved: false, remember: false });
     this.abort?.abort();
     this.wakeWatch?.();
-    this.state = { ...this.state, status: 'stopped', paused: false, pendingApproval: undefined, finishedAt: nowIso(), summary: this.state.summary || 'Остановлено пользователем.' };
+    this.inputPaused = false;
+    this.state = { ...this.state, status: 'stopped', paused: false, pendingApproval: undefined, inputPaused: false, activity: 'idle', notice: undefined, finishedAt: nowIso(), summary: this.state.summary || 'Остановлено пользователем.' };
     this.publish();
   }
 
@@ -731,7 +854,7 @@ export class SkalDeepEngine {
       if (signal.aborted) return { status: 'inconclusive', note: 'Проверка отменена.' };
       this.state = { ...this.state, latestScreenshot: capture.dataUrl, screen: { width: capture.screenWidth, height: capture.screenHeight } };
       this.publish();
-      const result = await quickCompletion(runtime, {
+      const result = await this.resilientCompletion(runtime, {
         profile,
         model: visionModel,
         system: verifierSystem,
@@ -742,9 +865,8 @@ export class SkalDeepEngine {
         }],
         maxTokens: 360,
         temperature: 0,
-        signal,
         purpose: 'computer',
-      });
+      }, signal, 30_000, 2);
       if (signal.aborted) return { status: 'inconclusive', note: 'Проверка отменена.' };
       const verdict = parseComputerVerification(result.text);
       if (!verdict) return { status: 'inconclusive', note: 'Контролёр ответил не по схеме — принимаю итог агента.' };
@@ -753,7 +875,7 @@ export class SkalDeepEngine {
         : { status: 'rejected', note: verdict.reason || 'На свежем скриншоте результат пока не виден.' };
     } catch (error) {
       if (signal.aborted || isAbortError(error)) return { status: 'inconclusive', note: 'Проверка отменена.' };
-      return { status: 'inconclusive', note: `Проверка недоступна: ${errorMessage(error)}` };
+      return { status: 'inconclusive', note: `Проверка недоступна: ${shortUserError(error)}` };
     }
   }
 
@@ -820,6 +942,8 @@ export class SkalDeepEngine {
       for (let phaseStep = 0; phaseStep < maxSteps; phaseStep++) {
         await this.waitIfPaused(signal);
         if (signal.aborted) return;
+        await this.waitIfInputPaused(signal);
+        if (signal.aborted) return;
         if (phaseStep > 0 && config.computer.stepDelayMs > 0) {
           await sleep(config.computer.stepDelayMs, signal).catch(() => undefined);
         }
@@ -832,6 +956,9 @@ export class SkalDeepEngine {
           const direct = this.directQueue.shift()!;
           await this.waitIfPaused(signal);
           if (signal.aborted) return;
+          await this.waitIfInputPaused(signal);
+          if (signal.aborted) return;
+          this.setPhase('acting', direct.say);
           const note = await this.executeDirectCommand(direct, signal);
           if (signal.aborted) return;
           extraNotes.push(note);
@@ -844,6 +971,7 @@ export class SkalDeepEngine {
           continue;
         }
 
+        this.setPhase('observing', 'Смотрю на экран…');
         let capture: ScreenCapture;
         try {
           capture = await this.computer.capture({ maxWidth: 1368, quality: 72 });
@@ -852,6 +980,8 @@ export class SkalDeepEngine {
           throw new Error(`Не удалось получить скриншот экрана: ${errorMessage(error)}`);
         }
         if (signal.aborted) return;
+        const foregroundTitle = await this.computer.activeWindowTitle?.().catch(() => undefined);
+        const screenNote = foregroundTitle ? `\n\nСейчас на переднем плане окно: «${foregroundTitle}».` : '';
         this.state = {
           ...this.state,
           latestScreenshot: capture.dataUrl,
@@ -899,7 +1029,7 @@ export class SkalDeepEngine {
         const extraNote = extraNotes.length ? `\n\n${extraNotes.splice(0).join('\n')}` : '';
         history.push({
           role: 'user',
-          content: `${historyNote}${steerNote}${guardNote}${extraNote}\nВерни только JSON по схеме.`,
+          content: `${historyNote}${screenNote}${steerNote}${guardNote}${extraNote}\nВерни только JSON по схеме.`,
           parts: [{ type: 'image', dataUrl: capture.dataUrl, mimeType: 'image/jpeg', alt: 'Скриншот рабочего стола' }],
         });
         // Only the last two screenshots stay attached as pixels to keep latency and cost low.
@@ -918,8 +1048,10 @@ export class SkalDeepEngine {
 
         const startedStep = Date.now();
         let result: { text: string; reasoning: string };
+        this.setPhase('planning', phaseStep === 0 ? 'Думаю, с чего начать…' : 'Думаю над следующим шагом…', { stats: { ...(this.state.stats ?? { steps: this.state.steps.length, modelCalls: 0, recoveries: 0, skippedRepeats, verificationRejects, startedAt: this.state.startedAt ?? nowIso() }), modelCalls: (this.state.stats?.modelCalls ?? phaseStep) + 1 } });
+        const stepTimeoutMs = Math.max(15_000, Math.min(180_000, Number((config.computer as { modelTimeoutMs?: number }).modelTimeoutMs) || 50_000));
         try {
-          result = await quickCompletion(runtime, {
+          result = await this.resilientCompletion(runtime, {
             profile,
             model: visionModel,
             system: systemFor(stepMode),
@@ -928,7 +1060,7 @@ export class SkalDeepEngine {
             temperature: 0.1,
             signal,
             purpose: 'computer',
-          });
+          }, signal, stepTimeoutMs);
         } catch (error) {
           if (signal.aborted || isAbortError(error)) return;
           throw error;
@@ -946,6 +1078,7 @@ export class SkalDeepEngine {
             role: 'user',
             content: 'Ответ не является корректным JSON. Верни СТРОГО один JSON-объект вида {"thought":"...","say":"...","actions":[...]} без markdown и комментариев.',
           });
+          this.setPhase('recovering', 'Модель ответила не по формату — прошу повторить…');
           continue;
         }
         consecutiveInvalid = 0;
@@ -972,7 +1105,7 @@ export class SkalDeepEngine {
         this.state.steps = [...this.state.steps, step];
         if (decision.say) this.addTranscript('assistant', decision.say);
         this.state.pointer = step.pointer;
-        this.publish();
+        this.setPhase('acting', decision.say || decision.thought || undefined);
 
         const actionable = decision.actions.filter((action) => !['wait', 'say', 'finish'].includes(action.type));
         const signature = JSON.stringify(actionable.map((action) => ({
@@ -999,6 +1132,7 @@ export class SkalDeepEngine {
         if (stepMode === 'act' && approvalMode !== 'off' && !this.approveRemaining && actionable.length > 0) {
           const gate = classifyActionRisk(decision.actions, approvalMode, `${decision.thought} ${decision.say}`.trim());
           if (gate.risky) {
+            this.setPhase('waiting', 'Жду вашего подтверждения…');
             const answer = await this.waitForApproval(step, gate, signal);
             if (signal.aborted) return;
             if (!answer.approved) {
@@ -1020,10 +1154,13 @@ export class SkalDeepEngine {
           if (signal.aborted) break;
           await this.waitIfPaused(signal);
           if (signal.aborted) break;
+          await this.waitIfInputPaused(signal);
+          if (signal.aborted) break;
           if (action.type === 'finish') {
             const proposed = (action.summary || decision.say || decision.thought || 'Задача выполнена.').trim();
             // Verification / assessor pass: never accept a bare promise when the final frame says otherwise.
             if (stepMode === 'act' && config.computer.verifyFinish !== false && verificationRejects < 2) {
+              this.setPhase('verifying', 'Проверяю результат по свежему снимку экрана…');
               const verdict = await this.verifyResult(runtime, profile, visionModel, goal, proposed, signal);
               if (signal.aborted) return;
               this.state = { ...this.state, verification: verdict };
@@ -1102,6 +1239,9 @@ export class SkalDeepEngine {
             watchingSince: this.continuous ? nowIso() : undefined,
             paused: false,
             pendingApproval: undefined,
+            activity: 'idle',
+            notice: undefined,
+            stats: { ...(this.state.stats ?? { steps: this.state.steps.length, modelCalls: 0, recoveries: 0, skippedRepeats, verificationRejects, startedAt: this.state.startedAt ?? nowIso() }), steps: this.state.steps.length, skippedRepeats, verificationRejects },
           };
           this.publish();
           void finishedThisStep;
@@ -1130,6 +1270,9 @@ export class SkalDeepEngine {
           watchingSince: this.continuous ? nowIso() : undefined,
           paused: false,
           pendingApproval: undefined,
+          activity: 'idle',
+          notice: undefined,
+          stats: { ...(this.state.stats ?? { steps: this.state.steps.length, modelCalls: 0, recoveries: 0, skippedRepeats, verificationRejects, startedAt: this.state.startedAt ?? nowIso() }), steps: this.state.steps.length, skippedRepeats, verificationRejects },
         };
         this.publish();
       }
@@ -1161,6 +1304,8 @@ export class SkalDeepEngine {
         paused: false,
         pendingApproval: undefined,
         verification: undefined,
+        activity: 'observing',
+        notice: 'Делаю первый снимок экрана…',
         guards: { unchangedStreak: 0, skippedRepeats: this.state.guards?.skippedRepeats ?? 0, lastScreenChanged: undefined },
       };
       this.publish();

@@ -613,4 +613,19 @@ export interface SkalDeepState {
     status: 'verified' | 'rejected' | 'inconclusive';
     note?: string;
   };
+  /** Live activity phase of the current step (observation memory, planning, acting, waiting etc.). */
+  activity?: 'idle' | 'observing' | 'planning' | 'acting' | 'waiting' | 'verifying' | 'recovering' | 'speaking';
+  /** Native desktop input is momentarily suspended so narration isn't typed into the target app. */
+  inputPaused?: boolean;
+  /** Short human-readable description of the current internal phase, if any. */
+  notice?: string;
+  /** Cumulative runtime statistics for the current run. */
+  stats?: {
+    steps: number;
+    modelCalls: number;
+    recoveries: number;
+    skippedRepeats: number;
+    verificationRejects: number;
+    startedAt: string;
+  };
 }
