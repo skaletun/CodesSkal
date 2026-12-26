@@ -24,7 +24,8 @@ import {
   runProcess,
   transcribeAudio,
 } from '../core/media/audio.js';
-import { getActiveProfile, getHomeDir, loadConfig, providerReadiness, saveConfig, uploadsDir } from '../core/config.js';
+import { artifactsDir, getActiveProfile, getHomeDir, loadConfig, providerReadiness, saveConfig, uploadsDir } from '../core/config.js';
+import { researchReportPath } from '../core/deep-check/report.js';
 import { getGitDiff, getGitLog, getGitStatus, gitCommit, gitInit } from '../core/git.js';
 import { loadContext } from '../core/context.js';
 import { beginMcpOAuth, completeMcpOAuth } from '../core/mcp-oauth.js';
@@ -36,7 +37,7 @@ import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.11';
+export const APP_VERSION = '0.9.12';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -961,6 +962,20 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     scored.sort((a, b) => b.score - a.score || a.file.path.length - b.file.path.length);
     res.json({ query, cwd, items: scored.slice(0, limit).map((entry) => entry.file), scanned: files.length });
+  });
+
+  app.get('/api/deepcheck/reports/:id', (req, res) => {
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    const expected = researchReportPath(id);
+    if (!expected || !fs.existsSync(expected)) throw new HttpError(404, 'Отчёт DeepCheck не найден.');
+    const actual = fs.realpathSync(expected);
+    const relative = path.relative(fs.realpathSync(artifactsDir()), actual);
+    if (relative !== path.join('deepcheck', id, 'report.md') || !fs.statSync(actual).isFile()) {
+      throw new HttpError(404, 'Отчёт DeepCheck не найден.');
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.download(actual, `DeepCheck-${id.slice(0, 8)}.md`, { cacheControl: false });
   });
 
   app.get('/api/media', (req, res) => {

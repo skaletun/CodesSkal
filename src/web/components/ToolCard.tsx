@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   CircleSlash,
+  Download,
   FilePenLine,
   FilePlus2,
   FileSearch,
@@ -44,6 +45,7 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   git_commit: GitCommitHorizontal,
   fetch_url: Globe2,
   web_search: Search,
+  deep_check: BookOpenCheck,
   view_image: ImageIcon,
   listen_audio: AudioLines,
   watch_video: Video,
@@ -69,6 +71,7 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   git_commit: ['Коммит', 'Commit'],
   fetch_url: ['Веб-страница', 'Fetch URL'],
   web_search: ['Веб-поиск', 'Web search'],
+  deep_check: ['DeepCheck', 'DeepCheck'],
   view_image: ['Просмотр изображения', 'View image'],
   listen_audio: ['Прослушивание аудио', 'Listen to audio'],
   watch_video: ['Просмотр видео', 'Watch video'],
@@ -109,6 +112,7 @@ export function toolArgHint(name: string, args: Record<string, unknown> | undefi
   if (name === 'git' || name === 'git_commit') return [s('action'), s('file'), s('message')].filter(Boolean).join(' · ');
   if (name === 'fetch_url') return truncateText(s('url'), 100, '…');
   if (name === 'web_search') return truncateText(s('query'), 100, '…');
+  if (name === 'deep_check') return truncateText(s('topic'), 100, '…');
   if (name === 'load_skill') return s('name');
   if (name === 'search_extensions') return s('query') || s('kind');
   if (name === 'install_extension') return truncateText(s('item_id') || s('source') || s('id'), 120, '…');
@@ -126,9 +130,10 @@ interface ToolCardProps {
   status: ToolStatus;
   message?: ChatMessage;
   live?: boolean;
+  progress?: string;
 }
 
-export function ToolCard({ toolName, args, result, status, live = false }: ToolCardProps) {
+export function ToolCard({ toolName, args, result, status, live = false, progress }: ToolCardProps) {
   const { t, locale } = useI18n();
   const prefs = useAppStore((s) => s.prefs);
   const subagent = result?.subagent;
@@ -144,7 +149,7 @@ export function ToolCard({ toolName, args, result, status, live = false }: ToolC
   const subagentLabels = locale === 'en'
     ? { running: 'Working', done: 'Completed', failed: 'Failed', cancelled: 'Interrupted' }
     : { running: 'В работе', done: 'Завершил работу', failed: 'Ошибка', cancelled: 'Прерван' };
-  const summary = subagentStatus ? subagentLabels[subagentStatus] : result?.summary || (running ? t('chat.toolRunning') : failed ? t('chat.toolFailed') : rejected ? t('chat.toolRejected') : t('chat.toolDone'));
+  const summary = subagentStatus ? subagentLabels[subagentStatus] : result?.summary || (running ? progress || t('chat.toolRunning') : failed ? t('chat.toolFailed') : rejected ? t('chat.toolRejected') : t('chat.toolDone'));
   const duration = result?.durationMs ? `${result.durationMs < 1000 ? `${Math.round(result.durationMs)} мс` : `${(result.durationMs / 1000).toFixed(result.durationMs < 10_000 ? 1 : 0)} с`}` : '';
   const hasDetails = !!(args || result);
 
@@ -167,7 +172,7 @@ export function ToolCard({ toolName, args, result, status, live = false }: ToolC
           </span>
           <span className="tool-sub">
             {running ? (
-              <><span className="tool-spinner" aria-hidden="true" /><span>{summary}</span></>
+              <><span className="tool-spinner" aria-hidden="true" /><span role={progress ? 'status' : undefined}>{summary}</span></>
             ) : failed ? (
               <><X size={12} /> <span>{summary}</span></>
             ) : rejected || subagentStatus === 'cancelled' ? (
@@ -182,6 +187,16 @@ export function ToolCard({ toolName, args, result, status, live = false }: ToolC
         </span>
         {hasDetails && <ChevronDown size={15} className="tool-chevron" aria-hidden="true" />}
       </button>
+      {result?.deepCheck && (
+        <div className="deepcheck-report-row">
+          <span>{locale === 'en'
+            ? `Sources read: ${result.deepCheck.pagesRead} · Images reviewed: ${result.deepCheck.imagesReviewed}`
+            : `Прочитано источников: ${result.deepCheck.pagesRead} · Рассмотрено фото: ${result.deepCheck.imagesReviewed}`}</span>
+          <a className="btn btn-secondary btn-sm" href={`/api/deepcheck/reports/${encodeURIComponent(result.deepCheck.id)}`} download>
+            <Download size={14} /> {locale === 'en' ? 'Download report' : 'Скачать отчёт'}
+          </a>
+        </div>
+      )}
       {open && hasDetails && (
         <div className="tool-body">
           {prefs.showToolArgs && args && (

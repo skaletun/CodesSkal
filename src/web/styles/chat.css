@@ -167,6 +167,18 @@ a.icon-btn { text-decoration: none; }
 .composer-input::placeholder { color: var(--text-4); }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.toolbar-btn.deepcheck-trigger { flex: none; width: 30px; padding: 0; justify-content: center; }
+.deepcheck-trigger[aria-pressed="true"] { background: var(--surface-hover); color: var(--accent-text); }
+.deepcheck-report-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px 10px 43px;
+  font-size: 0.75rem;
+  color: var(--text-2);
+}
 .fast-mode-control { position: relative; display: inline-flex; flex: none; }
 .toolbar-btn.fast-mode-toggle { width: 30px; padding: 0; justify-content: center; }
 .fast-mode-toggle[aria-pressed="true"] { background: var(--surface-hover); color: var(--accent-text); }

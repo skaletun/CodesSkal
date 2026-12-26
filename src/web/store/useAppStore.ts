@@ -113,6 +113,7 @@ export interface ToolCallState {
   call: ToolCall;
   status: 'running' | 'done' | 'rejected';
   approvalRequired?: boolean;
+  progress?: string;
   result?: ToolResult;
 }
 
@@ -419,6 +420,13 @@ export const useAppStore = create<AppState>((set, get) => {
               ...run.view.activeToolCalls,
               [event.call.id]: { call: event.call, status: 'running', approvalRequired: event.approvalRequired },
             },
+          });
+          break;
+        }
+        case 'tool_progress': {
+          const item = run.view.activeToolCalls[event.callId];
+          if (item?.status === 'running') updateRun(run, {
+            activeToolCalls: { ...run.view.activeToolCalls, [event.callId]: { ...item, progress: event.message } },
           });
           break;
         }

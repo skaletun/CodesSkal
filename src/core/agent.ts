@@ -181,6 +181,7 @@ export function buildSystemPrompt(params: {
     lines.push('- Текущий план: ' + JSON.stringify(params.plan.map(({ id, title, status }) => ({ id, title, status }))));
   }
   lines.push('- Медиа: view_image прикрепляет пиксели изображения к следующему сообщению; watch_video извлекает реальные кадры видео и прикрепляет их; listen_audio декодирует и анализирует звук (громкость, темп, тональность, спектр), а при наличии аудиомодели прикрепляет само аудио. Когда к результату инструмента приложены изображения/аудио, они придут следующим сообщением с пометкой «Медиа из результата инструмента» — обязательно рассмотри/прослушай их и не утверждай, что не видишь вложений.');
+  if (params.toolNames?.has('deep_check')) lines.push('- Для DeepCheck или глубокого исследования с отдельным отчётом используй deep_check. Он сам ищет и сверяет источники, анализирует доступные фотографии и прикрепляет файл. Для короткого поиска используй web_search.');
   lines.push('- Рабочий стол (ComputerUse): operation=windows возвращает ID открытых окон, operation=inspect осматривает активное или указанное window_id и возвращает кадр и доступные элементы. Передавай focus_window=true, если выбранное окно нужно вывести вперёд. Для клика по элементу используй element_id и frame_id из осмотра. Для координат на изображении передавай frame_id и coordinate_space=screenshot; по умолчанию координаты 0..1000 относятся к выбранной области. Объединяй предсказуемые действия в короткий пакет. После смены интерфейса используй свежий кадр. Для обычных файловых операций используй read_file/write_file/run_command.');
   lines.push('- Субагенты: spawn_agent запускает независимую задачу в фоне и сразу возвращает ID субагента. Продолжай свои независимые шаги. Запрашивай отчёты через wait_agent, когда они нужны. Разделяй области правок между исполнителями. Если пользователь указал модель, передавай её точный ID в model, а при необходимости ID профиля в profile.');
   const modelProfiles = Object.values(config.profiles).map((provider) => {
@@ -536,6 +537,11 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
   const depth = input.depth ?? 0;
   const newMessages: ChatMessage[] = [];
   const initialPrompt = (input.prompt ?? '').trim();
+  const deepCheckMatch = /^\/deepcheck(?:\s+([\s\S]+))?$/i.exec(initialPrompt);
+  const deepCheckTopic = deepCheckMatch ? deepCheckMatch[1]?.trim() ||
+    (input.attachments?.some((attachment) => attachment.kind === 'image' || /\.(?:pdf|txt|md|csv|json)$/i.test(attachment.name))
+      ? 'Изучи приложенные материалы и проверь доступный публичный контекст.' : '') : undefined;
+  if (deepCheckMatch && !deepCheckTopic) throw new Error('Укажите тему после /deepcheck или добавьте фото или документ.');
   const goalMatch = /^\/goal(?:\s+([\s\S]+))?$/i.exec(initialPrompt);
   const goalArg = goalMatch ? (goalMatch[1] || '').trim() : '';
   const goalText = goalArg && !/^(status|pause|resume|done|blocked|clear)$/i.test(goalArg) ? goalArg.slice(0, 2000) : '';
@@ -558,7 +564,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
     ? BUILTIN_MODES.find((candidate) => candidate.id === 'plan')!
     : getMode(context, requestedMode, config.agent.defaultMode || 'agent');
   const userPartsText = input.prompt || '';
-  const expanded = expandSlashCommand(context, userPartsText);
+  const expanded = deepCheckMatch ? { text: userPartsText, command: undefined } : expandSlashCommand(context, userPartsText);
   const userTurn = await buildUserTurn(userPartsText, input.attachments, cwd, profile);
   let modelOverride = userTurn.modelOverride;
   let contextHook = '';
@@ -578,7 +584,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
 
   if (!session) {
     session = store.createSession({
-      title: input.sessionTitle?.trim() || deriveTitle(goalText || userPartsText || input.attachments?.[0]?.name || 'Новая сессия'),
+      title: input.sessionTitle?.trim() || deriveTitle(deepCheckTopic || goalText || userPartsText || input.attachments?.[0]?.name || 'Новая сессия'),
       cwd,
       provider: profile.id,
       model,
@@ -890,6 +896,9 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
         emit({ type: 'extensions_changed', cwd });
       }
       const stepModel = resolveMessageModel(profile, model, modelOverride);
+      const forcedResearch = step === 0 && deepCheckTopic
+        ? { id: uid('call_'), name: 'deep_check', arguments: { topic: deepCheckTopic } }
+        : undefined;
       const callTools = getAvailableTools({
         cwd, config, store, context, sessionId, profile, mode, model: stepModel, depth,
         adapterFactory, extraTools, approvedTools,
@@ -910,7 +919,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       let estimate = estimateContextTokens(baseSystem, toolSpecs, rawMessages);
 
       // Automatic context compaction: summarise older complete turns when approaching the budget.
-      if (config.agent.autoCompact && estimate > thresholdTokens && compactionsThisRun < 3) {
+      if (!forcedResearch && config.agent.autoCompact && estimate > thresholdTokens && compactionsThisRun < 3) {
         const keepBudgetTokens = Math.max(160, Math.floor(budgetTokens * 0.3));
         const previousCompaction = currentMeta.compaction;
         const previousCutoff = previousCompaction?.cutoffMessageId;
@@ -1021,7 +1030,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       };
       let prepared;
       try {
-        prepared = await prepareProviderRequest(providerRequest, config);
+        prepared = forcedResearch ? providerRequest : await prepareProviderRequest(providerRequest, config);
       } catch (error) {
         throw new Error(`Не удалось подготовить вложения для модели: ${errorMessage(error)}`);
       }
@@ -1036,7 +1045,10 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       const adapter = adapterFactory(profile);
       let streamError: unknown;
       try {
-        for await (const delta of streamProvider(adapter, prepared, runtime.providerIdleTimeoutMs)) {
+        if (forcedResearch) {
+          toolCalls.push(forcedResearch);
+          finishReason = 'tool_calls';
+        } else for await (const delta of streamProvider(adapter, prepared, runtime.providerIdleTimeoutMs)) {
           if (input.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
           if (delta.type === 'text') {
             text += delta.delta;
@@ -1072,7 +1084,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
           newMessages.push(partial);
           emit({ type: 'message_end', messageId, message: partial });
         }
-        updateUsage(stepUsage, providerRequest, text + reasoning);
+        if (!forcedResearch) updateUsage(stepUsage, providerRequest, text + reasoning);
         return finish();
       }
       const outputTruncated = finishReason === 'length' || finishReason === 'max_tokens';
@@ -1137,7 +1149,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       newMessages.push(assistantMessage);
       lastAssistant = assistantMessage;
       emit({ type: 'message_end', messageId, message: assistantMessage });
-      updateUsage(stepUsage, providerRequest, text + reasoning + JSON.stringify(toolCalls));
+      if (!forcedResearch) updateUsage(stepUsage, providerRequest, text + reasoning + JSON.stringify(toolCalls));
 
       if (!toolCalls.length) {
         if (outputRestricted) return finish('Провайдер остановил ответ. Выполнение задачи приостановлено.');
@@ -1172,9 +1184,10 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
         sessionId,
         profile,
         mode,
-        model: stepModel,
+        model: forcedResearch ? model : stepModel,
         signal: input.signal,
         emit,
+        attachments: input.attachments,
         depth,
         adapterFactory,
         extraTools,
@@ -1190,6 +1203,11 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
 
       const runSingleTool = async (call: ToolCall): Promise<{ call: ToolCall; result: ToolResult; message: ChatMessage }> => {
         const tool = [...getAvailableTools(toolCtx)].find((t) => t.name === call.name);
+        const callCtx: ToolContext = {
+          ...toolCtx,
+          progress: (message) => emit({ type: 'tool_progress', callId: call.id, message }),
+          recordUsage: (usage) => updateUsage(usage, { system: '', messages: [] }, ''),
+        };
         let result: ToolResult;
         // tool.before hooks may rewrite arguments ({"args":{…}}) or block the call ({"block":true,"reason":"…"}).
         let blockedReason: string | undefined;
@@ -1254,10 +1272,10 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
                 approvedTools.add(call.name);
                 store.updateSession(sessionId, { meta: { approvedTools: [...approvedTools] } }, false);
               }
-              result = await executeTool(call.name, call.arguments ?? {}, toolCtx);
+              result = await executeTool(call.name, call.arguments ?? {}, callCtx);
             }
           } else {
-            result = await executeTool(call.name, call.arguments ?? {}, toolCtx);
+            result = await executeTool(call.name, call.arguments ?? {}, callCtx);
           }
         }
         // tool.after hooks may rewrite the output ({"output":"…"}) or append to it ({"append":"…"}).
@@ -1320,6 +1338,19 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       }
       if (input.signal?.aborted) {
         aborted = true;
+        return finish();
+      }
+      if (forcedResearch) {
+        const result = results[0]?.result;
+        if (!result?.ok) errorText = result?.output || 'DeepCheck не завершился.';
+        const message = store.addMessage(sessionId, {
+          role: 'assistant',
+          content: result?.deepCheck ? result.summary ?? 'Отчёт DeepCheck готов.' : result?.output || errorText || '',
+          meta: { ...(errorText ? { error: true } : {}) },
+        });
+        newMessages.push(message);
+        lastAssistant = message;
+        emit({ type: 'message_end', messageId: message.id, message });
         return finish();
       }
     }

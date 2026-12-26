@@ -57,6 +57,15 @@ export interface ToolResult {
   durationMs?: number;
   diff?: string;
   subagent?: SubagentActivity;
+  deepCheck?: DeepCheckReport;
+}
+
+export interface DeepCheckReport {
+  id: string;
+  title: string;
+  pagesRead: number;
+  imagesReviewed: number;
+  partial: boolean;
 }
 
 export interface SubagentActivity {
@@ -377,6 +386,7 @@ export type AgentEvent =
   | { type: 'reasoning_delta'; messageId: string; delta: string }
   | { type: 'message_end'; messageId: string; message: ChatMessage }
   | { type: 'tool_start'; call: ToolCall; approvalRequired: boolean }
+  | { type: 'tool_progress'; callId: string; message: string }
   | { type: 'approval_required'; request: ApprovalRequest }
   | { type: 'approval_resolved'; requestId: string; approved: boolean; remember?: boolean }
   | { type: 'tool_end'; call: ToolCall; result: ToolResult; message: ChatMessage }
