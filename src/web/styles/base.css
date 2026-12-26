@@ -1,7 +1,6 @@
 /* ==========================================================================
    CodesSkal · design tokens
-   Thesis: a printed engineering journal, set at the bench —
-   warm paper, ink-blue annotations, Literata headlines and sharp rules.
+   Paper, graphite and midnight surfaces with cobalt as the default accent.
    ========================================================================== */
 
 :root {
@@ -35,26 +34,26 @@ html[data-motion='off'] *, html[data-motion='off'] *::before, html[data-motion='
 
 :root, [data-theme='obsidian'] {
   color-scheme: dark;
-  --canvas: #171716;
-  --canvas-soft: #1b1b19;
-  --sidebar: #121211;
-  --topbar: #171716;
-  --surface: #1f1f1d;
-  --surface-2: #252523;
-  --surface-3: #2d2d2a;
-  --surface-hover: #222220;
-  --surface-active: #292926;
+  --canvas: #191a19;
+  --canvas-soft: #1c1e1c;
+  --sidebar: #141614;
+  --topbar: #191a19;
+  --surface: #222421;
+  --surface-2: #292c28;
+  --surface-3: #323631;
+  --surface-hover: #2a2d29;
+  --surface-active: #30352f;
   --border: rgba(240, 236, 226, 0.13);
   --border-strong: rgba(240, 236, 226, 0.23);
   --border-bright: rgba(240, 236, 226, 0.38);
-  --text: #f0ece2;
-  --text-2: #c4bfb2;
-  --text-3: #a39e92;
-  --text-4: #8c867a;
+  --text: #eeefeb;
+  --text-2: #c5cbc3;
+  --text-3: #a5aea3;
+  --text-4: #909b8e;
   --inverse: #171716;
-  --user-bubble: #252523;
+  --user-bubble: #272d2a;
   --user-border: rgba(240, 236, 226, 0.13);
-  --user-text: #efeadf;
+  --user-text: #eef0ed;
   --code-bg: #121211;
   --code-head: #1b1b19;
   --code-fg: #e7e4db;
@@ -82,15 +81,15 @@ html[data-motion='off'] *, html[data-motion='off'] *::before, html[data-motion='
 
 [data-theme='midnight'] {
   color-scheme: dark;
-  --canvas: #10161f;
-  --canvas-soft: #131b26;
-  --sidebar: #0c121a;
-  --topbar: #10161f;
-  --surface: #17202c;
-  --surface-2: #1d2937;
-  --surface-3: #263547;
-  --surface-hover: #1a2432;
-  --surface-active: #223044;
+  --canvas: #161b23;
+  --canvas-soft: #191f28;
+  --sidebar: #11161e;
+  --topbar: #161b23;
+  --surface: #1e2530;
+  --surface-2: #252e3a;
+  --surface-3: #303b49;
+  --surface-hover: #272f3a;
+  --surface-active: #2b3747;
   --border: rgba(206, 220, 240, 0.14);
   --border-strong: rgba(206, 220, 240, 0.25);
   --border-bright: rgba(206, 220, 240, 0.4);
@@ -128,26 +127,26 @@ html[data-motion='off'] *, html[data-motion='off'] *::before, html[data-motion='
 
 [data-theme='paper'] {
   color-scheme: light;
-  --canvas: #efeae0;
-  --canvas-soft: #f3eee4;
-  --sidebar: #e8e2d5;
-  --topbar: #efeae0;
-  --surface: #f8f4eb;
-  --surface-2: #ece6da;
-  --surface-3: #e1d9ca;
-  --surface-hover: #e9e3d6;
-  --surface-active: #e5dfd2;
-  --border: rgba(40, 34, 24, 0.15);
-  --border-strong: rgba(40, 34, 24, 0.26);
-  --border-bright: rgba(40, 34, 24, 0.42);
-  --text: #211f1a;
-  --text-2: #4b463c;
-  --text-3: #5f594d;
-  --text-4: #686154;
+  --canvas: #f7f6f2;
+  --canvas-soft: #f4f3ef;
+  --sidebar: #eeede8;
+  --topbar: #f7f6f2;
+  --surface: #fffefa;
+  --surface-2: #eeeee8;
+  --surface-3: #e5e6de;
+  --surface-hover: #eaece5;
+  --surface-active: #e3e7e0;
+  --border: rgba(32, 38, 34, 0.13);
+  --border-strong: rgba(32, 38, 34, 0.24);
+  --border-bright: rgba(32, 38, 34, 0.40);
+  --text: #202420;
+  --text-2: #424b44;
+  --text-3: #555f56;
+  --text-4: #616a61;
   --inverse: #1b1b19;
-  --user-bubble: #e8e1d4;
-  --user-border: rgba(40, 34, 24, 0.16);
-  --user-text: #29261f;
+  --user-bubble: #e9eee8;
+  --user-border: rgba(32, 38, 34, 0.12);
+  --user-text: #252b26;
   --code-bg: #1c1e21;
   --code-head: #22252a;
   --code-fg: #e9e8e1;
@@ -400,7 +399,7 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.55; resize: ver
 .markdown blockquote p { margin: 0.35em 0; }
 .markdown hr { border: none; height: 1px; background: var(--border); margin: 1.5em 0; }
 .markdown :not(pre) > code { font-size: 0.82em; padding: 0.16em 0.4em; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); color: color-mix(in srgb, var(--accent) 72%, var(--text)); white-space: break-spaces; }
-[data-theme='paper'] .markdown :not(pre) > code { color: #3e5310; background: #eeeadd; border-color: rgba(40, 45, 20, 0.13); }
+[data-theme='paper'] .markdown :not(pre) > code { color: var(--text-2); background: var(--surface-2); border-color: var(--border); }
 .md-table-wrap { overflow-x: auto; margin: 0.9em 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .markdown table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
 .markdown th, .markdown td { padding: 8px 11px; text-align: left; border-bottom: 1px solid var(--border); }

@@ -1,9 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import {
-  ChevronDown,
-  FolderClosed,
-  FolderSearch,
   GitBranch,
   PanelLeft,
   PanelRight,
@@ -11,7 +7,6 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
-import { basename, shortPath } from '../lib/format';
 import { ModeControl } from './ModeControl';
 import { WorkspacePicker } from './WorkspacePicker';
 
@@ -36,8 +31,8 @@ export function Topbar() {
         >
           <PanelLeft size={17} />
         </button>
-        <WorkspacePicker />
-        {gitStatus?.isRepo && gitStatus.branch && (
+        {location.pathname !== '/' && <WorkspacePicker />}
+        {location.pathname !== '/' && gitStatus?.isRepo && gitStatus.branch && (
           <span className="branch-chip" title={`${gitStatus.branch}${gitStatus.files.length ? ` · ${t('panel.changes', { n: gitStatus.files.length })}` : ''}`}>
             <GitBranch size={13} />
             <span>{gitStatus.branch}</span>
@@ -49,7 +44,7 @@ export function Topbar() {
         <ModeControl />
       </div>
       <div className="topbar-right">
-        <button type="button" className="palette-trigger" onClick={() => openPalette(true)} title={t('topbar.commandPalette')}>
+        <button type="button" className="palette-trigger" onClick={() => openPalette(true)} title={t('topbar.commandPalette')} aria-label={t('topbar.commandPalette')}>
           <Search size={14} />
           <span className="palette-trigger-label">{t('topbar.commandPalette')}</span>
           <kbd>Ctrl K</kbd>
@@ -60,6 +55,8 @@ export function Topbar() {
             className={`icon-btn topbar-panel-toggle ${prefs.rightPanelOpen ? 'is-active' : ''}`}
             onClick={() => updatePrefs({ rightPanelOpen: !prefs.rightPanelOpen })}
             aria-label={t('topbar.togglePanel')}
+            aria-controls="session-inspector"
+            aria-expanded={prefs.rightPanelOpen}
             title={t('topbar.togglePanel')}
           >
             <PanelRight size={17} />

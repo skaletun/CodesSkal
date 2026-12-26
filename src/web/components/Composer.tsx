@@ -197,8 +197,8 @@ export function Composer() {
   useEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
-    textarea.style.height = 'auto';
-    textarea.style.height = `${Math.min(220, Math.max(26, textarea.scrollHeight))}px`;
+    textarea.style.height = '0px';
+    textarea.style.height = text ? `${textarea.scrollHeight}px` : '';
   }, [text]);
 
   useEffect(() => {

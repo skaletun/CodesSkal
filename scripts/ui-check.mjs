@@ -257,6 +257,7 @@ try {
   await page.waitForTimeout(350);
   await shot('01-hero');
   check('hero rendered', await page.locator('.hero-title').isVisible());
+  check('new session has one workspace picker', (await page.locator('.workspace-switcher').count()) === 1);
   const swRegistered = await page.evaluate(async () => {
     if (!('serviceWorker' in navigator)) return false;
     for (let i = 0; i < 24; i++) {
@@ -795,6 +796,25 @@ try {
   await page.waitForTimeout(350);
   await shot('16-mobile-hero');
   check('mobile page has no horizontal overflow', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), await page.evaluate(() => `${document.documentElement.scrollWidth}/${window.innerWidth}`));
+  const mobileSuggestions = page.locator('.hero-suggestion');
+  check('mobile suggestions fit their buttons', await mobileSuggestions.evaluateAll((buttons) => buttons.length === 4 && buttons.every((button) => {
+    const label = button.querySelector('.suggestion-text');
+    const labelBounds = label.getBoundingClientRect();
+    const bounds = button.getBoundingClientRect();
+    return label.scrollWidth <= label.clientWidth + 1 && labelBounds.right <= bounds.right && bounds.right <= window.innerWidth;
+  })));
+  const prompt = await mobileSuggestions.first().getAttribute('title');
+  await mobileSuggestions.first().click();
+  check('quick start inserts the full prompt', (await page.locator('.composer-input').inputValue()) === prompt);
+  await page.locator('.hero-workspace-btn').click();
+  await page.locator('#workspace-path-input-hero').waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  check('mobile workspace picker returns keyboard focus when closed', await page.locator('.hero-workspace-btn').evaluate((button) => button === document.activeElement));
+  await page.locator('.topbar-panel-toggle').click();
+  await page.locator('.right-panel.is-open').waitFor();
+  check('mobile inspector can be opened from the toolbar', (await page.locator('.topbar-panel-toggle').getAttribute('aria-expanded')) === 'true');
+  await page.locator('.right-close').click();
+  await page.locator('.right-panel.is-closed').waitFor({ state: 'attached' });
   check('mobile sidebar is off-canvas by default', await page.evaluate(() => getComputedStyle(document.querySelector('.sidebar')).transform !== 'none'));
   await page.locator('.topbar-sidebar-toggle').click();
   await page.waitForTimeout(340);
@@ -804,6 +824,29 @@ try {
   await page.waitForTimeout(300);
   await page.locator('.composer-input').fill('Проверь мобильный ввод');
   check('mobile composer accepts typing', (await page.locator('.composer-input').inputValue()).includes('мобильный'));
+
+  await page.locator('.composer-input').clear();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.locator('.hero-title').waitFor();
+  check('small mobile starts at the heading with a compact empty composer', await page.evaluate(() => {
+    const title = document.querySelector('.hero-title').getBoundingClientRect();
+    const composer = document.querySelector('.composer').getBoundingClientRect();
+    const send = document.querySelector('.send-btn').getBoundingClientRect();
+    return title.top >= document.querySelector('.topbar').getBoundingClientRect().bottom && composer.height < 132 && send.right <= composer.right;
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  await page.goto(`${base}/chat/${queueSessionId}`, { waitUntil: 'networkidle' });
+  await page.locator('.chat-head').waitFor();
+  check('mobile chat toolbar keeps the workspace selector and inspector accessible', await page.locator('.topbar .workspace-btn, .topbar-panel-toggle').evaluateAll((buttons) => buttons.length === 2 && buttons.every((button) => {
+    const bounds = button.getBoundingClientRect();
+    return bounds.width >= 24 && bounds.left >= 0 && bounds.right <= window.innerWidth;
+  })));
+  await page.goto(`${base}/marketplace`, { waitUntil: 'networkidle' });
+  await page.locator('.mkt-row:not(.mkt-skeleton)').first().waitFor();
+  await shot('18-mobile-marketplace');
+  check('mobile marketplace rows fit their scrolling container', await page.locator('.mkt-page').evaluate((page) => page.scrollWidth <= page.clientWidth + 1));
 
   console.log('\nBrowser console errors:', consoleErrors.length ? consoleErrors : 'none');
   console.log('Page errors:', pageErrors.length ? pageErrors : 'none');

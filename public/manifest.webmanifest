@@ -4,8 +4,8 @@
   "description": "Локальный ИИ-агент для разработки: чат, инструменты, диффы и понимание медиа.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f110f",
-  "theme_color": "#111311",
+  "background_color": "#f7f6f2",
+  "theme_color": "#f7f6f2",
   "icons": [
     {
       "src": "/favicon.svg",

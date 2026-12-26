@@ -60,7 +60,6 @@
   .topbar-center .mode-control .segment { padding: 0 8px; gap: 4px; }
   .topbar-center .mode-control .segment svg { width: 13px; height: 13px; }
   .workspace-btn { padding-left: 6px; padding-right: 5px; }
-  .topbar-panel-toggle { display: none; }
   .chat-head { height: 49px; }
   .chat-head h1 { font-size: 0.88rem; max-width: 54vw; }
   .chat-head-id { display: none; }
@@ -75,15 +74,8 @@
   .approval-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   .scroll-down-btn { bottom: 142px; }
   .scroll-down-btn span { display: none; }
-  .empty-hero { padding-top: 8px; }
-  .hero-title { font-size: clamp(2.35rem, 11vw, 3.45rem); }
-  .hero-sub { font-size: 0.875rem; margin-bottom: 19px; }
-  .hero-suggestions { grid-template-columns: 1fr; }
-  .hero-suggestion { min-height: 70px; padding: 11px 13px 12px; gap: 6px; }
-  .suggestion-text { font-size: 0.8rem; }
   .setup-banner { flex-wrap: wrap; align-items: flex-start; padding: 11px; }
   .setup-banner .btn { width: 100%; }
-  .hero-context { gap: 6px; font-size: 0.64rem; }
   .settings-header { padding: 17px 16px 14px; }
   .settings-back { margin-bottom: 12px; }
   .settings-header h1 { font-size: 2.05rem; }
@@ -172,9 +164,6 @@
   .composer-under { font-size: 0.62rem; }
   .chat-head-actions .icon-btn { width: 29px; }
   .msg-row-tool .tool-hint { max-width: 120px; }
-  .hero-title { font-size: 2.45rem; }
-  .hero-context-sense { display: none; }
-  .hero-context-sense + .hero-context-sep { display: none; }
   .palette-esc { display: none; }
   .palette-input-row { padding: 0 12px; }
   .palette-item { min-height: 42px; }
@@ -185,7 +174,6 @@
   .topbar-center .mode-control { gap: 0; }
   .topbar-center .mode-control .mode-more { width: 19px; }
   .topbar-right { gap: 0; }
-  .hero-title { font-size: 2.1rem; }
   .palette-foot span:nth-child(3) { display: none; }
   .tool-title-row { flex-wrap: wrap; gap: 2px 7px; }
 }
@@ -193,7 +181,6 @@
 @media (hover: none) {
   .session-more { opacity: 0.72; }
   .assistant-actions { opacity: 0.86; }
-  .suggestion-arrow { opacity: 0.6; transform: none; }
   .ft-size { opacity: 0.8; }
 }
 

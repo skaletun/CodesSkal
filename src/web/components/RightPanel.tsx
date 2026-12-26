@@ -84,7 +84,7 @@ export function RightPanel() {
   return (
     <>
       <div className={`right-scrim ${prefs.rightPanelOpen ? 'is-visible' : ''}`} onClick={close} aria-hidden="true" />
-      <aside className={`right-panel ${prefs.rightPanelOpen ? 'is-open' : 'is-closed'}`} aria-label={t('topbar.togglePanel')}>
+      <aside id="session-inspector" inert={!prefs.rightPanelOpen} className={`right-panel ${prefs.rightPanelOpen ? 'is-open' : 'is-closed'}`} aria-label={t('topbar.togglePanel')}>
         <header className="right-tabs" role="tablist" aria-label="Инспектор сессии">
           {TABS.map(({ id, icon: Icon }) => (
             <button
