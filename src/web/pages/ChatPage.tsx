@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowDown, ArrowRight, Download, GitFork, Minimize2 } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUpRight, Bug, Download, FileText, FolderTree, GitBranch, GitFork, ListChecks, Minimize2 } from 'lucide-react';
 import type { ChatMessage, ToolCall } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
@@ -15,6 +15,8 @@ import { PinnedGoal } from '../components/PinnedGoal';
 import { LogoMark } from '../components/Logo';
 import { ToolCard } from '../components/ToolCard';
 import { Markdown as LazyMarkdown } from '../components/LazyMarkdown';
+
+const SUGGESTION_ICONS = [FolderTree, Bug, FileText, ListChecks];
 
 export function ChatPage() {
   const { id } = useParams<{ id: string }>();
@@ -46,7 +48,7 @@ export function ChatPage() {
   const deleteMessageTurn = useAppStore((s) => s.deleteMessageTurn);
   const newSession = useAppStore((s) => s.newSession);
   const toast = useAppStore((s) => s.toast);
-  const refreshGit = useAppStore((s) => s.refreshGit);
+  const gitStatus = useAppStore((s) => s.gitStatus);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -135,22 +137,26 @@ export function ChatPage() {
   useEffect(() => {
     atBottomRef.current = true;
     setShowScrollDown(false);
-    const raf = requestAnimationFrame(() => scrollToBottom('auto'));
+    const raf = requestAnimationFrame(() => {
+      if (hasConversation) scrollToBottom('auto');
+      else scrollRef.current?.scrollTo({ top: 0 });
+    });
     return () => cancelAnimationFrame(raf);
-  }, [activeSessionId, loadingSession, scrollToBottom]);
+  }, [activeSessionId, loadingSession, hasConversation, scrollToBottom]);
 
   useLayoutEffect(() => {
+    if (!hasConversation) return;
     if (atBottomRef.current || streaming) {
       if (atBottomRef.current || messages.length > 0) {
         const el = scrollRef.current;
         if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
       }
     }
-  }, [messages, streamText, streamReasoning, runningCards.length, streaming]);
+  }, [hasConversation, messages, streamText, streamReasoning, runningCards.length, streaming]);
 
   const onScroll = () => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || !hasConversation) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const bottom = distance < 90;
     atBottomRef.current = bottom;
@@ -190,42 +196,45 @@ export function ChatPage() {
 
   const exportHref = session ? `/api/sessions/${encodeURIComponent(session.id)}/export?format=md` : undefined;
   const suggestions = list('suggestions');
+  const suggestionLabels = list('suggestionLabels');
   const compaction = session?.meta?.compaction;
 
   return (
     <div className="chat-workspace">
       <section className={`chat-main ${hasConversation ? 'has-conversation' : 'is-empty'}`}>
-        <header className="chat-head">
-          <div className="chat-head-title">
-            <span className="chat-eyebrow">{session ? t('chat.eyebrowSession') : t('chat.eyebrowNew')}</span>
-            <h1 title={session?.title}>{session?.title || t('chat.newTitle')}</h1>
-          </div>
-          <div className="chat-head-actions">
-            {session && (
-              <>
-                <span className="chat-head-id mono" title={session.id}>{session.id.slice(-8)}</span>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title={t('panel.quickFork')}
-                  aria-label={t('panel.quickFork')}
-                  onClick={async () => {
-                    const fork = await forkSession();
-                    if (fork) {
-                      toast(t('chat.branchCreated'), 'success');
-                      navigate(`/chat/${fork.id}`);
-                    }
-                  }}
-                >
-                  <GitFork size={16} />
-                </button>
-                <a className="icon-btn" href={exportHref} download title={t('panel.quickExport')} aria-label={t('panel.quickExport')}>
-                  <Download size={16} />
-                </a>
-              </>
-            )}
-          </div>
-        </header>
+        {hasConversation && (
+          <header className="chat-head">
+            <div className="chat-head-title">
+              <span className="chat-eyebrow">{session ? t('chat.eyebrowSession') : t('chat.eyebrowNew')}</span>
+              <h1 title={session?.title}>{session?.title || t('chat.newTitle')}</h1>
+            </div>
+            <div className="chat-head-actions">
+              {session && (
+                <>
+                  <span className="chat-head-id mono" title={session.id}>{session.id.slice(-8)}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={t('panel.quickFork')}
+                    aria-label={t('panel.quickFork')}
+                    onClick={async () => {
+                      const fork = await forkSession();
+                      if (fork) {
+                        toast(t('chat.branchCreated'), 'success');
+                        navigate(`/chat/${fork.id}`);
+                      }
+                    }}
+                  >
+                    <GitFork size={16} />
+                  </button>
+                  <a className="icon-btn" href={exportHref} download title={t('panel.quickExport')} aria-label={t('panel.quickExport')}>
+                    <Download size={16} />
+                  </a>
+                </>
+              )}
+            </div>
+          </header>
+        )}
 
         <div
           ref={scrollRef}
@@ -240,15 +249,36 @@ export function ChatPage() {
               <span>{t('common.loading')}</span>
             </div>
           ) : !hasConversation ? (
-            <div className="empty-hero">
-              <div className="hero-workspace-row">
-                <WorkspacePicker variant="hero" />
+            <section className="empty-hero" aria-labelledby="project-start-title">
+              <div className="hero-project">
+                <h1 className="hero-title" id="project-start-title">{t('chat.emptyTitle')}</h1>
+                <p className="hero-sub">{t('chat.emptySubtitle')}</p>
+                <div className="hero-workspace-row">
+                  <WorkspacePicker variant="hero" />
+                  <div className="hero-project-meta">
+                    {cwd && <code className="hero-project-path" title={cwd}>{cwd}</code>}
+                    {gitStatus?.isRepo && gitStatus.branch && (
+                      <span className="hero-project-branch" title={gitStatus.branch}>
+                        <GitBranch size={13} aria-hidden="true" />
+                        <code>{gitStatus.branch}</code>
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
-              <h2 className="hero-title">
-                {t('chat.emptyTitle1')} {t('chat.emptyTitleEm')}?
-              </h2>
-              <p className="hero-sub">{t('chat.emptySubtitle')}</p>
-
+              <div className="hero-suggestions" role="group" aria-labelledby="suggestions-title">
+                <h2 id="suggestions-title">{t('chat.suggestionsTitle')}</h2>
+                {suggestions.map((suggestion, index) => {
+                  const Icon = SUGGESTION_ICONS[index] ?? FileText;
+                  return (
+                    <button type="button" key={suggestion} className="hero-suggestion" title={suggestion} onClick={() => useSuggestion(suggestion)}>
+                      <Icon className="suggestion-icon" size={17} aria-hidden="true" />
+                      <span className="suggestion-text">{suggestionLabels[index] ?? suggestion}</span>
+                      <ArrowUpRight className="suggestion-arrow" size={15} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
               {readiness && !readiness.ready && (
                 <div className="setup-banner">
                   <div className="setup-text">
@@ -260,16 +290,7 @@ export function ChatPage() {
                   </button>
                 </div>
               )}
-
-              <div className="hero-suggestions" role="group" aria-label={locale === 'en' ? 'Prompt ideas' : 'Идеи запросов'}>
-                {suggestions.map((suggestion, index) => (
-                  <button type="button" key={suggestion} className="hero-suggestion" onClick={() => useSuggestion(suggestion)}>
-                    <span className="suggestion-index">0{index + 1}</span>
-                    <span className="suggestion-text">{suggestion}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            </section>
           ) : (
             <div className="messages-column">
               {compaction && (

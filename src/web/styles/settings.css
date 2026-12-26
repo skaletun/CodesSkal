@@ -58,12 +58,15 @@
 .theme-card { position: relative; display: flex; flex-direction: column; gap: 0; padding: 0; border: 1px solid var(--border); border-radius: 11px; background: var(--canvas-soft); text-align: left; overflow: hidden; transition: border-color var(--dur-fast), transform var(--dur-fast), box-shadow var(--dur-fast); }
 .theme-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
 .theme-card.is-active { border-color: color-mix(in srgb, var(--accent) 65%, var(--border-strong)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent); }
-.theme-preview { display: flex; height: 112px; padding: 10px; gap: 7px; border-bottom: 1px solid var(--border); }
-.theme-preview-side { width: 24%; border-radius: 4px; opacity: 0.86; }
+.theme-preview { display: flex; height: 112px; padding: 10px; gap: 7px; border-bottom: 1px solid var(--border); background: var(--canvas); }
+.theme-preview-side { width: 24%; border-radius: 4px; border: 1px solid var(--border); background: var(--sidebar); }
 .theme-preview-main { flex: 1; display: flex; flex-direction: column; gap: 7px; padding: 7px 5px 0; min-width: 0; }
-.tp-line { display: block; height: 4px; border-radius: 4px; width: 78%; opacity: 0.5; }
+.tp-line { display: block; height: 4px; border-radius: 4px; background: var(--text-3); opacity: 0.5; }
 .tp-line-accent { width: 27px; height: 5px; opacity: 0.95; background: var(--accent); margin-bottom: 2px; }
-.tp-bubble { display: block; width: 49%; height: 15px; border-radius: 6px 6px 2px 6px; margin-left: auto; opacity: 0.88; }
+.tp-line-body { width: 62%; background: var(--text); }
+.tp-line-short { width: 44%; }
+.tp-line-caption { width: 52%; align-self: flex-end; }
+.tp-bubble { display: block; width: 49%; height: 15px; border-radius: 6px 6px 2px 6px; margin-left: auto; background: var(--accent); opacity: 0.88; }
 .theme-card-foot { display: flex; flex-direction: column; gap: 2px; padding: 11px 12px 12px; }
 .theme-card-name { font-size: 0.83rem; font-weight: 680; color: var(--text); letter-spacing: -0.01em; }
 .theme-card-desc { font-size: 0.705rem; color: var(--text-3); line-height: 1.4; }

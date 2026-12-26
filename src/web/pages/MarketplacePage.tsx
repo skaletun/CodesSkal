@@ -444,8 +444,8 @@ export function MarketplacePage() {
         ) : (
           <>
             <div className="mkt-grid">
-              {items.map((item, index) => (
-                <MarketplaceCard key={item.id} item={item} index={index + 1} locale={locale} onOpen={() => openItem(item)} />
+              {items.map((item) => (
+                <MarketplaceCard key={item.id} item={item} locale={locale} onOpen={() => openItem(item)} />
               ))}
             </div>
             {tab === 'mcp' && (
@@ -621,9 +621,10 @@ export function MarketplacePage() {
   );
 }
 
-function MarketplaceCard({ item, index, locale, onOpen }: { item: MarketplaceItem; index: number; locale: string; onOpen: () => void }) {
+function MarketplaceCard({ item, locale, onOpen }: { item: MarketplaceItem; locale: string; onOpen: () => void }) {
   const { t } = useI18n();
-  const kindText = item.kind === 'mcp' ? 'MCP' : item.kind === 'skill' ? (locale === 'en' ? 'SKILL' : 'НАВЫК') : locale === 'en' ? 'PLUGIN' : 'ПЛАГИН';
+  const Icon = displayKindIcon(item.kind);
+  const kindText = item.kind === 'mcp' ? 'MCP' : item.kind === 'skill' ? (locale === 'en' ? 'Skill' : 'Навык') : locale === 'en' ? 'Plugin' : 'Плагин';
   const meta = item.kind === 'mcp'
     ? methodSummary(item.methods[0], locale)
     : item.kind === 'skill'
@@ -636,7 +637,7 @@ function MarketplaceCard({ item, index, locale, onOpen }: { item: MarketplaceIte
       : `${item.author || item.source}${item.versionText && !item.installed ? ` · ${item.versionText}` : ''}`;
   return (
     <button type="button" className={`mkt-row kind-${item.kind} ${item.installed ? 'is-installed' : ''}`} onClick={onOpen} aria-label={`${item.title || item.name} — ${t('marketplace.openDetails')}`}>
-      <span className="mkt-row-index" aria-hidden="true">{String(index).padStart(2, '0')}</span>
+      <span className="mkt-row-kind" aria-hidden="true"><Icon size={17} /></span>
       <span className="mkt-row-main">
         <span className="mkt-row-title">{item.title || item.name}</span>
         <span className="mkt-row-desc">{item.description.replace(/\s+/g, ' ').trim()}</span>

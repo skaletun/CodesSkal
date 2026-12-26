@@ -7,12 +7,6 @@ const THEMES: ThemeName[] = ['paper', 'obsidian', 'midnight'];
 const ACCENTS: AccentName[] = ['cobalt', 'coral', 'amber', 'mint', 'rose', 'lime'];
 const DENSITIES: DensityName[] = ['compact', 'cozy', 'spacious'];
 
-const THEME_SWATCHES: Record<ThemeName, { bg: string; surface: string; text: string; muted: string }> = {
-  obsidian: { bg: '#171716', surface: '#252523', text: '#f0ece2', muted: '#a39e92' },
-  paper: { bg: '#efeae0', surface: '#f8f4eb', text: '#211f1a', muted: '#5f594d' },
-  midnight: { bg: '#10161f', surface: '#1d2937', text: '#edf0f4', muted: '#93a1b3' },
-};
-
 export function AppearanceSettings() {
   const { t } = useI18n();
   const prefs = useAppStore((s) => s.prefs);
@@ -28,14 +22,12 @@ export function AppearanceSettings() {
         <div className="settings-section-head">
           <div>
             <h2>{t('settings.appearance.sectionsTitle')}</h2>
-            <p>{t('settings.appearance.themeHint')}</p>
           </div>
         </div>
         <div className="settings-section-body">
           <div className="field-label">{t('settings.appearance.theme')}</div>
           <div className="theme-grid" role="radiogroup" aria-label={t('settings.appearance.theme')}>
             {THEMES.map((theme) => {
-              const sw = THEME_SWATCHES[theme];
               const active = prefs.theme === theme;
               return (
                 <button
@@ -46,14 +38,14 @@ export function AppearanceSettings() {
                   className={`theme-card ${active ? 'is-active' : ''}`}
                   onClick={() => updatePrefs({ theme })}
                 >
-                  <span className="theme-preview" style={{ background: sw.bg }} aria-hidden="true">
-                    <span className="theme-preview-side" style={{ background: sw.surface }} />
+                  <span className="theme-preview" data-theme={theme} data-accent={prefs.accent} aria-hidden="true">
+                    <span className="theme-preview-side" />
                     <span className="theme-preview-main">
                       <i className="tp-line tp-line-accent" />
-                      <i className="tp-line" style={{ background: sw.text, width: '62%' }} />
-                      <i className="tp-line" style={{ background: sw.muted, width: '44%' }} />
-                      <i className="tp-bubble" style={{ background: 'var(--accent)' }} />
-                      <i className="tp-line" style={{ background: sw.muted, width: '52%', alignSelf: 'flex-end' }} />
+                      <i className="tp-line tp-line-body" />
+                      <i className="tp-line tp-line-short" />
+                      <i className="tp-bubble" />
+                      <i className="tp-line tp-line-caption" />
                     </span>
                   </span>
                   <span className="theme-card-foot">

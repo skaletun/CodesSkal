@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronDown, FolderClosed, FolderOpen, FolderSearch } from 'lucide-react';
+import { ChevronDown, FolderClosed, FolderSearch } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 import { basename, shortPath } from '../lib/format';
@@ -22,6 +22,7 @@ export function WorkspacePicker({ variant = 'topbar' }: { variant?: 'topbar' | '
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const cwd = session?.cwd || workspaces?.current || '';
   const hero = variant === 'hero';
@@ -32,12 +33,16 @@ export function WorkspacePicker({ variant = 'topbar' }: { variant?: 'topbar' | '
       if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
-    window.setTimeout(() => inputRef.current?.focus(), 50);
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 50);
     return () => {
+      window.clearTimeout(focusTimer);
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
@@ -73,16 +78,17 @@ export function WorkspacePicker({ variant = 'topbar' }: { variant?: 'topbar' | '
     <div className={`workspace-switcher ${hero ? 'hero-workspace-picker' : ''}`} ref={ref}>
       {hero && (
         <span className="hero-workspace-label">
-          <FolderOpen size={15} aria-hidden="true" />
-          <span>{locale === 'en' ? 'Project folder' : 'Папка проекта'}</span>
+          {locale === 'en' ? 'Project folder' : 'Папка проекта'}
         </span>
       )}
       <button
+        ref={triggerRef}
         type="button"
         className={hero ? `hero-workspace-btn ${open ? 'is-open' : ''}` : `workspace-btn ${open ? 'is-open' : ''}`}
         onClick={() => { setOpen((v) => !v); setPathValue(cwd); setError(''); }}
         aria-expanded={open}
         aria-haspopup="dialog"
+        aria-label={hero ? `${locale === 'en' ? 'Project folder' : 'Папка проекта'} — ${basename(cwd) || t('topbar.workspace')}` : undefined}
         title={cwd}
       >
         <FolderClosed size={15} className="workspace-icon" />

@@ -1,18 +1,18 @@
 {
-  "version": "0.9.3",
+  "version": "0.9.4",
   "channel": "global",
-  "publishedAt": "2026-12-26T14:57:56.416Z",
+  "publishedAt": "2026-12-26T15:27:57.454Z",
   "notes": [
-    "Обновление из приложения для каналов Global и Latest.",
-    "CodesSkal скачивает изменившиеся блоки, завершает текущие запросы и перезапускается.",
-    "После установки сохраняются история чата и настройки. Для перехода с 0.9.2 установите 0.9.3 вручную."
+    "Новый стартовый экран с рабочей папкой, Git-веткой и быстрыми действиями.",
+    "Обновлённые чат, настройки, инспектор и маркетплейс. Все три темы получили общую систему оформления.",
+    "Исправлена раскладка на узких экранах. Инспектор доступен из верхней панели."
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.3/CodesSkal-Setup-0.9.3-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.3/CodesSkal-Portable-0.9.3-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.3/CodesSkal-0.9.3-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.3/CodesSkal-0.9.3-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-Setup-0.9.4-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-Portable-0.9.4-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-0.9.4-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-0.9.4-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.3",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.4",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

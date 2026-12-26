@@ -81,7 +81,6 @@ html[data-wordmark='sans'] .brand-skal.is-serif { font-family: var(--font-ui); f
 .session-menu button.danger:hover { background: var(--red-bg); }
 .menu-sep { height: 1px; background: var(--border); margin: 4px 5px; }
 .session-empty { text-align: center; padding: 26px 16px 12px; color: var(--text-3); }
-.session-empty-mark { display: grid; place-items: center; width: 34px; height: 34px; margin: 0 auto 9px; border: 1px dashed var(--border-strong); border-radius: 50%; font-family: var(--font-mono); font-size: 0.9rem; color: var(--text-4); }
 .session-empty p { margin: 0; font-size: 0.77rem; line-height: 1.55; }
 
 .sidebar-bottom { flex: none; border-top: 1px solid var(--border); padding: 9px 11px 11px; background: transparent; }
