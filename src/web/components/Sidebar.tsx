@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Download,
   GitFork,
+  Loader2,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -10,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
     Settings,
     Store,
   Trash2,
@@ -36,6 +38,7 @@ export function Sidebar() {
   const { t, locale, modeLabel } = useI18n();
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const liveSessions = useAppStore((s) => s.liveSessions);
   const prefs = useAppStore((s) => s.prefs);
   const updateStatus = useAppStore((s) => s.updateStatus);
   const context = useAppStore((s) => s.context);
@@ -124,6 +127,10 @@ export function Sidebar() {
 
   const renderRow = (session: Session) => {
     const active = session.id === activeSessionId;
+    const status = liveSessions[session.id];
+    const statusLabel = status === 'approval'
+      ? (locale === 'en' ? 'Waiting for approval' : 'Ждёт подтверждения')
+      : (locale === 'en' ? 'Agent running' : 'Агент работает');
     const menuOpen = menuId === session.id;
     const modeDef = context?.modes.find((m) => m.id === session.mode);
     const modeText = modeDef ? modeLabel(modeDef) : session.mode;
@@ -135,6 +142,7 @@ export function Sidebar() {
           onClick={() => goSession(session.id)}
           title={session.title}
           aria-current={active ? 'page' : undefined}
+          aria-description={status ? statusLabel : undefined}
         >
           <span className="session-accent" aria-hidden="true" />
           <span className="session-main">
@@ -145,6 +153,11 @@ export function Sidebar() {
               <span>{modeText}</span>
             </span>
           </span>
+          {status && (
+            <span className="session-run-status" data-status={status} title={statusLabel} aria-hidden="true">
+              {status === 'approval' ? <ShieldAlert size={12} /> : <Loader2 size={12} className="spin" />}
+            </span>
+          )}
           {session.pinned && <Pin size={11} className="session-pin-icon" aria-hidden="true" />}
         </button>
         <button
@@ -196,7 +209,7 @@ export function Sidebar() {
           <button type="button" className="brand-button" onClick={goNew} aria-label="CodesSkal — новая сессия">
             <Logo serif={prefs.wordmarkSerif} />
           </button>
-            <span className="version-chip" title="CodesSkal 0.9.8">0.9.8</span>
+            <span className="version-chip" title="CodesSkal 0.9.9">0.9.9</span>
         </div>
 
         <div className="sidebar-actions">

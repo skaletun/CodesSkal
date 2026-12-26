@@ -138,6 +138,12 @@ function decide(body) {
     };
   }
   const info = toolCallsSinceLastUser(messages);
+  const parallel = /^Параллельная сессия ([AB])$/.exec(info.userText);
+  if (parallel) {
+    const id = parallel[1];
+    const tools = info.names.includes('write_file') ? [] : [{ name: 'write_file', arguments: { path: `parallel-${id}.txt`, content: id } }];
+    return { kind: 'parallel-session', reasoning: '', text: tools.length ? '' : `Сессия ${id} завершилась.`, tools };
+  }
   if (info.userText === 'Создай и проверь инструмент форматирования заголовка') {
     const toolName = 'mcp__format_title__format-title';
     if (!info.names.includes('create_extension')) {

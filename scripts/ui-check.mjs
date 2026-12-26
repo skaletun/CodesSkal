@@ -845,6 +845,80 @@ try {
   check('delete removes only the chosen request and its answer', afterDeleteUsers.length === 1 && afterDeleteUsers[0].includes('Оставить этот вопрос') && afterDeleteAnswers.length === 1 && afterDeleteAnswers[0].includes('Оставить этот вопрос') && !afterDeleteAnswers[0].includes('Удалить этот вопрос'), afterDeleteUsers.join(' | '));
   check('deleting one turn preserves the remaining stored history', deletedStored.messages.filter((m) => m.role === 'user').length === 1 && deletedStored.messages.filter((m) => m.role === 'assistant' && m.content).length === 1);
 
+  // Keep the first chat and its queue alive while a second chat has its own pending tool.
+  const newChat = page.locator('.new-session-btn').first();
+  const sendPrompt = async (prompt) => {
+    await page.locator('.composer-input').fill(prompt);
+    await page.locator('.composer-input').press('Enter');
+  };
+  await newChat.click();
+  await page.waitForSelector('.empty-hero');
+  await sendPrompt('Параллельная сессия A');
+  const approvalA = page.locator('.approval-card', { hasText: 'parallel-A.txt' });
+  await approvalA.waitFor();
+  const idA = new URL(page.url()).pathname.split('/').pop();
+  await sendPrompt('Очередь: продолжение в сессии A');
+  await page.locator('.queue-panel .queue-item').waitFor();
+  await newChat.click();
+  await page.waitForSelector('.empty-hero');
+  const rowA = page.locator('.session-row', { hasText: 'Параллельная сессия A' });
+  await rowA.locator('.session-run-status[data-status="approval"]').waitFor();
+  await sendPrompt('Параллельная сессия B');
+  const approvalB = page.locator('.approval-card', { hasText: 'parallel-B.txt' });
+  await approvalB.waitFor();
+  const idB = new URL(page.url()).pathname.split('/').pop();
+  const rowB = page.locator('.session-row', { hasText: 'Параллельная сессия B' });
+  check('a second session starts while the original still waits for approval', idB !== idA
+    && (await rowA.locator('.session-run-status[data-status="approval"]').count()) === 1
+    && (await approvalA.count()) === 0 && (await page.locator('.queue-panel .queue-item').count()) === 0);
+  await rowA.click();
+  await approvalA.waitFor();
+  check('returning to a running session restores its approval and queue', (await page.locator('.queue-panel').innerText()).includes('продолжение в сессии A')
+    && (await rowB.locator('.session-run-status[data-status="approval"]').count()) === 1);
+  await approvalA.locator('.btn-secondary').click();
+  await rowB.click();
+  await approvalB.waitFor();
+  await page.locator('.composer .stop-btn').click();
+  await rowB.locator('.session-run-status').waitFor({ state: 'hidden' });
+  await rowA.locator('.session-run-status').waitFor({ state: 'hidden' });
+  const finishedA = await api(`/api/sessions/${idA}`);
+  const stoppedB = await api(`/api/sessions/${idB}`);
+  check('stopping the selected session leaves the other session and its queue running', finishedA.messages.some((m) => m.content === 'Сессия A завершилась.')
+    && finishedA.messages.some((m) => m.role === 'assistant' && m.content.includes('продолжение в сессии A'))
+    && !stoppedB.messages.some((m) => m.content.includes('продолжение в сессии A') || m.content === 'Сессия B завершилась.'));
+
+  let markDraftHeld;
+  let releaseDraft;
+  const draftHeld = new Promise((resolve) => { markDraftHeld = resolve; });
+  const heldDraft = new Promise((resolve) => { releaseDraft = resolve; });
+  const delayedDraft = async (route) => {
+    if (route.request().postDataJSON().prompt === 'Первый чат до получения ID') {
+      markDraftHeld();
+      await heldDraft;
+    }
+    await route.continue();
+  };
+  await page.route('**/api/chat/stream', delayedDraft);
+  try {
+    await newChat.click();
+    await sendPrompt('Первый чат до получения ID');
+    await Promise.race([draftHeld, page.waitForTimeout(10000).then(() => { throw new Error('First draft did not start'); })]);
+    await newChat.click();
+    await sendPrompt('Второй чат до получения ID');
+    await page.locator('.assistant-markdown', { hasText: 'Второй чат до получения ID' }).waitFor();
+    const secondChat = page.url();
+    releaseDraft();
+    const oldDraft = page.locator('.session-row', { hasText: 'Первый чат до получения ID' });
+    await oldDraft.waitFor();
+    await oldDraft.locator('.session-run-status').waitFor({ state: 'hidden' });
+    check('a background draft that receives its session ID late does not take over the open chat', page.url() === secondChat);
+    await oldDraft.click();
+    await page.locator('.assistant-markdown', { hasText: 'Первый чат до получения ID' }).waitFor();
+  } finally {
+    releaseDraft();
+    await page.unroute('**/api/chat/stream', delayedDraft);
+  }
+
   // The child can await approval while the parent's tools keep running in the same chat.
   await page.goto(base, { waitUntil: 'networkidle' });
   await page.locator('.composer-input').fill('Проверка фоновой работы субагента');

@@ -133,6 +133,8 @@ interface AppState {
   sessions: Session[];
   sessionsLoading: boolean;
   activeSessionId?: string;
+  pendingSessionRoute?: string;
+  liveSessions: Record<string, 'running' | 'approval'>;
   session?: Session;
   messages: ChatMessage[];
   queuedMessages: QueuedMessage[];
@@ -167,7 +169,7 @@ interface AppState {
   dismissToast(id: string): void;
   loadContext(cwd?: string): Promise<void>;
   refreshSessions(): Promise<void>;
-  loadSession(id: string): Promise<SessionDetail>;
+  loadSession(id: string, signal?: AbortSignal): Promise<SessionDetail>;
   newSession(cwd?: string): void;
   setWorkspace(path: string): Promise<boolean>;
   setMode(modeId: string): Promise<void>;
@@ -196,8 +198,6 @@ interface AppState {
   checkUpdates(channel?: UpdateChannel, silent?: boolean): Promise<UpdateCheckResult | undefined>;
 }
 
-let streamAbort: AbortController | null = null;
-let streamToken = 0;
 let sessionLoadToken = 0;
 let toastCounter = 0;
 
@@ -219,7 +219,349 @@ function partsFromAttachments(attachments: Attachment[]): ChatMessage['parts'] {
     );
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
+const emptyStream = () => ({
+  streaming: false,
+  streamMessageId: undefined,
+  streamText: '',
+  streamReasoning: '',
+  activeToolCalls: {},
+  pendingApprovals: [],
+  approvalBusyId: undefined,
+});
+
+type ChatRunView = Pick<AppState, keyof ReturnType<typeof emptyStream> | 'session' | 'messages' | 'queuedMessages' | 'plan' | 'liveUsage' | 'runIssue'>;
+type ChatRunInput = { cwd: string; mode: string; profileId: string; model: string };
+
+interface ChatRun {
+  key: string | symbol;
+  controller: AbortController;
+  view: ChatRunView;
+}
+
+export const useAppStore = create<AppState>((set, get) => {
+  const runs = new Map<ChatRun['key'], ChatRun>();
+  const issues = new Map<string, NonNullable<AppState['runIssue']>>();
+  let sessionsRefreshToken = 0;
+  let draftKey = Symbol();
+  const currentKey = () => get().activeSessionId ?? draftKey;
+  const ownsRun = (run: ChatRun) => runs.get(run.key) === run;
+  const updateRun = (run: ChatRun, patch: Partial<ChatRunView>) => {
+    Object.assign(run.view, patch);
+    if (currentKey() === run.key) set(patch);
+    if (typeof run.key !== 'string') return;
+    const status = run.view.streaming ? run.view.pendingApprovals.length ? 'approval' : 'running' : undefined;
+    const previous = get().liveSessions;
+    if (previous[run.key] === status) return;
+    const liveSessions = { ...previous };
+    if (status) liveSessions[run.key] = status;
+    else delete liveSessions[run.key];
+    set({ liveSessions });
+  };
+  const updateSession = (session: Session) => {
+    const run = runs.get(session.id);
+    if (run) updateRun(run, { session });
+    else if (get().activeSessionId === session.id) set({ session });
+  };
+
+  const startRun = (
+    key: ChatRun['key'],
+    input: ChatRunInput,
+    history: Pick<ChatRunView, 'session' | 'messages' | 'queuedMessages' | 'plan' | 'liveUsage'>,
+    prompt: string,
+    attachments: Attachment[],
+  ) => {
+    const { session, messages, queuedMessages, plan, liveUsage } = history;
+    const run: ChatRun = {
+      key, controller: new AbortController(),
+      view: { ...emptyStream(), session, messages, queuedMessages, plan, liveUsage },
+    };
+    runs.set(key, run);
+    if (typeof key === 'string') issues.delete(key);
+    return streamRun(run, input, prompt, attachments);
+  };
+
+  async function streamRun(
+    run: ChatRun,
+    input: ChatRunInput,
+    prompt: string,
+    attachments: Attachment[],
+  ) {
+    const sessionId = run.view.session?.id;
+    const signal = run.controller.signal;
+    const tempId = `temp_user_${Date.now()}`;
+    const optimistic: ChatMessage = {
+      id: tempId,
+      role: 'user',
+      content: prompt,
+      attachments: attachments.length ? attachments : undefined,
+      parts: attachments.length ? partsFromAttachments(attachments) : undefined,
+      createdAt: nowIso(),
+    };
+    updateRun(run, { ...emptyStream(), streaming: true, runIssue: undefined, messages: [...run.view.messages, optimistic] });
+    let hadErrorMessage = false;
+    let runErrorText = '';
+    let lastFinalReply = '';
+    let interruptionText = '';
+    let outcome: RunOutcome | undefined;
+    // Batch high-frequency token deltas into ~40 fps store updates instead of re-rendering on every token.
+    let pendingText = '';
+    let pendingReasoning = '';
+    let flushTimer: number | undefined;
+    const clearPending = () => {
+      if (flushTimer !== undefined) {
+        window.clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      pendingText = '';
+      pendingReasoning = '';
+    };
+    const flushDeltas = () => {
+      flushTimer = undefined;
+      if (!ownsRun(run)) {
+        pendingText = '';
+        pendingReasoning = '';
+        return;
+      }
+      if (!pendingText && !pendingReasoning) return;
+      const textDelta = pendingText;
+      const reasoningDelta = pendingReasoning;
+      pendingText = '';
+      pendingReasoning = '';
+      updateRun(run, { streamText: run.view.streamText + textDelta, streamReasoning: run.view.streamReasoning + reasoningDelta });
+    };
+    const scheduleFlush = () => {
+      if (flushTimer === undefined) flushTimer = window.setTimeout(flushDeltas, 24);
+    };
+    const patchSession = (patch: Partial<Session>) => {
+      const session = run.view.session;
+      if (session) updateRun(run, { session: { ...session, ...patch } });
+    };
+    const handleEvent = (event: AgentEvent | { type: 'stream_end' }) => {
+      if (!ownsRun(run)) return;
+      switch (event.type) {
+        case 'session_created': {
+          const session = event.session;
+          if (session.parentId) break;
+          const visible = currentKey() === run.key;
+          runs.delete(run.key);
+          run.key = session.id;
+          run.view.session = session;
+          runs.set(run.key, run);
+          if (visible) set({ activeSessionId: session.id, pendingSessionRoute: session.id, session });
+          updateRun(run, {});
+          set((state) => ({ sessions: state.sessions.some((item) => item.id === session.id) ? state.sessions : [session, ...state.sessions] }));
+          break;
+        }
+        case 'run_start':
+          break;
+        case 'extensions_changed':
+          if (currentCwd(get()) === event.cwd) void get().loadContext(event.cwd);
+          break;
+        case 'message_start': {
+          hadErrorMessage = false;
+          clearPending();
+          updateRun(run, { streamMessageId: event.messageId, streamText: '', streamReasoning: '' });
+          break;
+        }
+        case 'text_delta':
+          pendingText += event.delta;
+          scheduleFlush();
+          break;
+        case 'reasoning_delta':
+          pendingReasoning += event.delta;
+          scheduleFlush();
+          break;
+        case 'message_end': {
+          clearPending();
+          const message = event.message;
+          if (message.meta?.error) hadErrorMessage = true;
+          if (message.meta?.runInterrupted) interruptionText = message.content;
+          else if (message.role === 'assistant' && !message.meta?.error && message.content.trim()) lastFinalReply = message.content;
+          const exists = run.view.messages.some((m) => m.id === message.id);
+          updateRun(run, {
+            messages: exists ? run.view.messages : [...run.view.messages, message],
+            streamText: '',
+            streamReasoning: '',
+            streamMessageId: undefined,
+          });
+          break;
+        }
+        case 'tool_start': {
+          updateRun(run, {
+            activeToolCalls: {
+              ...run.view.activeToolCalls,
+              [event.call.id]: { call: event.call, status: 'running', approvalRequired: event.approvalRequired },
+            },
+          });
+          break;
+        }
+        case 'approval_required': {
+          if (!run.view.pendingApprovals.some((a) => a.id === event.request.id)) {
+            updateRun(run, { pendingApprovals: [...run.view.pendingApprovals, event.request] });
+            const settings = get().config;
+            if (settings?.notifications?.onApproval !== false) {
+              const en = settings?.ui.locale === 'en';
+              void notifySystem(settings, {
+                kind: 'approval',
+                title: en ? 'Your approval is needed' : 'Нужно ваше подтверждение',
+                body: `${event.request.title}${event.request.detail ? ` — ${event.request.detail}` : ''}`.slice(0, 240),
+                tag: `approval-${event.request.id}`,
+              });
+            }
+          }
+          break;
+        }
+        case 'approval_resolved': {
+          updateRun(run, { pendingApprovals: run.view.pendingApprovals.filter((a) => a.id !== event.requestId) });
+          break;
+        }
+        case 'subagent_status': {
+          updateRun(run, { messages: run.view.messages.map((message) => message.id === event.messageId && message.toolResult
+            ? { ...message, toolResult: { ...message.toolResult, subagent: event.subagent } }
+            : message) });
+          break;
+        }
+        case 'tool_end': {
+          const rejected = !!event.result.summary && /отклонено пользователем/i.test(event.result.summary);
+          const previousCall = run.view.activeToolCalls[event.call.id];
+          const nextMessages = run.view.messages.some((m) => m.id === event.message.id)
+            ? [...run.view.messages]
+            : [...run.view.messages, event.message];
+          if (event.result.media?.length) {
+            const mediaId = `live_media_${event.call.id}`;
+            if (!nextMessages.some((m) => m.id === mediaId)) {
+              nextMessages.push({
+                id: mediaId,
+                role: 'user',
+                content: `Медиа из результата инструмента ${event.call.name}`,
+                parts: event.result.media,
+                meta: { toolMedia: true, toolName: event.call.name },
+                createdAt: nowIso(),
+              });
+            }
+          }
+          updateRun(run, {
+            messages: nextMessages,
+            activeToolCalls: {
+              ...run.view.activeToolCalls,
+              [event.call.id]: {
+                call: previousCall?.call ?? event.call,
+                status: rejected ? 'rejected' : 'done',
+                approvalRequired: previousCall?.approvalRequired,
+                result: event.result,
+              },
+            },
+          });
+          break;
+        }
+        case 'plan': {
+          updateRun(run, { plan: event.items });
+          patchSession({ meta: { ...(run.view.session?.meta ?? {}), plan: event.items } });
+          break;
+        }
+        case 'goal': {
+          const nextMeta = { ...(run.view.session?.meta ?? {}) };
+          const previousStatus = nextMeta.goal?.status;
+          if (event.goal) nextMeta.goal = event.goal; else delete nextMeta.goal;
+          patchSession({ meta: nextMeta });
+          if (event.goal?.status === 'done' && previousStatus !== 'done') {
+            const en = get().config?.ui.locale === 'en';
+            get().toast(en ? 'Goal achieved.' : 'Цель достигнута агентом.', 'success');
+            void notifySystem(get().config, { kind: 'goal', title: en ? 'Goal achieved' : 'Цель достигнута', body: `${event.goal.text}${event.goal.note ? ` — ${event.goal.note}` : ''}`.slice(0, 240), tag: 'goal-done' });
+          }
+          break;
+        }
+        case 'compaction': {
+          patchSession({ meta: { ...(run.view.session?.meta ?? {}), compaction: event.info } });
+          break;
+        }
+        case 'usage': {
+          updateRun(run, { liveUsage: event.usage });
+          patchSession({ meta: { ...(run.view.session?.meta ?? {}), usage: event.usage } });
+          break;
+        }
+        case 'title': {
+          patchSession({ title: event.title });
+          set((state) => ({ sessions: state.sessions.map((session) => session.id === run.key ? { ...session, title: event.title } : session) }));
+          break;
+        }
+        case 'notice': {
+          get().toast(event.message, event.level === 'error' ? 'error' : event.level === 'warn' ? 'warn' : 'info');
+          break;
+        }
+        case 'error': {
+          runErrorText = event.message;
+          if (!hadErrorMessage && !run.view.streamText) get().toast(event.message, 'error');
+          break;
+        }
+        case 'done':
+          outcome = event.outcome;
+          break;
+        case 'stream_end':
+          break;
+      }
+    };
+    try {
+      await streamChat({ ...input, sessionId, prompt, attachments: attachments.length ? attachments : undefined }, handleEvent, signal);
+    } catch (error) {
+      if (ownsRun(run) && !signal.aborted) runErrorText = (error as Error).message;
+    } finally {
+      clearPending();
+    }
+    if (!ownsRun(run)) return;
+
+    const id = run.view.session?.id;
+    if (signal.aborted && id) {
+      // Let the server persist cancellation before loading the history or sending queued work.
+      await new Promise((resolve) => window.setTimeout(resolve, 480));
+      if (!ownsRun(run)) return;
+    }
+    if (runErrorText && !hadErrorMessage && !interruptionText) {
+      const issue = { sessionId: id, text: runErrorText };
+      if (id) issues.set(id, issue);
+      updateRun(run, { runIssue: issue });
+    }
+    if (!id) updateRun(run, { messages: run.view.messages.filter((message) => message.id !== tempId) });
+    updateRun(run, { ...emptyStream(), streaming: Boolean(id && run.view.queuedMessages.length) });
+
+    const settings = get().config;
+    const en = settings?.ui.locale === 'en';
+    if (!signal.aborted) {
+      if (runErrorText || outcome === 'interrupted') {
+        if (settings?.notifications?.onError !== false) {
+          void notifySystem(settings, { kind: 'error', title: en ? 'Agent stopped' : 'Агент остановился', body: (runErrorText || interruptionText).slice(0, 240), tag: id ? `run-error-${id}` : 'run-error' });
+        }
+      } else if (outcome === 'completed' && lastFinalReply && settings?.notifications?.onComplete !== false) {
+        const plain = lastFinalReply.replace(/```[\s\S]*?```/g, ' [код] ').replace(/[*_#>`~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+        const title = run.view.session?.title || 'CodesSkal';
+        void notifySystem(settings, { kind: 'done', title: en ? `Done · ${title}` : `Готово · ${title}`, body: plain || (en ? 'The agent finished the task.' : 'Агент завершил задачу.'), tag: id ? `run-done-${id}` : 'run-done' });
+      }
+    }
+    void get().refreshSessions();
+    if (id) {
+      try {
+        const { session, messages } = await getJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`);
+        if (ownsRun(run)) updateRun(run, { session, messages, plan: session.meta.plan ?? [], liveUsage: session.meta.usage });
+      } catch (error) {
+        if (ownsRun(run) && currentKey() === run.key && !runErrorText) get().toast((error as Error).message, 'error');
+      }
+    }
+    if (!ownsRun(run)) return;
+    const [next, ...rest] = run.view.queuedMessages;
+    const session = run.view.session;
+    if (session && next && get().desktopUpdate?.phase !== 'installing') {
+      const request = currentKey() === run.key
+        ? { cwd: input.cwd, mode: get().selectedMode, profileId: get().selectedProfile, model: get().selectedModel }
+        : { cwd: input.cwd, mode: session.mode, profileId: session.provider, model: session.model };
+      void startRun(run.key, request, { ...run.view, queuedMessages: rest }, next.text, next.attachments);
+      return;
+    }
+    updateRun(run, { ...emptyStream(), queuedMessages: [] });
+    runs.delete(run.key);
+    if (currentKey() === run.key) void get().refreshGit(input.cwd);
+  }
+
+  return {
   hydrated: false,
   config: null,
   capabilities: null,
@@ -228,6 +570,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   prefs: loadPrefs(),
   sessions: [],
   sessionsLoading: false,
+  liveSessions: {},
   messages: [],
   queuedMessages: [],
   streaming: false,
@@ -382,43 +725,47 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async refreshSessions() {
+    const token = ++sessionsRefreshToken;
     set({ sessionsLoading: true });
     try {
       const res = await getJson<{ sessions: Session[] }>('/api/sessions');
-      set({ sessions: res.sessions, sessionsLoading: false });
+      if (token !== sessionsRefreshToken) return;
+      const live = [...runs.values()].flatMap(({ view: { session } }) =>
+        session && !res.sessions.some((item) => item.id === session.id) ? [session] : []);
+      set({ sessions: [...live, ...res.sessions], sessionsLoading: false });
     } catch (error) {
+      if (token !== sessionsRefreshToken) return;
       set({ sessionsLoading: false });
       get().toast((error as Error).message, 'error');
     }
   },
 
-  async loadSession(id) {
-    if (get().streaming) get().stopStreaming();
-    const token = streamToken;
+  async loadSession(id, signal) {
     const loadToken = ++sessionLoadToken;
-    const previousSessionId = get().activeSessionId;
-    const res = await getJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`);
-    if (token !== streamToken || loadToken !== sessionLoadToken) return res;
+    const running = runs.get(id)?.view;
+    const res = running?.session
+      ? { session: running.session, messages: running.messages }
+      : await api<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`, { signal });
+    if (loadToken !== sessionLoadToken || signal?.aborted) return res;
+    const live = runs.get(id)?.view;
     const config = get().config;
-    const session = res.session;
+    const session = live?.session ?? res.session;
     const profile = config?.profiles[session.provider];
+    if (currentKey() !== id) draftKey = Symbol();
     set({
-      activeSessionId: session.id,
-      session,
+      ...emptyStream(),
       messages: res.messages,
+      queuedMessages: [],
       plan: session.meta.plan ?? [],
       liveUsage: session.meta.usage,
+      runIssue: issues.get(id),
+      ...live,
+      activeSessionId: session.id,
+      pendingSessionRoute: undefined,
+      session,
       selectedMode: session.mode,
       selectedProfile: profile ? session.provider : config?.provider || session.provider,
       selectedModel: profile ? session.model || profile.model : session.model,
-      streaming: false,
-      streamText: '',
-      streamReasoning: '',
-      streamMessageId: undefined,
-      activeToolCalls: {},
-      pendingApprovals: [],
-      approvalBusyId: undefined,
-      ...(previousSessionId && previousSessionId !== session.id ? { queuedMessages: [] } : {}),
     });
     if (get().context?.cwd !== session.cwd) await get().loadContext(session.cwd);
     await get().refreshGit(session.cwd);
@@ -427,27 +774,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   newSession(cwd) {
     sessionLoadToken++;
-    if (get().streaming) {
-      streamToken++;
-      streamAbort?.abort();
-    }
+    draftKey = Symbol();
     const state = get();
     const targetCwd = cwd || state.workspaces?.current;
     set({
+      ...emptyStream(),
       activeSessionId: undefined,
+      pendingSessionRoute: undefined,
       session: undefined,
       messages: [],
       queuedMessages: [],
       plan: [],
       liveUsage: undefined,
-      streaming: false,
-      streamText: '',
-      streamReasoning: '',
-      streamMessageId: undefined,
       runIssue: undefined,
-      activeToolCalls: {},
-      pendingApprovals: [],
-      approvalBusyId: undefined,
       gitStatus: undefined,
       ...(targetCwd ? { workspaces: state.workspaces ? { ...state.workspaces, current: targetCwd } : state.workspaces } : {}),
     });
@@ -476,7 +815,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (state.activeSessionId) {
       try {
         const res = await patchJson<{ session: Session }>(`/api/sessions/${state.activeSessionId}`, { mode: modeId });
-        if (get().activeSessionId === res.session.id) set({ session: res.session });
+        updateSession(res.session);
       } catch (error) {
         set({ selectedMode: state.selectedMode });
         get().toast((error as Error).message, 'error');
@@ -494,7 +833,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (state.activeSessionId) {
       try {
         const res = await patchJson<{ session: Session }>(`/api/sessions/${state.activeSessionId}`, { provider: profileId, model: profile.model });
-        if (get().activeSessionId === res.session.id) set({ session: res.session });
+        updateSession(res.session);
       } catch (error) {
         set({ selectedProfile: previous.profile, selectedModel: previous.model });
         get().toast((error as Error).message, 'error');
@@ -511,7 +850,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (state.activeSessionId) {
       try {
         const res = await patchJson<{ session: Session }>(`/api/sessions/${state.activeSessionId}`, { model: clean });
-        if (get().activeSessionId === res.session.id) set({ session: res.session });
+        updateSession(res.session);
       } catch (error) {
         set({ selectedModel: previous });
         get().toast((error as Error).message, 'error');
@@ -549,7 +888,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         await get().replaceActiveSession(created.session);
       }
       const res = await putJson<{ session: Session; goal: GoalInfo }>(`/api/sessions/${encodeURIComponent(sessionId!)}/goal`, { text: clean });
-      if (get().activeSessionId === res.session.id) set({ session: res.session });
+      updateSession(res.session);
       return res.session;
     } catch (error) {
       get().toast((error as Error).message, 'error');
@@ -566,7 +905,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     try {
       const res = await putJson<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/goal`, { status, ...(note !== undefined ? { note } : {}) });
-      if (get().activeSessionId === res.session.id) set({ session: res.session });
+      updateSession(res.session);
       const en = get().config?.ui.locale === 'en';
       if (status === 'done') {
         get().toast(en ? 'Goal completed.' : 'Цель отмечена выполненной.', 'success');
@@ -586,7 +925,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!id) return;
     try {
       const res = await deleteJson<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/goal`);
-      if (get().activeSessionId === res.session.id) set({ session: res.session });
+      updateSession(res.session);
     } catch (error) {
       get().toast((error as Error).message, 'error');
     }
@@ -594,363 +933,41 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async sendMessage(prompt, attachments = []) {
     const state = get();
-    if (state.desktopUpdate?.phase === 'installing') return;
-    if (state.streaming) {
-      if (!prompt.trim() && attachments.length === 0) return;
+    if (state.desktopUpdate?.phase === 'installing' || (!prompt.trim() && !attachments.length)) return;
+    const key = currentKey();
+    const run = runs.get(key);
+    if (run?.view.streaming) {
       const queued: QueuedMessage = {
         id: `queued_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         text: prompt,
-        attachments: attachments.length ? attachments : [],
+        attachments,
         createdAt: nowIso(),
         sessionId: state.activeSessionId,
       };
-      set({ queuedMessages: [...state.queuedMessages, queued] });
+      updateRun(run, { queuedMessages: [...run.view.queuedMessages, queued] });
       return;
     }
-    const cwd = state.session?.cwd || state.workspaces?.current || '';
+    const cwd = currentCwd(state);
     if (!cwd) {
       get().toast('Рабочая папка не выбрана.', 'warn');
       return;
     }
-    const token = ++streamToken;
-    const controller = new AbortController();
-    streamAbort = controller;
-    const tempId = `temp_user_${Date.now()}`;
-    const optimistic: ChatMessage = {
-      id: tempId,
-      role: 'user',
-      content: prompt,
-      attachments: attachments.length ? attachments : undefined,
-      parts: attachments.length ? partsFromAttachments(attachments) : undefined,
-      createdAt: nowIso(),
-    };
-    set({
-      streaming: true,
-      streamText: '',
-      streamReasoning: '',
-      streamMessageId: undefined,
-      runIssue: undefined,
-      activeToolCalls: {},
-      pendingApprovals: [],
-      approvalBusyId: undefined,
-      messages: [...state.messages, optimistic],
-    });
-    let hadErrorMessage = false;
-    let runErrorText = '';
-    let lastFinalReply = '';
-    let interruptionText = '';
-    let outcome: RunOutcome | undefined;
-    // Batch high-frequency token deltas into ~40 fps store updates instead of re-rendering on every token.
-    let pendingText = '';
-    let pendingReasoning = '';
-    let flushTimer: number | undefined;
-    const clearPending = () => {
-      if (flushTimer !== undefined) {
-        window.clearTimeout(flushTimer);
-        flushTimer = undefined;
-      }
-      pendingText = '';
-      pendingReasoning = '';
-    };
-    const flushDeltas = () => {
-      flushTimer = undefined;
-      if (token !== streamToken) {
-        pendingText = '';
-        pendingReasoning = '';
-        return;
-      }
-      if (!pendingText && !pendingReasoning) return;
-      const textDelta = pendingText;
-      const reasoningDelta = pendingReasoning;
-      pendingText = '';
-      pendingReasoning = '';
-      set({ streamText: get().streamText + textDelta, streamReasoning: get().streamReasoning + reasoningDelta });
-    };
-    const scheduleFlush = () => {
-      if (flushTimer === undefined) flushTimer = window.setTimeout(flushDeltas, 24);
-    };
-    const patchSession = (patch: Partial<Session>) => {
-      const session = get().session;
-      if (session) set({ session: { ...session, ...patch } });
-    };
-    const handleEvent = (event: AgentEvent | { type: 'stream_end' }) => {
-      if (token !== streamToken) return;
-      switch (event.type) {
-        case 'session_created': {
-          const session = event.session;
-          if (session.parentId) break;
-          set({ activeSessionId: session.id, session });
-          const existing = get().sessions;
-          if (!existing.some((s) => s.id === session.id)) set({ sessions: [session, ...existing] });
-          if (get().workspaces && session.cwd !== get().workspaces?.current) {
-            // Keep the workspace in sync without resetting this freshly created session.
-            set({ workspaces: get().workspaces ? { ...get().workspaces!, current: session.cwd } : get().workspaces });
-          }
-          break;
-        }
-        case 'run_start':
-          break;
-        case 'extensions_changed':
-          void get().loadContext(event.cwd);
-          break;
-        case 'message_start': {
-          hadErrorMessage = false;
-          clearPending();
-          set({ streamMessageId: event.messageId, streamText: '', streamReasoning: '' });
-          break;
-        }
-        case 'text_delta':
-          pendingText += event.delta;
-          scheduleFlush();
-          break;
-        case 'reasoning_delta':
-          pendingReasoning += event.delta;
-          scheduleFlush();
-          break;
-        case 'message_end': {
-          clearPending();
-          const message = event.message;
-          if (message.meta?.error) hadErrorMessage = true;
-          if (message.meta?.runInterrupted) interruptionText = message.content;
-          else if (message.role === 'assistant' && !message.meta?.error && message.content.trim()) lastFinalReply = message.content;
-          const exists = get().messages.some((m) => m.id === message.id);
-          set({
-            messages: exists ? get().messages : [...get().messages, message],
-            streamText: '',
-            streamReasoning: '',
-            streamMessageId: undefined,
-          });
-          break;
-        }
-        case 'tool_start': {
-          set({
-            activeToolCalls: {
-              ...get().activeToolCalls,
-              [event.call.id]: { call: event.call, status: 'running', approvalRequired: event.approvalRequired },
-            },
-          });
-          break;
-        }
-        case 'approval_required': {
-          if (!get().pendingApprovals.some((a) => a.id === event.request.id)) {
-            set({ pendingApprovals: [...get().pendingApprovals, event.request] });
-            const settings = get().config;
-            if (settings?.notifications?.onApproval !== false) {
-              const en = settings?.ui.locale === 'en';
-              void notifySystem(settings, {
-                kind: 'approval',
-                title: en ? 'Your approval is needed' : 'Нужно ваше подтверждение',
-                body: `${event.request.title}${event.request.detail ? ` — ${event.request.detail}` : ''}`.slice(0, 240),
-                tag: `approval-${event.request.id}`,
-              });
-            }
-          }
-          break;
-        }
-        case 'approval_resolved': {
-          set({ pendingApprovals: get().pendingApprovals.filter((a) => a.id !== event.requestId) });
-          break;
-        }
-        case 'subagent_status': {
-          set({ messages: get().messages.map((message) => message.id === event.messageId && message.toolResult
-            ? { ...message, toolResult: { ...message.toolResult, subagent: event.subagent } }
-            : message) });
-          break;
-        }
-        case 'tool_end': {
-          const rejected = !!event.result.summary && /отклонено пользователем/i.test(event.result.summary);
-          const previousCall = get().activeToolCalls[event.call.id];
-          const nextMessages = get().messages.some((m) => m.id === event.message.id)
-            ? get().messages
-            : [...get().messages, event.message];
-          if (event.result.media?.length) {
-            const mediaId = `live_media_${event.call.id}`;
-            if (!nextMessages.some((m) => m.id === mediaId)) {
-              nextMessages.push({
-                id: mediaId,
-                role: 'user',
-                content: `Медиа из результата инструмента ${event.call.name}`,
-                parts: event.result.media,
-                meta: { toolMedia: true, toolName: event.call.name },
-                createdAt: nowIso(),
-              });
-            }
-          }
-          set({
-            messages: nextMessages,
-            activeToolCalls: {
-              ...get().activeToolCalls,
-              [event.call.id]: {
-                call: previousCall?.call ?? event.call,
-                status: rejected ? 'rejected' : 'done',
-                approvalRequired: previousCall?.approvalRequired,
-                result: event.result,
-              },
-            },
-          });
-          break;
-        }
-        case 'plan': {
-          set({ plan: event.items });
-          patchSession({ meta: { ...(get().session?.meta ?? {}), plan: event.items } });
-          break;
-        }
-        case 'goal': {
-          const nextMeta = { ...(get().session?.meta ?? {}) };
-          const previousStatus = nextMeta.goal?.status;
-          if (event.goal) nextMeta.goal = event.goal; else delete nextMeta.goal;
-          patchSession({ meta: nextMeta });
-          if (event.goal?.status === 'done' && previousStatus !== 'done') {
-            const en = get().config?.ui.locale === 'en';
-            get().toast(en ? 'Goal achieved.' : 'Цель достигнута агентом.', 'success');
-            void notifySystem(get().config, { kind: 'goal', title: en ? 'Goal achieved' : 'Цель достигнута', body: `${event.goal.text}${event.goal.note ? ` — ${event.goal.note}` : ''}`.slice(0, 240), tag: 'goal-done' });
-          }
-          break;
-        }
-        case 'compaction': {
-          patchSession({ meta: { ...(get().session?.meta ?? {}), compaction: event.info } });
-          break;
-        }
-        case 'usage': {
-          set({ liveUsage: event.usage });
-          patchSession({ meta: { ...(get().session?.meta ?? {}), usage: event.usage } });
-          break;
-        }
-        case 'title': {
-          patchSession({ title: event.title });
-          set({ sessions: get().sessions.map((s) => (s.id === get().activeSessionId ? { ...s, title: event.title } : s)) });
-          break;
-        }
-        case 'notice': {
-          get().toast(event.message, event.level === 'error' ? 'error' : event.level === 'warn' ? 'warn' : 'info');
-          break;
-        }
-        case 'error': {
-          runErrorText = event.message;
-          if (!hadErrorMessage && !get().streamText) get().toast(event.message, 'error');
-          break;
-        }
-        case 'done':
-          outcome = event.outcome;
-          break;
-        case 'stream_end':
-          break;
-      }
-    };
-    try {
-      await streamChat(
-        {
-          sessionId: state.activeSessionId,
-          prompt,
-          attachments: attachments.length ? attachments : undefined,
-          cwd,
-          mode: state.selectedMode,
-          profileId: state.selectedProfile,
-          model: state.selectedModel,
-        },
-        handleEvent,
-        controller.signal,
-      );
-    } catch (error) {
-      if (token === streamToken && !controller.signal.aborted) {
-        runErrorText = (error as Error).message;
-        set({ runIssue: { sessionId: get().activeSessionId, text: runErrorText } });
-        get().toast(runErrorText, 'error');
-        if (!get().activeSessionId) {
-          set({ messages: get().messages.filter((m) => m.id !== tempId) });
-        }
-      }
-    } finally {
-      clearPending();
-      if (token === streamToken) {
-        const sessionId = get().activeSessionId;
-        const isCurrentRun = () => token === streamToken && get().activeSessionId === sessionId;
-        set({
-          streaming: false,
-          streamMessageId: undefined,
-          streamText: '',
-          streamReasoning: '',
-          activeToolCalls: {},
-          pendingApprovals: [],
-          approvalBusyId: undefined,
-        });
-        streamAbort = null;
-        const notifySettings = get().config;
-        const notifyEn = notifySettings?.ui.locale === 'en';
-        if (!controller.signal.aborted) {
-          if (runErrorText || outcome === 'interrupted') {
-            if (notifySettings?.notifications?.onError !== false) {
-              void notifySystem(notifySettings, { kind: 'error', title: notifyEn ? 'Agent stopped' : 'Агент остановился', body: (runErrorText || interruptionText).slice(0, 240), tag: 'run-error' });
-            }
-          } else if (outcome === 'completed' && lastFinalReply) {
-            if (notifySettings?.notifications?.onComplete !== false) {
-              const plain = lastFinalReply.replace(/```[\s\S]*?```/g, ' [код] ').replace(/[*_#>`~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
-              const sessionTitle = get().session?.title || (notifyEn ? 'CodesSkal' : 'CodesSkal');
-              void notifySystem(notifySettings, { kind: 'done', title: notifyEn ? `Done · ${sessionTitle}` : `Готово · ${sessionTitle}`, body: plain || (notifyEn ? 'The agent finished the task.' : 'Агент завершил задачу.'), tag: 'run-done' });
-            }
-          }
-        }
-        await get().refreshSessions();
-        if (sessionId && isCurrentRun()) {
-          try {
-            const { session, messages } = await getJson<SessionDetail>(`/api/sessions/${encodeURIComponent(sessionId)}`);
-            if (isCurrentRun()) set({ session, messages, plan: session.meta.plan ?? [], liveUsage: session.meta.usage });
-          } catch (error) {
-            if (isCurrentRun() && !runErrorText) get().toast((error as Error).message, 'error');
-          }
-        }
-        const cwdNow = get().session?.cwd || get().workspaces?.current;
-        if (cwdNow && isCurrentRun()) await get().refreshGit(cwdNow);
-        // Automatically hand the composer queue to the next user message once cleanup is complete.
-        if (isCurrentRun() && !get().streaming) {
-          const [next, ...rest] = get().queuedMessages;
-          if (next && (!next.sessionId || !sessionId || next.sessionId === sessionId)) {
-            set({ queuedMessages: rest });
-            void get().sendMessage(next.text, next.attachments);
-          }
-        }
-      }
-    }
+    await startRun(key, { cwd, mode: state.selectedMode, profileId: state.selectedProfile, model: state.selectedModel }, state, prompt, attachments);
   },
 
   removeQueuedMessage(id) {
-    set({ queuedMessages: get().queuedMessages.filter((item) => item.id !== id) });
+    const run = runs.get(currentKey());
+    if (run) updateRun(run, { queuedMessages: run.view.queuedMessages.filter((item) => item.id !== id) });
   },
 
   clearQueuedMessages() {
-    set({ queuedMessages: [] });
+    const run = runs.get(currentKey());
+    if (run) updateRun(run, { queuedMessages: [] });
   },
 
   stopStreaming() {
-    const id = get().activeSessionId;
-    streamToken++;
-    const stoppedToken = streamToken;
-    streamAbort?.abort();
-    streamAbort = null;
-    set({
-      streaming: false,
-      streamMessageId: undefined,
-      streamText: '',
-      streamReasoning: '',
-      activeToolCalls: {},
-      pendingApprovals: [],
-      approvalBusyId: undefined,
-    });
-    if (id) {
-      window.setTimeout(() => {
-        if (stoppedToken === streamToken && get().activeSessionId === id && !get().streaming) {
-          void get().loadSession(id).then(() => {
-            // Stopping the active answer must not strand messages queued while it was running.
-            const current = get();
-            if (stoppedToken !== streamToken || current.streaming || current.activeSessionId !== id) return;
-            const next = current.queuedMessages[0];
-            if (!next || (next.sessionId && next.sessionId !== id)) return;
-            set({ queuedMessages: current.queuedMessages.slice(1) });
-            void current.sendMessage(next.text, next.attachments);
-          }).catch(() => undefined);
-        }
-      }, 480);
-    }
+    const run = runs.get(currentKey());
+    if (run?.view.streaming) run.controller.abort();
   },
 
   async editUserMessage(messageId, content, attachments = []) {
@@ -1004,13 +1021,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async respondApproval(id, approved, remember = false) {
-    set({ approvalBusyId: id });
+    const run = runs.get(currentKey());
+    if (!run?.view.pendingApprovals.some((approval) => approval.id === id)) return;
+    updateRun(run, { approvalBusyId: id });
     try {
       await postJson(`/api/approvals/${encodeURIComponent(id)}`, { approved, remember });
-      set({ pendingApprovals: get().pendingApprovals.filter((a) => a.id !== id), approvalBusyId: undefined });
+      if (ownsRun(run)) updateRun(run, { pendingApprovals: run.view.pendingApprovals.filter((a) => a.id !== id) });
     } catch (error) {
-      set({ approvalBusyId: undefined });
       get().toast((error as Error).message, 'error');
+    } finally {
+      if (ownsRun(run) && run.view.approvalBusyId === id) updateRun(run, { approvalBusyId: undefined });
     }
   },
 
@@ -1037,8 +1057,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const res = await patchJson<{ session: Session }>(`/api/sessions/${id}`, { title: clean });
       set({
         sessions: get().sessions.map((s) => (s.id === id ? { ...s, title: res.session.title } : s)),
-        ...(get().activeSessionId === id ? { session: res.session } : {}),
       });
+      updateSession(res.session);
       return true;
     } catch (error) {
       get().toast((error as Error).message, 'error');
@@ -1053,8 +1073,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const res = await patchJson<{ session: Session }>(`/api/sessions/${id}`, { pinned: !session.pinned });
       set({
         sessions: get().sessions.map((s) => (s.id === id ? { ...s, pinned: res.session.pinned } : s)),
-        ...(get().activeSessionId === id ? { session: res.session } : {}),
       });
+      updateSession(res.session);
       await get().refreshSessions();
     } catch (error) {
       get().toast((error as Error).message, 'error');
@@ -1064,6 +1084,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   async deleteSession(id) {
     try {
       await deleteJson(`/api/sessions/${encodeURIComponent(id)}`);
+      const run = runs.get(id);
+      if (run) {
+        run.controller.abort();
+        updateRun(run, emptyStream());
+        runs.delete(id);
+      }
+      issues.delete(id);
       set({ sessions: get().sessions.filter((s) => s.id !== id) });
       if (get().activeSessionId === id) get().newSession();
       await get().refreshSessions();
@@ -1097,7 +1124,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshSessions();
     await get().loadSession(session.id);
   },
-}));
+  };
+});
 
 useAppStore.subscribe((state, previous) => {
   if (state.prefs !== previous.prefs) {

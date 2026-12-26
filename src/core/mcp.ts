@@ -136,7 +136,7 @@ abstract class McpClientBase {
           {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: 'CodesSkal', version: '0.9.8' },
+            clientInfo: { name: 'CodesSkal', version: '0.9.9' },
           },
           15_000,
         );
@@ -524,11 +524,15 @@ function sanitizeToolName(name: string): string {
   return name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 52);
 }
 
+function clientKey(serverId: string, workspace: string, inspection = false): string {
+  return JSON.stringify([workspace, serverId, inspection]);
+}
+
 export class McpManager {
   private clients = new Map<string, McpClientBase>();
 
-  private async client(serverId: string, config: McpServerConfig): Promise<McpClientBase> {
-    const existing = this.clients.get(serverId);
+  private client(key: string, serverId: string, config: McpServerConfig): McpClientBase {
+    const existing = this.clients.get(key);
     if (existing && existing.signature === JSON.stringify(config)) return existing;
     if (existing) existing.close();
     let client: McpClientBase;
@@ -536,18 +540,18 @@ export class McpManager {
     if (transport === 'streamable-http') client = new HttpMcpClient(serverId, config);
     else if (transport === 'sse') client = new SseMcpClient(serverId, config);
     else client = new StdioMcpClient(serverId, config);
-    this.clients.set(serverId, client);
+    this.clients.set(key, client);
     return client;
   }
 
-  async getToolDefinitions(servers: Record<string, McpServerConfig>): Promise<{ tools: ToolDefinition[]; errors: string[]; unavailable: string[] }> {
+  async getToolDefinitions(servers: Record<string, McpServerConfig>, workspace = ''): Promise<{ tools: ToolDefinition[]; errors: string[]; unavailable: string[] }> {
     const tools: ToolDefinition[] = [];
     const errors: string[] = [];
     const unavailable: string[] = [];
     for (const [serverId, config] of Object.entries(servers)) {
       if (!isUsableServer(config)) continue;
       try {
-        const client = await this.client(serverId, config);
+        const client = this.client(clientKey(serverId, workspace), serverId, config);
         const list = await client.listTools();
         const serverPart = slugify(serverId).replace(/-/g, '_').slice(0, 24);
         for (const tool of list) {
@@ -561,7 +565,7 @@ export class McpManager {
             title: tool.annotations?.title || tool.name,
             execute: async (args) => {
               try {
-                return await this.callTool(serverId, tool.name, args);
+                return await this.callTool(serverId, tool.name, args, workspace);
               } catch (error) {
                 return { ok: false, output: `MCP ${serverId}/${tool.name}: ${(error as Error).message}` };
               }
@@ -576,8 +580,8 @@ export class McpManager {
     return { tools, errors, unavailable };
   }
 
-  async callTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<ToolResult> {
-    const client = this.clients.get(serverId);
+  async callTool(serverId: string, toolName: string, args: Record<string, unknown>, workspace = ''): Promise<ToolResult> {
+    const client = this.clients.get(clientKey(serverId, workspace));
     if (!client) return { ok: false, output: `MCP-сервер «${serverId}» не подключён.` };
     const result = await client.callTool(toolName, args);
     const texts: string[] = [];
@@ -628,7 +632,7 @@ export class McpManager {
     };
   }
 
-  async inspect(servers: Record<string, McpServerConfig>): Promise<Array<{ id: string; ok: boolean; tools?: Array<{ name: string; description?: string }>; error?: string }>> {
+  async inspect(servers: Record<string, McpServerConfig>, workspace = ''): Promise<Array<{ id: string; ok: boolean; tools?: Array<{ name: string; description?: string }>; error?: string }>> {
     const out: Array<{ id: string; ok: boolean; tools?: Array<{ name: string; description?: string }>; error?: string }> = [];
     for (const [id, config] of Object.entries(servers)) {
       if (!isUsableServer({ ...config, enabled: true })) {
@@ -637,7 +641,7 @@ export class McpManager {
         continue;
       }
       try {
-        const client = await this.client(id, { ...config, enabled: true });
+        const client = this.client(clientKey(id, workspace, true), id, { ...config, enabled: true });
         const tools = await client.listTools();
         out.push({ id, ok: true, tools: tools.map((t) => ({ name: t.name, description: t.description })) });
       } catch (error) {
@@ -647,9 +651,10 @@ export class McpManager {
     return out;
   }
 
-  closeServer(id: string): void {
-    this.clients.get(id)?.close();
-    this.clients.delete(id);
+  closeServer(id: string, workspace = ''): void {
+    const key = clientKey(id, workspace);
+    this.clients.get(key)?.close();
+    this.clients.delete(key);
   }
 
   closeAll(): void {

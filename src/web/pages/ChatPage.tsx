@@ -29,6 +29,7 @@ export function ChatPage() {
   const prefs = useAppStore((s) => s.prefs);
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const pendingSessionRoute = useAppStore((s) => s.pendingSessionRoute);
   const session = useAppStore((s) => s.session);
   const messages = useAppStore((s) => s.messages);
   const streaming = useAppStore((s) => s.streaming);
@@ -60,35 +61,36 @@ export function ChatPage() {
 
   // Keep the URL in sync with a freshly created session.
   useEffect(() => {
-    if (!id && activeSessionId) {
-      navigate(`/chat/${activeSessionId}`, { replace: true });
+    if (!pendingSessionRoute) return;
+    if (!id) {
+      navigate(`/chat/${pendingSessionRoute}`, { replace: true });
+    } else if (id === pendingSessionRoute) {
+      useAppStore.setState({ pendingSessionRoute: undefined });
     }
-  }, [id, activeSessionId, navigate]);
+  }, [id, pendingSessionRoute, navigate]);
 
   // Load the session referenced by the URL.
   useEffect(() => {
     if (!hydrated) return;
-    if (id) {
-      const state = useAppStore.getState();
-      if (state.activeSessionId !== id || state.session?.id !== id) {
-        setLoadingSession(true);
-        loadSession(id)
-          .catch((error) => {
-            toast((error as Error).message, 'error');
-            newSession();
-            navigate('/', { replace: true });
-          })
-          .finally(() => setLoadingSession(false));
-      }
-    } else if (useAppStore.getState().activeSessionId) {
-      // Route "/" means a fresh conversation.
-      useAppStore.setState({ activeSessionId: undefined, session: undefined, messages: [], plan: [], liveUsage: undefined, gitStatus: undefined });
+    const state = useAppStore.getState();
+    if (!id || state.activeSessionId === id) {
+      if (!id && state.activeSessionId && !state.pendingSessionRoute) newSession();
+      setLoadingSession(false);
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, hydrated]);
+    const controller = new AbortController();
+    setLoadingSession(true);
+    void loadSession(id, controller.signal).catch((error) => {
+      if (controller.signal.aborted) return;
+      toast((error as Error).message, 'error');
+      newSession();
+      navigate('/', { replace: true });
+    }).finally(() => { if (!controller.signal.aborted) setLoadingSession(false); });
+    return () => controller.abort();
+  }, [id, hydrated, loadSession, navigate, newSession, toast]);
 
   useEffect(() => {
-    if (streaming) {
+    if (streaming && !loadingSession && (!id || id === activeSessionId)) {
       const onKey = (event: KeyboardEvent) => {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -98,7 +100,7 @@ export function ChatPage() {
       document.addEventListener('keydown', onKey);
       return () => document.removeEventListener('keydown', onKey);
     }
-  }, [streaming, stopStreaming]);
+  }, [streaming, stopStreaming, loadingSession, id, activeSessionId]);
 
   useEffect(() => {
     setShowCompactionSummary(false);
@@ -370,7 +372,7 @@ export function ChatPage() {
           </button>
         )}
 
-        <div className="composer-dock">
+        <div className="composer-dock" inert={loadingSession || (!!id && activeSessionId !== id)}>
           <ApprovalCard />
           {runIssue && (
             <div className="assistant-error chat-run-issue" role="alert">
