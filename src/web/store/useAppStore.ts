@@ -662,6 +662,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       switch (event.type) {
         case 'session_created': {
           const session = event.session;
+          if (session.parentId) break;
           set({ activeSessionId: session.id, session });
           const existing = get().sessions;
           if (!existing.some((s) => s.id === session.id)) set({ sessions: [session, ...existing] });
@@ -728,6 +729,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         case 'approval_resolved': {
           set({ pendingApprovals: get().pendingApprovals.filter((a) => a.id !== event.requestId) });
+          break;
+        }
+        case 'subagent_status': {
+          set({ messages: get().messages.map((message) => message.id === event.messageId && message.toolResult
+            ? { ...message, toolResult: { ...message.toolResult, subagent: event.subagent } }
+            : message) });
           break;
         }
         case 'tool_end': {

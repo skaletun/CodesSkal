@@ -3,23 +3,28 @@ import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 
 export function ApprovalCard() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const pending = useAppStore((s) => s.pendingApprovals);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
   const busyId = useAppStore((s) => s.approvalBusyId);
   const respond = useAppStore((s) => s.respondApproval);
   if (!pending.length) return null;
   const request = pending[0];
+  const isSubagent = !!request.subagent || (!!activeSessionId && !!request.sessionId && request.sessionId !== activeSessionId);
+  const approvalLabel = isSubagent ? (locale === 'en' ? 'Subagent approval' : 'Подтверждение для субагента') : t('chat.approval');
+  const approvalHint = isSubagent ? (locale === 'en' ? 'The subagent is waiting for your decision.' : 'Субагент ждёт вашего решения.') : t('chat.approvalHint');
   const busy = busyId === request.id;
   const lines = request.detail.split(/\r?\n/);
   const shown = lines.length > 60 ? [...lines.slice(0, 60), `… ещё ${lines.length - 60} строк`] : lines;
   return (
-    <section className="approval-card" aria-live="assertive" aria-label={t('chat.approval')}>
+    <section className="approval-card" aria-live="assertive" aria-label={approvalLabel}>
       <div className="approval-accent" aria-hidden="true" />
       <header className="approval-head">
         <span className="approval-shield"><ShieldAlert size={17} /></span>
         <div className="approval-head-text">
           <div className="approval-kicker">
-            {t('chat.approval')}
+            {approvalLabel}
+            {request.subagent && <span> · {request.subagent.title}</span>}
             {pending.length > 1 && <span className="approval-queue">{t('chat.approvalQueue', { current: 1, total: pending.length })}</span>}
           </div>
           <h3 className="approval-title">{request.title}</h3>
@@ -33,7 +38,7 @@ export function ApprovalCard() {
         })}
       </pre>
       <footer className="approval-foot">
-        <span className="approval-hint">{t('chat.approvalHint')}</span>
+          <span className="approval-hint">{approvalHint}</span>
         <div className="approval-actions">
           <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void respond(request.id, false, false)}>
             <X size={14} /> {t('chat.reject')}

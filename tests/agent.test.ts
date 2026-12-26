@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runAgent, trimProviderMessages, buildProviderMessages, deriveTitle, type AgentRuntime } from '../src/core/agent.js';
 import type { AgentEvent, ProviderAdapter, ProviderDelta, ProviderRequest, ProviderProfile } from '../src/core/types.js';
 import { setupTestEnv, writeTree, type TestEnv } from './helpers.js';
+import { providerHttpError } from '../src/core/providers/sse.js';
 
 function scriptedAdapter(steps: Array<(req: ProviderRequest, index: number) => AsyncIterable<ProviderDelta> | ProviderDelta[]>): (profile: ProviderProfile) => ProviderAdapter {
   return () => ({
@@ -166,38 +167,125 @@ describe('agent loop', () => {
     expect(toolEnd?.content).toContain('недоступен');
   });
 
-  it('runs multiple subagents in parallel and links their sessions to the parent', async () => {
-    const { factory, requests } = createAdapterFactory((req, call) => {
-      const isSubagent = req.system.includes('Активный режим: План');
-      if (isSubagent) {
+  it.each([true, false])('continues with a parent tool while two subagents are running (parallel tools: %s)', async (parallelTools) => {
+    let releaseChildren!: () => void;
+    const parentWorked = new Promise<void>((resolve) => { releaseChildren = resolve; });
+    const safetyTimer = setTimeout(releaseChildren, 2500);
+    let childrenStarted = 0;
+    let childrenFinished = 0;
+    env.config.profiles.anthropic.model = 'mock-cli-claude';
+    const routed: Array<[string, string, string]> = [];
+    const { factory } = createAdapterFactory(async function* (req) {
+      if (req.system.includes('Активный режим: План')) {
+        childrenStarted++;
         const last = req.messages.at(-1)?.content ?? '';
-        return [{ type: 'text', delta: last.includes('parser') ? 'Исследование parser: точка входа в src/parser.ts.' : 'Исследование cli: команды находятся в src/cli.ts.' }, { type: 'usage', usage: { inputTokens: 30, outputTokens: 12, totalTokens: 42 } }, { type: 'done' }];
+        routed.push([last, req.profile.id, req.model]);
+        await parentWorked;
+        childrenFinished++;
+        yield { type: 'text', delta: last.includes('parser') ? 'Исследование parser: src/parser.ts.' : 'Исследование cli: src/cli.ts.' };
+        return;
       }
-      if (call === 0) {
-        return [
-          { type: 'tool_call', call: { id: 's1', name: 'spawn_agent', arguments: { task: 'Изучи parser', role: 'explorer', title: 'Parser research' } } },
-          { type: 'tool_call', call: { id: 's2', name: 'spawn_agent', arguments: { task: 'Изучи cli', role: 'explorer', title: 'CLI research' } } },
-          { type: 'done' },
-        ];
+
+      const outputs = req.messages.filter((m) => m.role === 'tool');
+      if (!outputs.length) {
+        expect(req.tools?.some((tool) => tool.name === 'wait_agent')).toBe(true);
+        yield { type: 'tool_call', call: { id: 's1', name: 'spawn_agent', arguments: { task: 'Изучи parser', role: 'explorer', title: 'Parser research', model: 'mock-parser' } } };
+        yield { type: 'tool_call', call: { id: 's2', name: 'spawn_agent', arguments: { task: 'Изучи cli', role: 'explorer', title: 'CLI research', profile: 'anthropic', model: 'mock-cli-claude' } } };
+      } else if (!outputs.some((m) => m.toolName === 'read_file')) {
+        expect(outputs.every((m) => m.content.includes('запущен в фоне'))).toBe(true);
+        yield { type: 'tool_call', call: { id: 'main-read', name: 'read_file', arguments: { path: 'README.md' } } };
+      } else if (!outputs.some((m) => m.toolName === 'wait_agent')) {
+        expect(childrenStarted).toBe(2);
+        expect(childrenFinished).toBe(0);
+        expect(outputs.find((m) => m.toolName === 'read_file')?.content).toContain('Demo project');
+        releaseChildren();
+        yield { type: 'text', delta: 'Основная часть проверена.' };
+      } else {
+        const reports = outputs.find((m) => m.toolName === 'wait_agent')?.content;
+        expect(reports).toContain('parser: src/parser.ts');
+        expect(reports).toContain('cli: src/cli.ts');
+        yield { type: 'text', delta: 'Сам проверил README и получил оба отчёта.' };
       }
-      return [{ type: 'text', delta: 'Оба исследования завершены.' }, { type: 'done' }];
     });
-    const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory, parallelTools: true };
-    const { result, events } = await collect(runtime, { prompt: 'Исследуй проект параллельно', cwd: env.workspace, mode: 'auto' });
+    try {
+      const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory, parallelTools };
+      const { result, events } = await collect(runtime, { prompt: 'Исследуй проект параллельно', cwd: env.workspace, mode: 'auto' });
+      expect(result.error).toBeUndefined();
+      expect(result.finalText).toBe('Сам проверил README и получил оба отчёта.');
+      expect(routed).toEqual(expect.arrayContaining([
+        ['Изучи parser', 'deepseek', 'mock-parser'],
+        ['Изучи cli', 'anthropic', 'mock-cli-claude'],
+      ]));
+      expect(env.store.listSessions({ includeChildren: true }).map((session) => session.id)).toEqual([result.session.id]);
+      expect(events.filter((event) => event.type === 'session_created')).toHaveLength(1);
+      const cards = env.store.getMessages(result.session.id).flatMap((message) => message.toolResult?.subagent ?? []);
+      expect(cards).toEqual(expect.arrayContaining([
+        expect.objectContaining({ model: 'mock-parser', status: 'done' }),
+        expect.objectContaining({ model: 'mock-cli-claude', status: 'done' }),
+      ]));
+    } finally {
+      clearTimeout(safetyTimer);
+      releaseChildren();
+    }
+  });
+
+  it('continues while a child awaits approval and cancels that approval when the parent stops', async () => {
+    const controller = new AbortController();
+    let childAsked!: () => void;
+    const childAsking = new Promise<void>((resolve) => { childAsked = resolve; });
+    const safetyTimer = setTimeout(() => controller.abort(), 2500);
+    const { factory } = createAdapterFactory(async function* (req) {
+      if (req.messages.some((m) => m.role === 'user' && m.content === 'Запиши запрошенный файл')) {
+        yield { type: 'tool_call', call: { id: 'child-write', name: 'write_file', arguments: { path: 'child.txt', content: 'child' } } };
+        return;
+      }
+      if (!req.messages.some((m) => m.toolName === 'spawn_agent')) {
+        yield { type: 'tool_call', call: { id: 'child', name: 'spawn_agent', arguments: { task: 'Запиши запрошенный файл' } } };
+        return;
+      }
+      await childAsking;
+      expect(controller.signal.aborted).toBe(false);
+      yield { type: 'text', delta: 'Основной агент продолжил работу.' };
+      controller.abort();
+    });
+    try {
+      const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory };
+      const { result, events } = await collect(runtime, {
+        prompt: 'Делегируй запись', cwd: env.workspace, mode: 'agent', signal: controller.signal,
+        approve: (request) => {
+          if (request.tool === 'spawn_agent') return Promise.resolve({ approved: true });
+          childAsked();
+          return new Promise(() => {});
+        },
+      });
+      const approval = events.find((event) => event.type === 'approval_required' && event.request.tool === 'write_file');
+      expect(approval?.type).toBe('approval_required');
+      expect(events.some((event) => event.type === 'text_delta' && event.delta === 'Основной агент продолжил работу.')).toBe(true);
+      expect(events.some((event) => event.type === 'approval_resolved' && event.requestId === approval?.request.id && !event.approved)).toBe(true);
+      expect(result.aborted).toBe(true);
+      expect(fs.existsSync(path.join(env.workspace, 'child.txt'))).toBe(false);
+    } finally {
+      clearTimeout(safetyTimer);
+    }
+  });
+
+  it('retries transient provider errors and continues an answer cut off by the output limit', async () => {
+    const { factory } = createAdapterFactory(async function* (req, call) {
+      if (call === 0) throw await providerHttpError(new Response('Overloaded', { status: 503 }), 'Fixture');
+      if (call === 1) {
+        yield { type: 'text', delta: 'Первая часть ответа.' };
+        yield { type: 'done', finishReason: 'length' };
+        return;
+      }
+      expect(req.messages.at(-1)?.content).toContain('Продолжи текущую задачу');
+      yield { type: 'text', delta: 'Ответ завершён.' };
+    });
+    const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory };
+    const { result, events } = await collect(runtime, { prompt: 'Проверь восстановление', cwd: env.workspace });
     expect(result.error).toBeUndefined();
-    expect(result.finalText).toBe('Оба исследования завершены.');
-    const allSessions = env.store.listSessions({ includeChildren: true });
-    const children = allSessions.filter((s) => s.parentId === result.session.id);
-    expect(children).toHaveLength(2);
-    expect(children.every((c) => c.mode === 'plan')).toBe(true);
-    expect(requests).toHaveLength(4);
-    const createdEvents = events.filter((e) => e.type === 'session_created') as Array<Extract<AgentEvent, { type: 'session_created' }>>;
-    expect(createdEvents.length).toBeGreaterThanOrEqual(3);
-    // Both reports are returned to the lead agent.
-    const leadFinalRequest = requests[3];
-    const toolOutputs = leadFinalRequest.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n');
-    expect(toolOutputs).toContain('parser: точка входа');
-    expect(toolOutputs).toContain('cli: команды');
+    expect(result.finalText).toBe('Ответ завершён.');
+    expect(events.some((event) => event.type === 'notice' && event.message.includes('Повторяю запрос'))).toBe(true);
+    expect(events.some((event) => event.type === 'error')).toBe(false);
   });
 
   it('switches to the configured vision model after a tool attaches images and forwards media parts', async () => {

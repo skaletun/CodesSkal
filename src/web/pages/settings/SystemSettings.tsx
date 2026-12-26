@@ -174,7 +174,7 @@ export function DataSettings() {
             <div className="data-fact">
               <span className="data-fact-icon"><Cpu size={16} /></span>
               <div><dt>{t('settings.data.platform')}</dt><dd><code>{capabilities?.platform || '—'} / {capabilities?.arch || '—'} · Node {capabilities?.node || '—'}</code></dd></div>
-              <span className="version-badge">v{capabilities?.version || '0.9.4'}</span>
+              <span className="version-badge">v{capabilities?.version || '0.9.5'}</span>
             </div>
           </div>
           <div className="settings-inline-save">

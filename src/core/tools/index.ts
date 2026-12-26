@@ -124,7 +124,7 @@ export const updateGoalTool: ToolDefinition = {
 
 export const spawnAgentTool: ToolDefinition = {
   name: 'spawn_agent',
-  description: 'Delegate a self-contained subtask to a subagent with its own context and session. Subagents can read files, search, edit and run commands (or only research if role="explorer"). Issue several spawn_agent calls in one turn to run tasks in parallel. Give each subagent a complete, specific task and ask for a compact report with file paths and concrete findings.',
+  description: 'Start a subagent on an independent task and get its agent ID immediately. Pass the exact model and, when needed, the configured provider profile named by the user. Continue your own work and call wait_agent when you need its report.',
   parameters: {
     type: 'object',
     properties: {
@@ -132,6 +132,8 @@ export const spawnAgentTool: ToolDefinition = {
       role: { type: 'string', enum: ['explorer', 'implementer', 'verifier'], description: 'explorer = read-only research; implementer = may edit and run commands; verifier = checks and reports (may run commands). Default implementer.' },
       title: { type: 'string', description: 'Short task label for the session list.' },
       mode: { type: 'string', description: 'Optional explicit mode id from available modes.' },
+      model: { type: 'string', description: 'Exact model ID for the subagent. Pass this when the user requests a model.' },
+      profile: { type: 'string', description: 'Optional provider profile ID from the configured profiles.' },
     },
     required: ['task'],
     additionalProperties: false,
@@ -147,10 +149,38 @@ export const spawnAgentTool: ToolDefinition = {
     let mode = str(args, 'mode') || undefined;
     if (ctx.mode.permission === 'readonly' && role !== 'explorer') mode = undefined;
     if (role === 'explorer') mode = 'plan';
-    const result = await ctx.spawnAgent({ task, role, mode, title: str(args, 'title') || undefined });
-    return ok(result.content || 'Субагент завершил работу без текстового отчёта.', {
-      summary: `${role === 'explorer' ? 'Исследователь' : role === 'verifier' ? 'Проверяющий' : 'Исполнитель'} · ${truncate(str(args, 'title') || task.split('\n')[0], 48, '…')}`,
-      metadata: { sessionId: result.sessionId, role },
+    const subagent = ctx.spawnAgent({ task, role, mode, title: str(args, 'title') || undefined, model: str(args, 'model').trim() || undefined, profile: str(args, 'profile').trim() || undefined });
+    return ok(`Субагент запущен в фоне (${subagent.id}, ${subagent.profile} / ${subagent.model}). Продолжай работу. Вызови wait_agent, когда понадобится отчёт.`, {
+      summary: 'Субагент запущен в фоне',
+      subagent,
+    });
+  },
+};
+
+export const waitAgentTool: ToolDefinition = {
+  name: 'wait_agent',
+  description: 'Collect subagent reports when you need them. Waits only if a requested subagent is still running. Omit session_ids to collect all reports you have not yet received in this turn.',
+  parameters: {
+    type: 'object',
+    properties: {
+      agent_ids: { type: 'array', items: { type: 'string' }, description: 'Agent IDs returned by spawn_agent.' },
+    },
+    additionalProperties: false,
+  },
+  category: 'read',
+  title: 'Отчёты субагентов',
+  async execute(args, ctx) {
+    if (!ctx.waitForAgents) return fail('Отчёты субагентов недоступны в этом окружении.');
+    const ids = args.agent_ids;
+    if (ids !== undefined && (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id.trim()))) {
+      return fail('agent_ids должен быть массивом идентификаторов субагентов.');
+    }
+    const reports = await ctx.waitForAgents(ids);
+    if (!reports.length) return ok('Новых отчётов субагентов нет.');
+    const labels = { running: 'в работе', done: 'готово', failed: 'ошибка', cancelled: 'отменено' };
+    return ok(reports.map((report) => `${report.title} (${report.id}, ${labels[report.status]})\n${report.report ?? ''}`).join('\n\n'), {
+      summary: `Отчёты субагентов · ${reports.length}`,
+      metadata: { subagents: reports.map(({ id, status }) => ({ id, status })) },
     });
   },
 };
@@ -175,6 +205,7 @@ export const builtinTools: ToolDefinition[] = [
   loadSkillTool,
   updateGoalTool,
   spawnAgentTool,
+  waitAgentTool,
 ];
 
 export const toolByName = new Map(builtinTools.map((t) => [t.name, t]));
@@ -186,6 +217,7 @@ export function getAvailableTools(ctx: ToolContext): ToolDefinition[] {
     const allowed = new Set(mode.allowedTools);
     return all.filter((tool) => {
       if (allowed.has(tool.name)) return true;
+      if (tool === waitAgentTool && allowed.has(spawnAgentTool.name)) return true;
       // Installed plugin/Cordis tools are part of the agent's extension surface, not
       // something a mode author must enumerate by name. In read-only modes only safe
       // (read/network/media) plugin tools are exposed.

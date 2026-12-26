@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ContentPart, ProviderAdapter, ProviderDelta, ProviderMessage, ProviderRequest, ToolCall, Usage } from '../types.js';
+import type { ContentPart, ProviderAdapter, ProviderDelta, ProviderMessage, ProviderRequest, Usage } from '../types.js';
 import { getHomeDir } from '../config.js';
 import { errorMessage, uid } from '../util.js';
-import { parseSse, readHttpError, friendlyHttpHint, parseHttpErrorDetails } from './sse.js';
+import { parseSse, providerHttpError, parseHttpErrorDetails, providerStreamError } from './sse.js';
+import { decodeToolCall } from './tool-call.js';
 
 function chatEndpoint(baseUrl: string): string {
   const base = baseUrl.trim().replace(/\/+$/, '');
@@ -70,27 +71,6 @@ function convertMessage(message: ProviderMessage): Record<string, unknown> {
     return { role: 'user', content: toOpenAiContent(parts) };
   }
   return { role: 'user', content: message.content };
-}
-
-function parseArgs(raw: string): Record<string, unknown> {
-  if (!raw.trim()) return {};
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { value: parsed };
-  } catch {
-    // Some local models emit trailing junk or fenced JSON; try the outermost braces.
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try {
-        const parsed = JSON.parse(raw.slice(start, end + 1)) as unknown;
-        if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
-      } catch {
-        // fall through
-      }
-    }
-    throw new Error(`Модель вернула некорректные аргументы инструмента: ${raw.slice(0, 200)}`);
-  }
 }
 
 /**
@@ -371,17 +351,14 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
       response = await fetchWithRetries(request, body, endpoint, headers, { baseUrl: profile.baseUrl, model, dialect });
     } catch (error) {
       if ((error as Error).name === 'AbortError') throw error;
-      throw new Error(`Не удалось подключиться к ${profile.name} (${endpoint}): ${(error as Error).message}`);
+      throw new Error(`Не удалось подключиться к ${profile.name} (${endpoint}): ${errorMessage(error)}`, { cause: error });
     }
-    if (!response.ok) {
-      const detail = await readHttpError(response);
-      const hint = friendlyHttpHint(response.status, profile.name);
-      throw new Error(`${profile.name}: ${detail}${hint ? `\n${hint}` : ''}`);
-    }
+    if (!response.ok) throw await providerHttpError(response, profile.name);
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
       // Provider ignored stream:true and returned a complete completion.
       const data = (await response.json()) as Record<string, unknown>;
+      if (data.error) throw providerStreamError(profile.name, data.error);
       yield* this.parseNonStream(data);
       return;
     }
@@ -389,16 +366,6 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
     let usage: Usage | undefined;
     let finishReason: string | undefined;
     let sawDone = false;
-    let emittedTools = false;
-    const emitTools = function* (pendingMap: Map<number, { id: string; name: string; args: string }>): Generator<ProviderDelta> {
-      const sorted = [...pendingMap.entries()].sort((a, b) => a[0] - b[0]);
-      for (const [, entry] of sorted) {
-        if (!entry.name) continue;
-        const call: ToolCall = { id: entry.id || uid('call_'), name: entry.name, arguments: parseArgs(entry.args) };
-        yield { type: 'tool_call', call };
-      }
-      pendingMap.clear();
-    };
     for await (const sse of parseSse(response, request.signal)) {
       const data = sse.data.trim();
       if (!data) continue;
@@ -413,8 +380,7 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
         continue;
       }
       if (chunk.error) {
-        const err = chunk.error as { message?: string } | string;
-        throw new Error(`${profile.name}: ${typeof err === 'string' ? err : err.message ?? JSON.stringify(err)}`);
+        throw providerStreamError(profile.name, chunk.error);
       }
       const rawUsage = chunk.usage as Record<string, unknown> | undefined;
       if (rawUsage) {
@@ -448,14 +414,16 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
         }
       }
     }
-    if (pending.size) {
-      yield* emitTools(pending);
-      emittedTools = true;
+    for (const [, entry] of [...pending].sort(([first], [second]) => first - second)) {
+      if (!entry.name) continue;
+      const id = entry.id || uid('call_');
+      const call = !sawDone && !finishReason
+        ? { id, name: entry.name, arguments: {}, argumentError: true as const }
+        : decodeToolCall(id, entry.name, entry.args, true, finishReason === 'length');
+      yield { type: 'tool_call', call };
     }
     if (usage) yield { type: 'usage', usage };
-    yield { type: 'done', finishReason: finishReason ?? (sawDone ? undefined : undefined) };
-    if (!sawDone && false) yield { type: 'done' };
-    void emittedTools;
+    yield { type: 'done', finishReason };
   }
 
   private *parseNonStream(data: Record<string, unknown>): Generator<ProviderDelta> {
@@ -481,7 +449,7 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
       const calls = message.tool_calls as Array<{ id?: string; function?: { name?: string; arguments?: string } }> | undefined;
       for (const call of calls ?? []) {
         if (!call.function?.name) continue;
-        yield { type: 'tool_call', call: { id: call.id || uid('call_'), name: call.function.name, arguments: parseArgs(call.function.arguments ?? '{}') } };
+        yield { type: 'tool_call', call: decodeToolCall(call.id || uid('call_'), call.function.name, call.function.arguments ?? '', true, choice?.finish_reason === 'length') };
       }
     }
     yield { type: 'done', finishReason: (choice?.finish_reason as string | undefined) ?? undefined };

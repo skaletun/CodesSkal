@@ -5,6 +5,7 @@ import type {
   ModeDefinition,
   ProviderAdapter,
   ProviderProfile,
+  SubagentActivity,
   ToolResult,
 } from '../types.js';
 import type { CodesSkalStore } from '../store.js';
@@ -26,7 +27,8 @@ export interface ToolContext {
   depth: number;
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
   extraTools?: ToolDefinition[];
-  spawnAgent?: (input: { task: string; role?: string; mode?: string; title?: string; model?: string }) => Promise<{ sessionId: string; content: string }>;
+  spawnAgent?: (input: { task: string; role: string; mode?: string; title?: string; model?: string; profile?: string }) => SubagentActivity;
+  waitForAgents?: (agentIds?: string[]) => Promise<SubagentActivity[]>;
   approvedTools?: Set<string>;
 }
 

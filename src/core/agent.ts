@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import type {
   AgentEvent,
   AppConfig,
@@ -18,16 +19,18 @@ import type {
   ProviderMessage,
   ProviderProfile,
   Session,
+  SubagentActivity,
   ToolCall,
   ToolResult,
   Usage,
 } from './types.js';
-import type { CodesSkalStore } from './store.js';
+import { CodesSkalStore } from './store.js';
 import { getActiveProfile, providerReadiness } from './config.js';
 import { loadContext, getMode, expandSlashCommand } from './context.js';
 import type { LoadedContext } from './types.js';
 import type { McpManager } from './mcp.js';
 import { addUsage, collectCompletion, createAdapter, prepareProviderRequest } from './providers/index.js';
+import { providerRetryDelay } from './providers/sse.js';
 import { describeApproval } from './approval.js';
 import {
   executeTool,
@@ -48,12 +51,29 @@ import {
   uid,
 } from './util.js';
 
+type ApproveAction = (request: ApprovalRequest, signal?: AbortSignal) => Promise<ApprovalDecision>;
+
+async function requestApproval(approve: ApproveAction | undefined, request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision> {
+  if (!approve || signal?.aborted) return { approved: false };
+  if (!signal) return approve(request);
+  let onAbort: () => void = () => {};
+  const cancelled = new Promise<ApprovalDecision>((resolve) => {
+    onAbort = () => resolve({ approved: false });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([approve(request, signal), cancelled]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export interface AgentRuntime {
   store: CodesSkalStore;
   config: AppConfig;
   mcp?: McpManager;
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
-  approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
+  approve?: ApproveAction;
   /** Server enables this to execute multiple tool calls from one assistant turn concurrently. */
   parallelTools?: boolean;
 }
@@ -68,9 +88,10 @@ export interface RunAgentInput {
   model?: string;
   signal?: AbortSignal;
   emit?: (event: AgentEvent) => void;
-  approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
+  approve?: ApproveAction;
   /** 0 = top-level; subagents increment this. */
   depth?: number;
+  subagent?: Pick<SubagentActivity, 'id' | 'title'>;
   sessionTitle?: string;
   /** Internal: skip adding hooks/user duplication? reserved. */
   maxSteps?: number;
@@ -143,7 +164,12 @@ export function buildSystemPrompt(params: {
   lines.push('- Для нетривиальных задач из 3+ шагов веди план через update_plan. Не создавай план для простого вопроса.');
   lines.push('- Медиа: view_image прикрепляет пиксели изображения к следующему сообщению; watch_video извлекает реальные кадры видео и прикрепляет их; listen_audio декодирует и анализирует звук (громкость, темп, тональность, спектр), а при наличии аудиомодели прикрепляет само аудио. Когда к результату инструмента приложены изображения/аудио, они придут следующим сообщением с пометкой «Медиа из результата инструмента» — обязательно рассмотри/прослушай их и не утверждай, что не видишь вложений.');
   lines.push('- Рабочий стол (ComputerUse): чтобы открыть приложение, нажать кнопку, заполнить поле, прокрутить страницу или просто посмотреть, что сейчас на экране, вызывай computer_use. Координаты x/y/toX/toY нормализованы 0..1000 по экрану. Один вызов может выполнить несколько действий подряд и возвращает свежий скриншот (придёт изображением в следующем сообщении) — обязательно проверь его перед следующим шагом. Не используй computer_use для обычных файловых операций, где достаточно read_file/write_file/run_command.');
-  lines.push('- Субагенты: для независимых исследований или параллельной работы вызывай spawn_agent (можно несколько вызовов за один ход). Субагент имеет свой контекст и сессию; дай ему самодостаточное задание и ожидаемый формат отчёта.');
+  lines.push('- Субагенты: spawn_agent запускает независимую задачу в фоне и сразу возвращает ID субагента. Продолжай свои независимые шаги. Запрашивай отчёты через wait_agent, когда они нужны. Разделяй области правок между исполнителями. Если пользователь указал модель, передавай её точный ID в model, а при необходимости ID профиля в profile.');
+  const modelProfiles = Object.values(config.profiles).map((provider) => {
+    const models = [...new Set([provider.model, ...(provider.models ?? [])].filter(Boolean))].slice(0, 8);
+    return `${provider.id} (${models.join(', ')})`;
+  });
+  if (modelProfiles.length) lines.push(`- Профили моделей для делегирования: ${modelProfiles.join('; ')}.`);
   if (context.mcpServers && Object.keys(context.mcpServers).length) {
     lines.push('- MCP-инструменты имеют имена вида mcp__<сервер>__<инструмент> и работают как обычные инструменты.');
   }
@@ -408,9 +434,6 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   const isNewSession = !input.sessionId;
   let session = input.sessionId ? store.getSession(input.sessionId) : undefined;
   if (input.sessionId && !session) throw new Error(`Сессия ${input.sessionId} не найдена.`);
-  if (session?.parentId && depth === 0) {
-    // Resuming a subagent session directly is allowed; treat it as a regular session for this run.
-  }
   const cwd = path.resolve(session?.cwd || input.cwd || process.cwd());
   const providerId = input.profileId || session?.provider || config.provider;
   const profile = getActiveProfile(config, providerId);
@@ -515,7 +538,97 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   let lastAssistant: ChatMessage | undefined;
   let errorText: string | undefined;
   let aborted = false;
-  const startedAt = Date.now();
+
+  const subagents = new Map<string, { activity: SubagentActivity; report: Promise<SubagentActivity>; collected: boolean; message?: ChatMessage }>();
+  const stopSubagents = new AbortController();
+  const subagentSignal = input.signal
+    ? AbortSignal.any([input.signal, stopSubagents.signal])
+    : stopSubagents.signal;
+
+  const spawnAgent: NonNullable<ToolContext['spawnAgent']> = ({ task, role, mode: requestedChildMode, title, model: requestedModel, profile: requestedProfile }) => {
+    subagentSignal.throwIfAborted();
+    const childModeId = role === 'explorer' || mode.permission === 'readonly' ? 'plan' : requestedChildMode || mode.id;
+    const childMode = getMode(context, childModeId, mode.id);
+    // Keep an explicitly named model even if the gateway has no local catalogue entry.
+    const knownProfiles = requestedModel
+      ? Object.values(config.profiles).filter((candidate) => candidate.model === requestedModel || candidate.models?.includes(requestedModel))
+      : [];
+    if (requestedProfile && !Object.hasOwn(config.profiles, requestedProfile)) {
+      throw new Error(`Профиль «${requestedProfile}» не настроен. Укажи ID из списка профилей.`);
+    }
+    const matchesParent = knownProfiles.some((candidate) => candidate.id === profile.id);
+    if (!requestedProfile && !matchesParent && knownProfiles.length > 1) {
+      throw new Error(`Модель «${requestedModel}» есть в нескольких профилях. Укажи profile: ${knownProfiles.map((candidate) => candidate.id).join(', ')}.`);
+    }
+    const childProfile = getActiveProfile(config, requestedProfile || (matchesParent ? profile.id : knownProfiles[0]?.id) || profile.id);
+    const childModel = requestedModel || (requestedProfile ? childProfile.model : model);
+    if (!childModel) throw new Error(`Для профиля «${childProfile.id}» не указана модель.`);
+
+    const activity: SubagentActivity = {
+      id: uid('agent_'),
+      title: title?.trim() ? truncate(title.trim(), 100) : deriveTitle(task),
+      profile: childProfile.id,
+      model: childModel,
+      status: 'running',
+    };
+    // A worker has private conversation state. Only its activity and report are
+    // written to the parent chat; it never creates a chat in the user's store.
+    const childStore = new CodesSkalStore(':memory:');
+    const report = runAgent({ ...runtime, store: childStore }, {
+      subagent: { id: activity.id, title: activity.title },
+      sessionTitle: activity.title,
+      cwd,
+      prompt: task,
+      mode: childMode.id,
+      profileId: childProfile.id,
+      model: childModel,
+      signal: subagentSignal,
+      emit: (event) => {
+        if (event.type === 'approval_required' || event.type === 'approval_resolved') emit(event);
+      },
+      approve: approveFn,
+      depth: depth + 1,
+      maxSteps: Math.min(maxSteps, Math.max(8, Math.ceil(maxSteps / 2))),
+    }).then<SubagentActivity, SubagentActivity>((result) => {
+      const status = result.aborted ? 'cancelled' : result.error ? 'failed' : 'done';
+      const content = result.aborted ? 'Субагент остановлен.' : result.error || result.finalText.trim() || 'Субагент завершил работу без итогового текста.';
+      return { ...activity, status, report: truncate(content, 14_000) };
+    }, (error) => ({
+      ...activity,
+      status: subagentSignal.aborted ? 'cancelled' : 'failed',
+      report: errorMessage(error),
+    })).then((completed) => {
+      const job = subagents.get(activity.id);
+      if (job) {
+        job.activity = completed;
+        if (job.message?.toolResult) {
+          job.message.toolResult = { ...job.message.toolResult, subagent: completed };
+          try {
+            store.updateSubagentActivity(job.message.id, completed);
+          } catch (error) {
+            emit({ type: 'notice', message: `Не удалось сохранить статус субагента: ${errorMessage(error)}`, level: 'warn' });
+          }
+          emit({ type: 'subagent_status', messageId: job.message.id, subagent: completed });
+        }
+      }
+      return completed;
+    }).finally(() => childStore.close());
+    subagents.set(activity.id, { activity, report, collected: false });
+    return activity;
+  };
+
+  const waitForAgents: NonNullable<ToolContext['waitForAgents']> = async (agentIds) => {
+    const jobs = agentIds
+      ? [...new Set(agentIds)].map((id) => {
+          const job = subagents.get(id);
+          if (!job) throw new Error(`Субагент ${id} не запущен в текущем ходе.`);
+          return job;
+        })
+      : [...subagents.values()].filter((job) => !job.collected);
+    const reports = await Promise.all(jobs.map((job) => job.report));
+    for (const job of jobs) job.collected = true;
+    return reports;
+  };
 
   const updateUsage = (stepUsage: Usage | undefined, req: { system: string; messages: ProviderMessage[] }, output: string) => {
     const actual: Usage = stepUsage && (stepUsage.inputTokens > 0 || stepUsage.outputTokens > 0)
@@ -531,7 +644,12 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     emit({ type: 'usage', usage: cumulativeUsage });
   };
 
-  const finish = (extra: Partial<RunAgentResult> = {}): RunAgentResult => {
+  const finish = async (extra: Partial<RunAgentResult> = {}): Promise<RunAgentResult> => {
+    // At cancellation, failure or the step limit, keep the turn open long enough
+    // for child runs to stop and release their pending approvals.
+    stopSubagents.abort();
+    await Promise.all([...subagents.values()].map((job) => job.report));
+    aborted ||= input.signal?.aborted === true;
     const finalSession = store.getSession(sessionId) ?? session!;
     void context.hookRunner?.('session.end', {
       sessionId,
@@ -556,6 +674,9 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   try {
     let compactionsThisRun = 0;
     let goalContinuations = 0;
+    let providerFailures = 0;
+    let outputContinuations = 0;
+    let continuationHint: string | undefined;
     for (let step = 0; step < maxSteps; step++) {
       if (input.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const stepModel = resolveMessageModel(profile, model, modelOverride);
@@ -657,6 +778,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         }
       }
       const allProviderMessages = trimProviderMessages(rawMessages, Math.max(14_000, Math.floor(budgetTokens * 3.6)));
+      if (continuationHint) allProviderMessages.push({ role: 'user', content: continuationHint });
       const providerRequest = {
         profile,
         model: stepModel,
@@ -704,7 +826,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         streamError = error;
       }
 
-      if (streamError && (isAbortError(streamError) || input.signal?.aborted)) {
+      if (input.signal?.aborted || (streamError && isAbortError(streamError))) {
         aborted = true;
         const partial = store.addMessage(sessionId, {
           id: messageId,
@@ -721,7 +843,27 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         return finish({ finalText: partial.content });
       }
       if (streamError) {
+        const retryDelay = providerRetryDelay(streamError, providerFailures);
+        if (retryDelay !== undefined) {
+          providerFailures++;
+          emit({ type: 'notice', message: `Временный сбой провайдера. Повторяю запрос (${providerFailures}/2).`, level: 'info' });
+          await delay(retryDelay, undefined, { signal: input.signal });
+          step--;
+          continue;
+        }
         throw streamError;
+      }
+      providerFailures = 0;
+      continuationHint = undefined;
+
+      const latestGoal = !toolCalls.length ? store.getSession(sessionId)?.meta.goal : undefined;
+      const continueGoal = latestGoal?.status === 'active' && goalContinuations < 3 && step < maxSteps - 1 && !input.signal?.aborted;
+      const outputTruncated = finishReason === 'length' || finishReason === 'max_tokens';
+      const continueOutput = outputTruncated && outputContinuations < 2 && step < maxSteps - 1;
+      // The parent has no more tool work in this response. Collect unclaimed reports
+      // before the final answer so they can be handled in an ordinary tool round.
+      if (!toolCalls.length && !continueGoal && !continueOutput && !input.signal?.aborted && step < maxSteps - 1 && [...subagents.values()].some((job) => !job.collected)) {
+        toolCalls.push({ id: uid('call_'), name: 'wait_agent', arguments: {} });
       }
 
       // Plugins can rewrite a final answer (style, redaction, formatting) before it is persisted and emitted.
@@ -745,21 +887,25 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       emit({ type: 'message_end', messageId, message: assistantMessage });
       updateUsage(stepUsage, providerRequest, text + reasoning + JSON.stringify(toolCalls));
 
-    if (!toolCalls.length) {
-      const latestGoal = store.getSession(sessionId)?.meta.goal;
-      if (latestGoal?.status === 'active' && goalContinuations < 3 && step < maxSteps - 1 && !input.signal?.aborted) {
-        goalContinuations++;
-        const continuation = store.addMessage(sessionId, {
-          role: 'user',
-          content: `[Продолжение цели ${goalContinuations}/3] Цель «${latestGoal.text}» ещё активна. Не останавливайся на промежуточном отчёте: проверь сделанное, продолжи следующие шаги и заверши цель. Когда она действительно достигнута — вызови update_goal(status:"done", note:"подтверждение"); если продолжать нельзя — update_goal(status:"blocked" или "paused", note:"причина").`,
-          meta: { goalContinuation: true },
-        });
-        newMessages.push(continuation);
-        emit({ type: 'notice', message: `Цель ещё активна — продолжаю работу (${goalContinuations}/3).`, level: 'info' });
-        continue;
+      if (!toolCalls.length) {
+        if (continueOutput) {
+          outputContinuations++;
+          continuationHint = 'Предыдущий ответ оборвался на лимите вывода. Продолжи текущую задачу с места обрыва. Для длинных правок используй несколько небольших полных вызовов инструментов.';
+          continue;
+        }
+        if (continueGoal) {
+          goalContinuations++;
+          const continuation = store.addMessage(sessionId, {
+            role: 'user',
+            content: `[Продолжение цели ${goalContinuations}/3] Цель «${latestGoal.text}» ещё активна. Не останавливайся на промежуточном отчёте: проверь сделанное, продолжи следующие шаги и заверши цель. Когда она действительно достигнута — вызови update_goal(status:"done", note:"подтверждение"); если продолжать нельзя — update_goal(status:"blocked" или "paused", note:"причина").`,
+            meta: { goalContinuation: true },
+          });
+          newMessages.push(continuation);
+          emit({ type: 'notice', message: `Цель ещё активна — продолжаю работу (${goalContinuations}/3).`, level: 'info' });
+          continue;
+        }
+        return finish({ finalText: text });
       }
-      return finish({ finalText: text });
-    }
 
       const toolCtx: ToolContext = {
         cwd,
@@ -776,62 +922,16 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         adapterFactory,
         extraTools,
         approvedTools,
+        spawnAgent,
+        waitForAgents,
       };
-
-      const spawnAgent = async (spawnInput: { task: string; role?: string; mode?: string; title?: string; model?: string }): Promise<{ sessionId: string; content: string }> => {
-        let childModeId = spawnInput.mode;
-        if (spawnInput.role === 'explorer' || mode.permission === 'readonly') {
-          childModeId = context.modes.find((m) => m.id === 'plan') ? 'plan' : mode.id;
-        } else if (!childModeId) {
-          childModeId = mode.id;
-        }
-        const childMode = getMode(context, childModeId, mode.id);
-        const child = store.createSession({
-          title: spawnInput.title?.trim() || `Субагент: ${deriveTitle(spawnInput.task)}`,
-          cwd,
-          provider: profile.id,
-          model,
-          mode: childMode.id,
-          parentId: sessionId,
-          meta: { agentName: spawnInput.role || 'subagent' },
-        });
-        emit({ type: 'session_created', session: child });
-        const forwarded = (event: AgentEvent) => {
-          if (event.type === 'approval_required' || event.type === 'approval_resolved' || event.type === 'session_created') {
-            emit(event);
-          }
-        };
-        const childResult = await runAgent(runtime, {
-          sessionId: child.id,
-          prompt: spawnInput.task,
-          mode: childMode.id,
-          profileId: profile.id,
-          model: spawnInput.model || model,
-          signal: input.signal,
-          emit: forwarded,
-          approve: approveFn,
-          depth: depth + 1,
-          maxSteps: Math.min(maxSteps, Math.max(8, Math.ceil(maxSteps / 2))),
-        });
-        if (childResult.error) {
-          return { sessionId: child.id, content: `Субагент завершился с ошибкой: ${childResult.error}` };
-        }
-        return {
-          sessionId: child.id,
-          content: truncate(
-            childResult.finalText?.trim() || (childResult.aborted ? 'Субагент остановлен пользователем.' : 'Субагент завершил работу без итогового текста.'),
-            14_000,
-          ),
-        };
-      };
-      toolCtx.spawnAgent = spawnAgent;
 
       const runSingleTool = async (call: ToolCall): Promise<{ call: ToolCall; result: ToolResult; message: ChatMessage }> => {
         const tool = [...getAvailableTools(toolCtx)].find((t) => t.name === call.name);
         let result: ToolResult;
         // tool.before hooks may rewrite arguments ({"args":{…}}) or block the call ({"block":true,"reason":"…"}).
         let blockedReason: string | undefined;
-        if (tool) {
+        if (tool && !call.argumentError) {
           const nextArgs: Record<string, unknown> = { ...(call.arguments ?? {}) };
           const beforeHooks = await runInterceptHooks(context, 'tool.before', { sessionId, cwd, tool: call.name, args: nextArgs, callId: call.id });
           for (const run of beforeHooks) {
@@ -844,9 +944,13 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
           }
           call.arguments = nextArgs;
         }
-        const needs = !!tool && !blockedReason && requiresApproval(tool, toolCtx) && !approvedTools.has(tool.name);
+        const needs = !!tool && !call.argumentError && !blockedReason && requiresApproval(tool, toolCtx) && !approvedTools.has(tool.name);
         emit({ type: 'tool_start', call, approvalRequired: needs });
-        if (!tool) {
+        if (call.argumentError) {
+          result = fail('Аргументы инструмента содержали неполный или некорректный JSON. Действие не выполнялось. Повтори корректный вызов с полным JSON-объектом. Длинное содержимое раздели на небольшие изменения.', {
+            summary: 'Некорректные или обрезанные аргументы',
+          });
+        } else if (!tool) {
           result = fail(
             `Инструмент «${call.name}» недоступен в режиме «${mode.name}». Доступны: ${getAvailableTools(toolCtx).map((t) => t.name).join(', ')}.`,
             { summary: `Инструмент недоступен: ${call.name}` },
@@ -865,11 +969,12 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
               risk: described.risk,
               cwd,
               createdAt: nowIso(),
+              subagent: input.subagent,
             };
             emit({ type: 'approval_required', request });
             let decision: ApprovalDecision = { approved: false };
             try {
-              decision = approveFn ? await approveFn(request) : { approved: false };
+              decision = await requestApproval(approveFn, request, input.signal);
             } catch {
               decision = { approved: false };
             }
@@ -892,7 +997,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
           }
         }
         // tool.after hooks may rewrite the output ({"output":"…"}) or append to it ({"append":"…"}).
-        if (tool && !blockedReason) {
+        if (tool && !blockedReason && !call.argumentError) {
           const afterHooks = await runInterceptHooks(context, 'tool.after', {
             sessionId, cwd, tool: call.name, args: call.arguments ?? {}, callId: call.id, ok: result.ok, output: result.output, summary: result.summary,
           });
@@ -901,6 +1006,8 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
             else if (typeof run.json?.append === 'string') result = { ...result, output: `${result.output}${result.output ? '\n' : ''}${run.json.append}` };
           }
         }
+        const subagentJob = result.subagent ? subagents.get(result.subagent.id) : undefined;
+        if (subagentJob) result = { ...result, subagent: subagentJob.activity };
         const toolMessage = store.addMessage(sessionId, {
           role: 'tool',
           content: result.output,
@@ -909,6 +1016,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
           toolResult: result,
           meta: { durationMs: result.durationMs },
         });
+        if (subagentJob) subagentJob.message = toolMessage;
         newMessages.push(toolMessage);
         emit({ type: 'tool_end', call, result, message: toolMessage });
         if (result.media?.length && input.signal?.aborted !== true) {
@@ -972,8 +1080,6 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     emit({ type: 'message_end', messageId: errorMessageRecord.id, message: errorMessageRecord });
     emit({ type: 'error', message, sessionId });
     return finish({ finalText: errorMessageRecord.content, error: message });
-  } finally {
-    void startedAt;
   }
 }
 

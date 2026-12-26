@@ -1,18 +1,19 @@
 {
-  "version": "0.9.4",
+  "version": "0.9.5",
   "channel": "global",
-  "publishedAt": "2026-12-26T15:27:57.454Z",
+  "publishedAt": "2026-12-26T17:38:27.202Z",
   "notes": [
-    "Новый стартовый экран с рабочей папкой, Git-веткой и быстрыми действиями.",
-    "Обновлённые чат, настройки, инспектор и маркетплейс. Все три темы получили общую систему оформления.",
-    "Исправлена раскладка на узких экранах. Инспектор доступен из верхней панели."
+    "Субагенты выполняют независимые задачи в фоне. Их статус и отчёты остаются в текущем чате.",
+    "Для каждого субагента можно указать модель и профиль провайдера. Выбранная модель видна в карточке.",
+    "Некорректный вызов инструмента отклоняется отдельно. Агент получает ошибку и может продолжить работу.",
+    "Временные сбои провайдера повторяются до двух раз. Обрезанные ответы можно продолжить следующим шагом."
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-Setup-0.9.4-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-Portable-0.9.4-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-0.9.4-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.4/CodesSkal-0.9.4-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.5/CodesSkal-Setup-0.9.5-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.5/CodesSkal-Portable-0.9.5-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.5/CodesSkal-0.9.5-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.5/CodesSkal-0.9.5-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.4",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.5",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

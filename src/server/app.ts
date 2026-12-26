@@ -35,7 +35,7 @@ import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.4';
+export const APP_VERSION = '0.9.5';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -712,21 +712,23 @@ export function createApp(options: CreateAppOptions = {}) {
     }, 15_000);
     const controller = new AbortController();
     const streamPending = new Set<string>();
-    const approve = (request: ApprovalRequest): Promise<ApprovalDecision> =>
+    const approve = (request: ApprovalRequest, signal = controller.signal): Promise<ApprovalDecision> =>
       new Promise((resolve) => {
-        const timer = setTimeout(() => {
+        if (closed || signal.aborted) {
+          resolve({ approved: false });
+          return;
+        }
+        const settle = (decision: ApprovalDecision) => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', onAbort);
           runtime.pendingApprovals.delete(request.id);
           streamPending.delete(request.id);
-          resolve({ approved: false });
-        }, 15 * 60_000);
-        runtime.pendingApprovals.set(request.id, {
-          request,
-          timer,
-          resolve: (decision) => {
-            streamPending.delete(request.id);
-            resolve(decision);
-          },
-        });
+          resolve(decision);
+        };
+        const onAbort = () => settle({ approved: false });
+        const timer = setTimeout(onAbort, 15 * 60_000);
+        signal.addEventListener('abort', onAbort, { once: true });
+        runtime.pendingApprovals.set(request.id, { request, timer, resolve: settle });
         streamPending.add(request.id);
       });
     res.on('close', () => {

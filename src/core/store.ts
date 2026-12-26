@@ -363,6 +363,12 @@ export class CodesSkalStore {
     return row ? rowToMessage(row) : undefined;
   }
 
+  updateSubagentActivity(messageId: string, activity: NonNullable<ToolResult['subagent']>): void {
+    this.db.prepare(`UPDATE messages SET meta = json_set(meta, '$.result.subagent', json(?))
+      WHERE id = ? AND json_extract(meta, '$.result.subagent.id') = ?`)
+      .run(JSON.stringify(activity), messageId, activity.id);
+  }
+
   deleteMessage(id: string): void {
     this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
   }
