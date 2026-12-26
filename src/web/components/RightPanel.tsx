@@ -23,7 +23,6 @@ import {
   GitFork,
   Info,
   Loader2,
-  PanelRightClose,
   Play,
   RefreshCw,
   Settings2,
@@ -99,9 +98,6 @@ export function RightPanel() {
               <span>{t(`panel.tabs.${id}`)}</span>
             </button>
           ))}
-          <button type="button" className="icon-btn right-close" onClick={close} aria-label={t('topbar.togglePanel')} title={t('topbar.togglePanel')}>
-            <PanelRightClose size={16} />
-          </button>
         </header>
         <div className={`right-body tab-${rightTab}`} role="tabpanel">
           {rightTab === 'overview' && <div className="rp-pane is-active"><OverviewTab /></div>}

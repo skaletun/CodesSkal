@@ -807,6 +807,21 @@ try {
     && (await subagentCard.getAttribute('data-subagent-status')) === 'running'
     && (await subagentCard.innerText()).includes('mock-coder-pro'));
   check('invalid tool JSON is shown on its own card and the parent keeps working', (await page.locator('.tool-card[data-tool="write_file"].is-failed').innerText()).includes('Некорректные или обрезанные аргументы'));
+  const subagentsButton = page.getByRole('button', { name: 'Субагенты', exact: true });
+  const subagentsPanel = page.locator('#subagents-popover');
+  await subagentsButton.click();
+  const runningSubagent = subagentsPanel.getByRole('button', { name: /Дочерняя проверка/ });
+  check('subagents button lists the running worker with its model and approval status', (await runningSubagent.innerText()).includes('mock-coder-pro · Ждёт подтверждения')
+    && (await subagentsButton.locator('.subagents-count').innerText()) === '1');
+  await runningSubagent.click();
+  check('the selected subagent exposes its task and current tool within the parent chat', page.url() === parentChat
+    && (await subagentsPanel.innerText()).includes('Проверка подтверждения субагента')
+    && (await subagentsPanel.locator('.subagent-step-tool').innerText()).includes('subagent-check.txt'));
+  await shot('33-subagent-inspection');
+  await page.keyboard.press('Escape');
+  await subagentsPanel.waitFor({ state: 'hidden' });
+  check('closing subagent inspection with Escape keeps the run and restores focus', await childApproval.isVisible()
+    && await subagentsButton.evaluate((button) => button === document.activeElement));
   await childApproval.locator('.btn-ghost').click();
   await page.locator('.msg-row-assistant .assistant-markdown', { hasText: 'Отчёт субагента получен.' }).waitFor();
   await page.locator('.composer .stop-btn').waitFor({ state: 'hidden' });
@@ -816,6 +831,22 @@ try {
     && (await subagentCard.getAttribute('data-subagent-status')) === 'done');
   const allSessions = await api('/api/sessions?includeChildren=1');
   check('subagent progress never creates an additional chat', allSessions.sessions.every((item) => item.parentId !== parentConversation.session.id));
+  await page.reload({ waitUntil: 'networkidle' });
+  await subagentsButton.click();
+  await subagentsPanel.getByRole('button', { name: /Дочерняя проверка/ }).click();
+  check('the completed worker retains its activity and report after reopening the chat', (await subagentsPanel.innerText()).includes('Дочерняя проверка завершена.')
+    && (await subagentsPanel.innerText()).includes('subagent-check.txt')
+    && (await subagentsPanel.getByRole('status').innerText()) === 'Готово');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload({ waitUntil: 'networkidle' });
+  await subagentsButton.click();
+  await subagentsPanel.getByRole('button', { name: /Дочерняя проверка/ }).click();
+  check('subagent inspector fits within the mobile viewport', await subagentsPanel.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.bottom <= window.innerHeight;
+  }));
+  await subagentsPanel.getByRole('button', { name: 'К списку субагентов' }).click();
+  check('returning from a worker shows the completed list', await subagentsPanel.getByRole('region', { name: 'Завершённые' }).isVisible());
 
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -841,7 +872,7 @@ try {
   await page.locator('.topbar-panel-toggle').click();
   await page.locator('.right-panel.is-open').waitFor();
   check('mobile inspector can be opened from the toolbar', (await page.locator('.topbar-panel-toggle').getAttribute('aria-expanded')) === 'true');
-  await page.locator('.right-close').click();
+  await page.locator('.topbar-panel-toggle').click();
   await page.locator('.right-panel.is-closed').waitFor({ state: 'attached' });
   check('mobile sidebar is off-canvas by default', await page.evaluate(() => getComputedStyle(document.querySelector('.sidebar')).transform !== 'none'));
   await page.locator('.topbar-sidebar-toggle').click();
@@ -867,7 +898,7 @@ try {
 
   await page.goto(`${base}/chat/${queueSessionId}`, { waitUntil: 'networkidle' });
   await page.locator('.chat-head').waitFor();
-  check('mobile chat toolbar keeps the workspace selector and inspector accessible', await page.locator('.topbar .workspace-btn, .topbar-panel-toggle').evaluateAll((buttons) => buttons.length === 2 && buttons.every((button) => {
+  check('mobile chat toolbar keeps the workspace selector, subagents and inspector accessible', await page.locator('.topbar .workspace-btn, .subagents-trigger, .topbar-panel-toggle').evaluateAll((buttons) => buttons.length === 3 && buttons.every((button) => {
     const bounds = button.getBoundingClientRect();
     return bounds.width >= 24 && bounds.left >= 0 && bounds.right <= window.innerWidth;
   })));
