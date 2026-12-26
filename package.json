@@ -1,6 +1,6 @@
 {
   "name": "codeskal",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -40,6 +40,12 @@
     "asar": false,
     "npmRebuild": false,
     "afterPack": "scripts/after-pack.cjs",
+    "publish": {
+      "provider": "generic",
+      "url": "https://github.com/skaletun/CodesSkal/releases/download/v${version}/",
+      "channel": "latest",
+      "useMultipleRangeRequest": false
+    },
     "directories": {
       "output": "release"
     },
@@ -73,6 +79,7 @@
     },
     "nsis": {
       "oneClick": false,
+      "differentialPackage": true,
       "perMachine": false,
       "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
@@ -150,6 +157,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "diff": "^9.0.0",
+    "electron-updater": "6.8.11",
     "express": "^5.3.0",
     "highlight.js": "^11.13.0",
     "lucide-react": "^1.96.0",

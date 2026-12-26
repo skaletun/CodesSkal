@@ -115,7 +115,10 @@ async function main(): Promise<void> {
   }
   const running = await startServer({ port: args.port, host: args.host, open: args.open });
   console.log(`\n  CodesSkal ${APP_VERSION} · студия запущена\n  ${running.url}\n  Данные: ${running.runtime.config ? running.runtime.store.file : ''}\n  Остановить: Ctrl+C\n`);
+  let closing = false;
   const shutdown = async () => {
+    if (closing) return;
+    closing = true;
     try {
       await running.close();
     } finally {
@@ -124,6 +127,22 @@ async function main(): Promise<void> {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  if (process.send && process.env.CODESKAL_DESKTOP === '1') {
+    process.on('message', (message) => {
+      const request = message as { type?: string; id?: string; channel?: string } | null;
+      if (request?.type !== 'install-desktop-update' ||
+          (request.channel !== 'global' && request.channel !== 'latest') || typeof request.id !== 'string') return;
+      const update = running.runtime.desktopUpdate;
+      const channel = running.runtime.reloadConfig().updates?.channel ?? 'global';
+      const status = channel !== request.channel ? 'channel-changed'
+        : update.stopping || update.pendingWrites || update.activeChats || running.runtime.pendingApprovals.size
+          ? 'busy' : 'accepted';
+      if (status === 'accepted') update.stopping = true;
+      process.send?.({ type: 'install-desktop-update-result', id: request.id, status }, () => {
+        if (status === 'accepted') void shutdown();
+      });
+    });
+  }
 }
 
 const invokedFile = process.argv[1] ? path.basename(process.argv[1]) : '';

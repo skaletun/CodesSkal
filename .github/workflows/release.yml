@@ -56,11 +56,14 @@ jobs:
           if-no-files-found: error
           path: |
             release/CodesSkal-Setup-*.exe
+            release/CodesSkal-Setup-*.exe.blockmap
             release/CodesSkal-Portable-*.exe
             release/CodesSkal-*-mac-*.dmg
             release/CodesSkal-*-mac-*.zip
             release/CodesSkal-*-linux-*.AppImage
             release/CodesSkal-*-linux-*.deb
+            release/latest.yml
+            release/latest-linux*.yml
 
   release:
     name: Publish GitHub Release

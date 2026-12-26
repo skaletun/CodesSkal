@@ -502,6 +502,9 @@ body.mkt-drawer-open .toasts { right: 582px; }
 .updates-meta code { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-2); }
 .updates-download-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .updates-download-actions .btn { height: 34px; border-radius: 3px; text-decoration: none; }
+.updates-native-progress { display: grid; gap: 8px; margin-top: 15px; color: var(--text-2); font-size: 0.81rem; }
+.updates-native-progress progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.updates-native-error { margin: 15px 0 0; color: var(--text-2); font-size: 0.81rem; }
 .updates-uptodate { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 16px 17px; border: 1px solid color-mix(in srgb, var(--green) 30%, var(--border)); border-radius: 3px; background: var(--green-bg); }
 .updates-uptodate-icon { flex: none; color: var(--green); margin-top: 1px; }
 .updates-uptodate > div { flex: 1; min-width: 180px; }

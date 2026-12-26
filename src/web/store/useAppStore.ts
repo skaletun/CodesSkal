@@ -34,6 +34,7 @@ import {
 } from '../lib/api';
 import { addUsage } from '../lib/usage';
 import { notifySystem } from '../lib/notifications';
+import { restoreDesktopUpdatePreferences } from '../lib/desktopUpdateStorage';
 
 export type ThemeName = 'obsidian' | 'paper' | 'midnight';
 export type AccentName = 'lime' | 'amber' | 'coral' | 'cobalt' | 'mint' | 'rose';
@@ -152,6 +153,7 @@ interface AppState {
   commandPaletteOpen: boolean;
   rightTab: RightTab;
   updateStatus: { loading: boolean; result?: UpdateCheckResult; error?: string };
+  desktopUpdate?: CodesSkalDesktopUpdateState;
 
   init(): Promise<void>;
   applyConfig(config: AppConfig, capabilities?: Capabilities | null): void;
@@ -243,10 +245,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   async init() {
     if (get().config && get().hydrated) return;
     try {
-      const [configRes, workspaces, sessionsRes] = await Promise.all([
+      const [configRes, workspaces, sessionsRes, restoredPrefs] = await Promise.all([
         getJson<ConfigResponse>('/api/config'),
         getJson<WorkspacesResponse>('/api/workspaces'),
         getJson<{ sessions: Session[] }>('/api/sessions'),
+        restoreDesktopUpdatePreferences(),
       ]);
       const config = configRes.config;
       const profile = config.profiles[config.provider] || Object.values(config.profiles)[0];
@@ -255,6 +258,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         capabilities: configRes.capabilities,
         workspaces,
         sessions: sessionsRes.sessions,
+        ...(restoredPrefs ? { prefs: loadPrefs() } : {}),
         selectedMode: config.agent.defaultMode || 'agent',
         selectedProfile: profile?.id || config.provider,
         selectedModel: profile?.model || '',
@@ -577,6 +581,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async sendMessage(prompt, attachments = []) {
     const state = get();
+    if (state.desktopUpdate?.phase === 'installing') return;
     if (state.streaming) {
       if (!prompt.trim() && attachments.length === 0) return;
       const queued: QueuedMessage = {
