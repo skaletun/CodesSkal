@@ -209,7 +209,7 @@ export function Sidebar() {
           <button type="button" className="brand-button" onClick={goNew} aria-label="CodesSkal — новая сессия">
             <Logo serif={prefs.wordmarkSerif} />
           </button>
-            <span className="version-chip" title="CodesSkal 0.9.11">0.9.11</span>
+            <span className="version-chip" title="CodesSkal 0.9.12">0.9.12</span>
         </div>
 
         <div className="sidebar-actions">

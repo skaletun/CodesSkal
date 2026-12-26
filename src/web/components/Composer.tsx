@@ -4,6 +4,7 @@ import {
   ArrowUp,
   AtSign,
   AudioLines,
+  BookOpenCheck,
   Brain,
   Check,
   ChevronDown,
@@ -260,6 +261,12 @@ export function Composer() {
     mentionRangeRef.current = null;
   };
 
+  const toggleDeepCheck = useCallback(() => {
+    setText((draft) => /^\/deepcheck(?:\s|$)/i.test(draft)
+      ? draft.replace(/^\/deepcheck\s*/i, '') : `/deepcheck ${draft}`);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
   const runCompact = async () => {
     if (!activeSessionId) {
       toast(locale === 'en' ? 'Nothing to compact yet.' : 'Пока нечего сжимать: сессия ещё не создана.', 'info');
@@ -286,8 +293,9 @@ export function Composer() {
     { name: 'settings', description: t('chat.cmdSettings'), icon: Settings2, builtin: true, run: () => navigate('/settings') },
     { name: 'clear', description: t('chat.cmdClear'), icon: Command, builtin: true, run: () => setText('') },
     { name: 'fast', description: locale === 'en' ? 'Toggle Fast mode' : 'Переключить быстрый режим', icon: Zap, builtin: true, run: toggleFastMode },
+    { name: 'deepcheck', description: locale === 'en' ? 'Research a topic and save a report' : 'Глубоко изучить тему и сохранить отчёт', icon: BookOpenCheck, builtin: true, run: toggleDeepCheck },
     { name: 'goal', description: locale === 'en' ? 'Set a long-running goal: /goal <objective>. The agent works until update_goal marks it done.' : 'Поставить цель надолго: /goal <цель>. Агент работает, пока update_goal не отметит её выполненной.', hint: '<цель>', icon: Target, builtin: true, run: () => { setText('/goal '); window.setTimeout(() => { textareaRef.current?.focus(); const len = 6; textareaRef.current?.setSelectionRange(len, len); }, 20); } },
-  ], [t, locale, activeSessionId, newSession, navigate, setMode, updatePrefs, toggleFastMode]);
+  ], [t, locale, activeSessionId, newSession, navigate, setMode, updatePrefs, toggleFastMode, toggleDeepCheck]);
 
   const customItems: SlashItem[] = useMemo(() => (context?.commands ?? []).map((cmd) => ({
     name: cmd.name,
@@ -317,6 +325,11 @@ export function Composer() {
     if (uploadingCount > 0 || compacting) return;
     const raw = text.trim();
     if (!raw && attachments.length === 0) return;
+    if (/^\/deepcheck$/i.test(raw) && !attachments.some((attachment) => attachment.kind === 'image' || /\.(?:pdf|txt|md|csv|json)$/i.test(attachment.name))) {
+      setText('/deepcheck ');
+      toast(locale === 'en' ? 'Enter a topic or attach a photo or document for DeepCheck.' : 'Укажите тему DeepCheck или прикрепите фото или документ.', 'info');
+      return;
+    }
     if (raw.toLowerCase() === '/fast' && attachments.length === 0) {
       setText('');
       toggleFastMode();
@@ -811,6 +824,11 @@ export function Composer() {
             />
             <button type="button" className="toolbar-btn attach-btn" onClick={() => fileInputRef.current?.click()} disabled={uploadingCount > 0} aria-label={t('chat.attach')} title={`${t('chat.attach')} — ${t('chat.attachHint')}`}>
               {uploadingCount > 0 ? <Loader2 size={17} className="spin" /> : <Paperclip size={17} />}
+            </button>
+            <button type="button" className="toolbar-btn deepcheck-trigger" aria-label="DeepCheck"
+              aria-pressed={/^\/deepcheck(?:\s|$)/i.test(text)} onClick={toggleDeepCheck}
+              title={locale === 'en' ? 'DeepCheck · Research and report' : 'DeepCheck · Исследование с отчётом'}>
+              <BookOpenCheck size={16} aria-hidden="true" />
             </button>
             <button
               ref={modelTriggerRef}

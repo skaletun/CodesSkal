@@ -16,6 +16,7 @@ import { gitReadTool, gitCommitTool } from './git-tools.js';
 import { listenAudioTool, watchVideoTool } from './media.js';
 import { computerUseTool } from './computer.js';
 import { webSearchTool } from './web-search.js';
+import { deepCheckTool } from './deep-check.js';
 import { createExtensionTool, installExtensionTool, refreshExtensionsTool, searchExtensionsTool } from './extensions.js';
 
 export const updatePlanTool: ToolDefinition = {
@@ -217,6 +218,7 @@ export const builtinTools: ToolDefinition[] = [
   gitCommitTool,
   fetchUrlTool,
   webSearchTool,
+  deepCheckTool,
   viewImageTool,
   listenAudioTool,
   watchVideoTool,

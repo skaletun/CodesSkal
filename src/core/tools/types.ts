@@ -1,12 +1,14 @@
 import type {
   AgentEvent,
   AppConfig,
+  Attachment,
   LoadedContext,
   ModeDefinition,
   ProviderAdapter,
   ProviderProfile,
   SubagentActivity,
   ToolResult,
+  Usage,
 } from '../types.js';
 import type { CodesSkalStore } from '../store.js';
 import type { MarketplaceService } from '../marketplace.js';
@@ -24,6 +26,9 @@ export interface ToolContext {
   model?: string;
   signal?: AbortSignal;
   emit?: (event: AgentEvent) => void;
+  progress?: (message: string) => void;
+  recordUsage?: (usage: Usage) => void;
+  attachments?: Attachment[];
   /** 0 = main agent, 1 = subagent; limits delegation depth. */
   depth: number;
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;

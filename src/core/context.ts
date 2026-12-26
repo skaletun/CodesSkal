@@ -40,7 +40,7 @@ export const BUILTIN_MODES: ModeDefinition[] = [
     builtin: true,
     source: 'builtin',
     icon: 'map',
-    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'web_search', 'git', 'update_plan', 'update_goal', 'load_skill', 'view_image', 'listen_audio', 'watch_video', 'spawn_agent', 'search_extensions'],
+    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'web_search', 'deep_check', 'git', 'update_plan', 'update_goal', 'load_skill', 'view_image', 'listen_audio', 'watch_video', 'spawn_agent', 'search_extensions'],
     systemPrompt: [
       'Ты — CodesSkal в режиме «План». Ты ничего не изменяешь: доступны только исследовательские инструменты.',
       'Изучи кодовую базу, выдели существующие паттерны и ограничения, затем составь конкретный план реализации.',
@@ -72,7 +72,7 @@ export const BUILTIN_MODES: ModeDefinition[] = [
     builtin: true,
     source: 'builtin',
     icon: 'message-circle',
-    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'web_search', 'git', 'load_skill', 'view_image', 'listen_audio', 'watch_video', 'search_extensions'],
+    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'web_search', 'deep_check', 'git', 'load_skill', 'view_image', 'listen_audio', 'watch_video', 'search_extensions'],
     systemPrompt: [
       'Ты — CodesSkal в режиме «Вопрос». Отвечай на вопросы о коде и технологиях, опираясь на факты из проекта.',
       'Если вопрос о проекте — сначала посмотри relevant файлы. Ничего не изменяй. Не составляй длинный план, если пользователь просит объяснение.',
@@ -87,7 +87,7 @@ export const BUILTIN_MODES: ModeDefinition[] = [
     builtin: true,
     source: 'builtin',
     icon: 'shield-check',
-    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'web_search', 'git', 'update_plan', 'update_goal', 'load_skill', 'view_image', 'spawn_agent', 'search_extensions'],
+    allowedTools: ['read_file', 'list_files', 'grep', 'fetch_url', 'web_search', 'deep_check', 'git', 'update_plan', 'update_goal', 'load_skill', 'view_image', 'spawn_agent', 'search_extensions'],
     systemPrompt: [
       'Ты — CodesSkal в режиме «Ревью». Проверь изменения или указанную область кода как внимательный senior-ревьюер.',
       'Сначала посмотри git status/diff (или последние коммиты), затем читай достаточно контекста вокруг изменений. Не правь файлы.',

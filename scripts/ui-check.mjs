@@ -1023,6 +1023,51 @@ try {
   check('chat creates and runs a new tool in the same session through standard approvals',
     extensionSession.messages.some((message) => message.toolName === 'mcp__format_title__format-title' && message.content === 'НОВЫЙ ИНСТРУМЕНТ'));
 
+  const researchSession = (await api('/api/sessions', 'POST', { cwd: workspace, title: 'Проверка DeepCheck' })).session;
+  await page.goto(base + '/chat/' + researchSession.id, { waitUntil: 'networkidle' });
+  const researchId = '653568be-b111-4da5-8fde-8a425a171dad';
+  const researchFile = path.join(home, 'artifacts', 'deepcheck', researchId, 'report.md');
+  fs.mkdirSync(path.dirname(researchFile), { recursive: true });
+  fs.writeFileSync(researchFile, '# DeepCheck\n\nПроверочный отчёт.');
+  let researchPrompt = '';
+  const researchRoute = async (route) => {
+    researchPrompt = route.request().postDataJSON().prompt;
+    const call = { id: 'check-research', name: 'deep_check', arguments: { topic: 'Проверка отчёта' } };
+    const result = { ok: true, output: 'Отчёт DeepCheck готов.', deepCheck: {
+      id: researchId, title: 'Проверка отчёта', pagesRead: 2, imagesReviewed: 1, partial: false,
+    } };
+    const message = running.runtime.store.addMessage(researchSession.id, {
+      role: 'tool', content: result.output, toolName: call.name, toolCallId: call.id, toolResult: result,
+    });
+    const events = [
+      { type: 'run_start', sessionId: researchSession.id, runId: 'research-ui-test' },
+      { type: 'tool_start', call, approvalRequired: false },
+      { type: 'tool_progress', callId: call.id, message: 'Читает источники' },
+      { type: 'tool_end', call, result, message },
+      { type: 'done', sessionId: researchSession.id, outcome: 'completed' },
+      { type: 'stream_end' },
+    ];
+    await route.fulfill({ contentType: 'text/event-stream', body: events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('') });
+  };
+  await page.route('**/api/chat/stream', researchRoute);
+  try {
+    await page.getByRole('button', { name: 'DeepCheck', exact: true }).click();
+    check('DeepCheck opens as a composer action', (await page.locator('.composer-input').inputValue()) === '/deepcheck ');
+    await page.locator('.composer-input').fill('/deepcheck Проверка отчёта');
+    await page.locator('.composer-input').press('Enter');
+    const download = page.getByRole('link', { name: 'Скачать отчёт', exact: true });
+    await download.waitFor();
+    const saved = await fetch(base + '/api/deepcheck/reports/' + researchId);
+    check('DeepCheck sends the research command and exposes the report download', researchPrompt === '/deepcheck Проверка отчёта'
+      && (await download.getAttribute('href')) === '/api/deepcheck/reports/' + researchId
+      && saved.ok && (await saved.text()).includes('Проверочный отчёт'));
+    await page.reload({ waitUntil: 'networkidle' });
+    check('DeepCheck report download stays available in session history', await download.isVisible());
+    await shot('34-deepcheck');
+  } finally {
+    await page.unroute('**/api/chat/stream', researchRoute);
+  }
+
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base, { waitUntil: 'networkidle' });

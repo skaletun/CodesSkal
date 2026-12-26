@@ -342,7 +342,7 @@ export function ChatPage() {
               })}
               {runningCards.map((item) => (
                 <div className="msg-row msg-row-tool" key={`live_${item.call.id}`}>
-                  <ToolCard toolName={item.call.name} args={item.call.arguments} status="running" live />
+                  <ToolCard toolName={item.call.name} args={item.call.arguments} status="running" progress={item.progress} live />
                 </div>
               ))}
               {isStreamingVisible && <StreamingMessage text={streamText} reasoning={streamReasoning} />}
