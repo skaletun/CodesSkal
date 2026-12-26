@@ -182,7 +182,6 @@ html[data-wordmark='sans'] .brand-skal.is-serif { font-family: var(--font-ui); f
 .right-tab { flex: 0 0 auto; height: 44px; padding: 0; gap: 5px; font-size: 0.73rem; font-weight: 600; }
 .right-tab.is-active { border-bottom-color: var(--accent); }
 .right-tab.is-active svg { color: var(--text-2); }
-.right-close { margin-left: auto; }
 .rp-section { padding: 18px 18px 19px; }
 .rp-section-head { margin-bottom: 12px; }
 .rp-section-head h3 { font-family: var(--font-ui); font-size: 0.74rem; font-weight: 660; letter-spacing: 0; text-transform: none; color: var(--text-2); }

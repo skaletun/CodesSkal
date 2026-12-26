@@ -20,6 +20,7 @@ import type {
   ProviderProfile,
   Session,
   SubagentActivity,
+  SubagentStep,
   ToolCall,
   ToolResult,
   Usage,
@@ -564,15 +565,49 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     const childModel = requestedModel || (requestedProfile ? childProfile.model : model);
     if (!childModel) throw new Error(`Для профиля «${childProfile.id}» не указана модель.`);
 
-    const activity: SubagentActivity = {
+    let activity: SubagentActivity = {
       id: uid('agent_'),
       title: title?.trim() ? truncate(title.trim(), 100) : deriveTitle(task),
       profile: childProfile.id,
       model: childModel,
       status: 'running',
+      task: truncate(task, 4_000),
     };
-    // A worker has private conversation state. Only its activity and report are
-    // written to the parent chat; it never creates a chat in the user's store.
+    const updateActivity = (next: SubagentActivity, persist = false) => {
+      activity = next;
+      const job = subagents.get(activity.id);
+      if (!job) return;
+      job.activity = next;
+      if (!job.message?.toolResult) return;
+      job.message.toolResult = { ...job.message.toolResult, subagent: next };
+      if (persist) {
+        try {
+          store.updateSubagentActivity(job.message.id, next);
+        } catch (error) {
+          emit({ type: 'notice', message: `Не удалось сохранить статус субагента: ${errorMessage(error)}`, level: 'warn' });
+        }
+      }
+      emit({ type: 'subagent_status', messageId: job.message.id, subagent: next });
+    };
+    const recordStep = (step: SubagentStep) => {
+      const steps = activity.steps ?? [];
+      updateActivity({
+        ...activity,
+        steps: steps.some((item) => item.id === step.id)
+          ? steps.map((item) => item.id === step.id ? step : item)
+          : [...steps, step].slice(-30),
+      });
+    };
+    const recordChild = (child: SubagentActivity) => {
+      const children = activity.children ?? [];
+      updateActivity({
+        ...activity,
+        children: children.some((item) => item.id === child.id)
+          ? children.map((item) => item.id === child.id ? child : item)
+          : [...children, child],
+      });
+    };
+    // Keep the worker's conversation private and relay its user-facing activity.
     const childStore = new CodesSkalStore(':memory:');
     const report = runAgent({ ...runtime, store: childStore }, {
       subagent: { id: activity.id, title: activity.title },
@@ -584,7 +619,35 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       model: childModel,
       signal: subagentSignal,
       emit: (event) => {
-        if (event.type === 'approval_required' || event.type === 'approval_resolved') emit(event);
+        switch (event.type) {
+          case 'approval_required':
+          case 'approval_resolved':
+            emit(event);
+            break;
+          case 'tool_start':
+          case 'tool_end': {
+            const { id, name, arguments: args } = event.call;
+            const target = [args.path, args.file, args.command, args.query, args.pattern, args.title]
+              .find((value): value is string => typeof value === 'string' && value.length > 0);
+            recordStep({
+              id,
+              kind: 'tool',
+              name,
+              target: target ? truncate(target, 240, '…') : undefined,
+              status: event.type === 'tool_start' ? 'running' : event.result.ok ? 'done' : 'failed',
+            });
+            if (event.type === 'tool_end' && event.result.subagent) recordChild(event.result.subagent);
+            break;
+          }
+          case 'message_end':
+            if (event.message.toolCalls?.length && event.message.content.trim()) {
+              recordStep({ id: event.messageId, kind: 'message', text: truncate(event.message.content, 1_200) });
+            }
+            break;
+          case 'subagent_status':
+            recordChild(event.subagent);
+            break;
+        }
       },
       approve: approveFn,
       depth: depth + 1,
@@ -598,19 +661,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       status: subagentSignal.aborted ? 'cancelled' : 'failed',
       report: errorMessage(error),
     })).then((completed) => {
-      const job = subagents.get(activity.id);
-      if (job) {
-        job.activity = completed;
-        if (job.message?.toolResult) {
-          job.message.toolResult = { ...job.message.toolResult, subagent: completed };
-          try {
-            store.updateSubagentActivity(job.message.id, completed);
-          } catch (error) {
-            emit({ type: 'notice', message: `Не удалось сохранить статус субагента: ${errorMessage(error)}`, level: 'warn' });
-          }
-          emit({ type: 'subagent_status', messageId: job.message.id, subagent: completed });
-        }
-      }
+      updateActivity(completed, true);
       return completed;
     }).finally(() => childStore.close());
     subagents.set(activity.id, { activity, report, collected: false });

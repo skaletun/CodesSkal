@@ -8,6 +8,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 import { ModeControl } from './ModeControl';
+import { SubagentsButton } from './SubagentsButton';
 import { WorkspacePicker } from './WorkspacePicker';
 
 export function Topbar() {
@@ -49,6 +50,7 @@ export function Topbar() {
           <span className="palette-trigger-label">{t('topbar.commandPalette')}</span>
           <kbd>Ctrl K</kbd>
         </button>
+        {isChat && <SubagentsButton key={location.pathname} />}
         {isChat && (
           <button
             type="button"

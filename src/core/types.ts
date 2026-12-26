@@ -65,8 +65,15 @@ export interface SubagentActivity {
   profile: string;
   model: string;
   status: 'running' | 'done' | 'failed' | 'cancelled';
+  task?: string;
+  steps?: SubagentStep[];
+  children?: SubagentActivity[];
   report?: string;
 }
+
+export type SubagentStep =
+  | { id: string; kind: 'tool'; name: string; target?: string; status: 'running' | 'done' | 'failed' }
+  | { id: string; kind: 'message'; text: string };
 
 export type MessageRole = 'user' | 'assistant' | 'tool';
 

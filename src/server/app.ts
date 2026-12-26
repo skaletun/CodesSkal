@@ -35,7 +35,7 @@ import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.5';
+export const APP_VERSION = '0.9.6';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {

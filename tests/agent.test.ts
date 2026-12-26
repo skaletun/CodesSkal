@@ -177,12 +177,17 @@ describe('agent loop', () => {
     const routed: Array<[string, string, string]> = [];
     const { factory } = createAdapterFactory(async function* (req) {
       if (req.system.includes('Активный режим: План')) {
-        childrenStarted++;
-        const last = req.messages.at(-1)?.content ?? '';
-        routed.push([last, req.profile.id, req.model]);
+        const task = req.messages.find((message) => message.role === 'user')?.content ?? '';
+        const parser = task.includes('parser');
+        if (!req.messages.some((message) => message.role === 'tool')) {
+          childrenStarted++;
+          routed.push([task, req.profile.id, req.model]);
+          yield { type: 'tool_call', call: { id: 'worker-tool', name: parser ? 'read_file' : 'list_files', arguments: { path: parser ? 'README.md' : '.' } } };
+          return;
+        }
         await parentWorked;
         childrenFinished++;
-        yield { type: 'text', delta: last.includes('parser') ? 'Исследование parser: src/parser.ts.' : 'Исследование cli: src/cli.ts.' };
+        yield { type: 'text', delta: parser ? 'Исследование parser: src/parser.ts.' : 'Исследование cli: src/cli.ts.' };
         return;
       }
 
@@ -218,10 +223,16 @@ describe('agent loop', () => {
       ]));
       expect(env.store.listSessions({ includeChildren: true }).map((session) => session.id)).toEqual([result.session.id]);
       expect(events.filter((event) => event.type === 'session_created')).toHaveLength(1);
+      const liveActivity = events.flatMap((event) => event.type === 'subagent_status' && event.subagent.status === 'running' ? [event.subagent] : []);
+      expect(liveActivity).toEqual(expect.arrayContaining([
+        expect.objectContaining({ model: 'mock-parser', steps: [expect.objectContaining({ name: 'read_file', target: 'README.md', status: 'running' })] }),
+        expect.objectContaining({ model: 'mock-cli-claude', steps: [expect.objectContaining({ name: 'list_files', target: '.', status: 'running' })] }),
+      ]));
+      expect(events.filter((event) => event.type === 'tool_start' && event.call.id === 'worker-tool')).toHaveLength(0);
       const cards = env.store.getMessages(result.session.id).flatMap((message) => message.toolResult?.subagent ?? []);
       expect(cards).toEqual(expect.arrayContaining([
-        expect.objectContaining({ model: 'mock-parser', status: 'done' }),
-        expect.objectContaining({ model: 'mock-cli-claude', status: 'done' }),
+        expect.objectContaining({ task: 'Изучи parser', model: 'mock-parser', status: 'done', steps: [expect.objectContaining({ name: 'read_file', status: 'done' })] }),
+        expect.objectContaining({ task: 'Изучи cli', model: 'mock-cli-claude', status: 'done', steps: [expect.objectContaining({ name: 'list_files', status: 'done' })] }),
       ]));
     } finally {
       clearTimeout(safetyTimer);
