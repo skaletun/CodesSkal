@@ -1,20 +1,18 @@
 {
-  "version": "0.9.0",
+  "version": "0.9.2",
   "channel": "global",
-  "publishedAt": "2026-12-24T15:43:18.819Z",
+  "publishedAt": "2026-12-26T14:24:38.219Z",
   "notes": [
-    "SkalDeep полностью переписан: новое ядро, студия и голосовой контур",
-    "Новая архитектура: протокол действий, рабочая память, журнал аудита без секретов, независимая проверка безопасности и результата",
-    "Умный ввод текста и клавиш, устойчивость к сбоям провайдера, таймауты и восстановление после ошибок",
-    "Обновлённая студия SkalDeep: живой экран, фазы активности, разговор, таймлайн, память, подтверждения голосом и кнопками",
-    "Всё лучшее из 0.8.3: исправленный оверлей без белой фигуры, голос без зависаний, озвучивание, перебивание и управление голосом"
+    "SkalDeep и его голосовой оверлей удалены.",
+    "ComputerUse остаётся доступен в обычном чате. Его настройки сохраняются при обновлении.",
+    "Распознавание речи в аудиофайлах и анализ медиа доступны по-прежнему."
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Setup-0.9.0-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-Portable-0.9.0-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.9.0-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/latest/download/CodesSkal-0.9.0-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.2/CodesSkal-Setup-0.9.2-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.2/CodesSkal-Portable-0.9.2-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.2/CodesSkal-0.9.2-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.2/CodesSkal-0.9.2-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.0",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.2",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

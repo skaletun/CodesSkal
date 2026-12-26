@@ -52,9 +52,6 @@ html[data-wordmark='sans'] .brand-skal.is-serif { font-family: var(--font-ui); f
 .sidebar-link.is-active { background: var(--surface-hover); color: var(--text); font-weight: 650; }
 .sidebar-link.is-active::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; background: var(--accent); }
 .sidebar-link.is-active > svg { color: var(--accent-text); }
-.sidebar-link-deep .deep-icon { width: 16px; height: 16px; border-radius: 0; background: transparent; color: inherit; margin-left: 0; }
-.sidebar-link-deep.is-active .deep-icon { background: transparent; color: inherit; }
-.sidebar-link-deep.is-active > .deep-icon { color: var(--accent-text); }
 .live-badge { border-radius: 2px; font-family: var(--font-mono); font-size: 0.56rem; letter-spacing: 0.04em; }
 
 /* -------------------------------- Topbar --------------------------------- */
@@ -331,9 +328,6 @@ html[data-wordmark='sans'] .brand-skal.is-serif { font-family: var(--font-ui); f
 .git-files-head, .git-diff-title, .provider-list-name em, .slash-item-badge { letter-spacing: 0; text-transform: none; }
 .model-discovery-result { border-radius: 3px; }
 
-/* -------------------------------- SkalDeep ------------------------------- */
-[data-theme='paper'] .deep-screen.is-empty { background: #202226; }
-.setup-banner.deep-setup { border-radius: 3px; }
 
 /* ------------------------------- Marketplace ----------------------------- */
 .mkt-page { background: var(--canvas); }

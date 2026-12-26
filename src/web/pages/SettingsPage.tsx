@@ -5,16 +5,16 @@ import { useI18n } from '../lib/i18n';
 import { AppearanceSettings } from './settings/AppearanceSettings';
 import { ProvidersSettings } from './settings/ProvidersSettings';
 import { AgentSettings } from './settings/AgentSettings';
-import { MediaSettings, SkalDeepSettings } from './settings/RuntimeSettings';
+import { MediaSettings, ComputerUseSettings } from './settings/RuntimeSettings';
 import { McpSettings } from './settings/McpSettings';
 import { PluginsSettings } from './settings/PluginsSettings';
 import { DataSettings, ShortcutsSettings } from './settings/SystemSettings';
 import { UpdatesSettings } from './settings/UpdatesSettings';
 import { NotificationsSettings } from './settings/NotificationsSettings';
 
-type SectionId = 'appearance' | 'providers' | 'agent' | 'skaldeep' | 'media' | 'mcp' | 'plugins' | 'shortcuts' | 'updates' | 'notifications' | 'data';
+type SectionId = 'appearance' | 'providers' | 'agent' | 'computer' | 'media' | 'mcp' | 'plugins' | 'shortcuts' | 'updates' | 'notifications' | 'data';
 
-const SECTIONS: SectionId[] = ['appearance', 'providers', 'agent', 'skaldeep', 'media', 'mcp', 'plugins', 'shortcuts', 'updates', 'notifications', 'data'];
+const SECTIONS: SectionId[] = ['appearance', 'providers', 'agent', 'computer', 'media', 'mcp', 'plugins', 'shortcuts', 'updates', 'notifications', 'data'];
 
 export function SettingsPage() {
   const { section: sectionParam } = useParams<{ section?: string }>();
@@ -53,7 +53,7 @@ export function SettingsPage() {
           {section === 'appearance' && <AppearanceSettings />}
           {section === 'providers' && <ProvidersSettings />}
           {section === 'agent' && <AgentSettings />}
-          {section === 'skaldeep' && <SkalDeepSettings />}
+          {section === 'computer' && <ComputerUseSettings />}
           {section === 'media' && <MediaSettings />}
           {section === 'mcp' && <McpSettings />}
           {section === 'plugins' && <PluginsSettings />}

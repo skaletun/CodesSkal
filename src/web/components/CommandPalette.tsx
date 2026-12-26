@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  AudioWaveform,
   Command,
   FileCode2,
   GitFork,
@@ -76,11 +75,6 @@ export function CommandPalette() {
       id: 'action:new', group: gActions, label: t('palette.newSession'), hint: 'Ctrl N', icon: Plus,
       keywords: 'new session новая сессия создать',
       run: () => { newSession(); navigate('/'); close(); },
-    });
-    all.push({
-      id: 'action:skaldeep', group: gActions, label: t('palette.openSkalDeep'), hint: 'SkalDeep', icon: AudioWaveform,
-      keywords: 'computer use компьютер skaldeep',
-      run: () => { navigate('/skaldeep'); close(); },
     });
     all.push({
       id: 'action:marketplace', group: gActions, label: t('nav.marketplace'), hint: 'MCP · Skills · Plugins', icon: Store,

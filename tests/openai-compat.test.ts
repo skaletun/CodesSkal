@@ -11,7 +11,7 @@ import { ComputerController } from '../src/core/computer.js';
 import { computerUseTool, normalizeComputerToolAction, setComputerUseControllerFactory, type ComputerUseControllerLike } from '../src/core/tools/computer.js';
 import { builtinTools } from '../src/core/tools/index.js';
 import { defaultConfig } from '../src/core/config.js';
-import type { ProviderAdapter, ProviderDelta, ProviderProfile, ProviderRequest, SkalDeepAction, ToolResult } from '../src/core/types.js';
+import type { ProviderAdapter, ProviderDelta, ProviderProfile, ProviderRequest, ComputerAction, ToolResult } from '../src/core/types.js';
 import type { ToolContext } from '../src/core/tools/types.js';
 
 interface Captured { body: Record<string, unknown>; url: string; headers: http.IncomingHttpHeaders }
@@ -195,11 +195,11 @@ describe('OpenAI-compatible automatic request adaptation', () => {
 
 describe('ComputerUse tool for ordinary sessions', () => {
   class FakeToolComputer implements ComputerUseControllerLike {
-    executed: SkalDeepAction[] = [];
+    executed: ComputerAction[] = [];
     failOn?: string;
     configure(): void {}
     async screenInfo() { return { width: 1920, height: 1080 }; }
-    async execute(action: SkalDeepAction) {
+    async execute(action: ComputerAction) {
       if (this.failOn === action.type) throw new Error('synthetic failure');
       this.executed.push(action);
     }
@@ -212,7 +212,7 @@ describe('ComputerUse tool for ordinary sessions', () => {
     const config = defaultConfig();
     return { cwd: os.tmpdir(), config, mode: { id: 'agent', name: 'Agent', description: '', permission: 'ask', systemPrompt: '' }, profile: config.profiles.deepseek!, depth: 0 } as unknown as ToolContext;
   }
-  it('normalises Claude/UI-TARS style action aliases into SkalDeep actions', () => {
+  it('normalises Claude/UI-TARS style action aliases into ComputerUse actions', () => {
     expect(builtinTools.some((tool) => tool.name === 'computer_use' && tool.title === 'ComputerUse')).toBe(true);
     expect(normalizeComputerToolAction({ type: 'left_click', x: '500', y: 250 })).toMatchObject({ type: 'click', x: 500, y: 250 });
     expect(normalizeComputerToolAction({ action: 'input', text: 'Привет' })).toEqual({ type: 'type', text: 'Привет' });

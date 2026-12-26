@@ -1,4 +1,4 @@
-import type { SkalDeepAction } from './types.js';
+import type { ComputerAction } from './types.js';
 import type { AppConfig } from './types.js';
 import { errorMessage, sleep } from './util.js';
 
@@ -48,21 +48,6 @@ export class ComputerController {
    * Foreground window title, when the OS exposes it. Helps the planner stay oriented after a
    * step changed focus. Never includes window contents; failures are silently ignored.
    */
-  async activeWindowTitle(): Promise<string | undefined> {
-    try {
-      const nut = await loadNut();
-      const getter = (nut as unknown as { getActiveWindow?: () => Promise<{ title?: unknown }> }).getActiveWindow;
-      if (!getter) return undefined;
-      const win = await getter.call(nut);
-      const title = await Promise.resolve(win?.title);
-      const value = typeof title === 'string' ? title.trim() : '';
-      return value ? value.slice(0, 140) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  /** Capture the primary display and encode it as a compact JPEG plus a data URL for the UI. */
   async capture(options: { maxWidth?: number; quality?: number } = {}): Promise<ScreenCapture> {
     const nut = await loadNut();
     const sharp = (await import('sharp')).default;
@@ -196,7 +181,7 @@ export class ComputerController {
    * Execute one action. Coordinates x/y/toX/toY are normalized to 0..1000 of the screen,
    * making them independent of screenshot downscaling.
    */
-  async execute(action: SkalDeepAction, options: { signal?: AbortSignal; screen?: { width: number; height: number } } = {}): Promise<void> {
+  async execute(action: ComputerAction, options: { signal?: AbortSignal; screen?: { width: number; height: number } } = {}): Promise<void> {
     const nut = await loadNut();
     nut.keyboard.config.autoDelayMs = 8;
     nut.mouse.config.autoDelayMs = 0;
@@ -281,29 +266,9 @@ export class ComputerController {
         await sleep(Math.min(10_000, Math.max(50, Math.round(Number(action.amount) || 500))), options.signal);
         break;
       }
-      case 'say':
-      case 'finish':
-        break;
       default:
-        throw new Error(`Неизвестное действие SkalDeep: ${String(type)}`);
+        throw new Error(`Неизвестное действие ComputerUse: ${String(type)}`);
     }
-  }
-
-  async executeAll(actions: SkalDeepAction[], options: { signal?: AbortSignal; screen?: { width: number; height: number }; stepDelayMs?: number } = {}): Promise<SkalDeepAction[]> {
-    const executed: SkalDeepAction[] = [];
-    for (const action of actions) {
-      if (options.signal?.aborted) break;
-      try {
-        await this.execute(action, options);
-        executed.push(action);
-      } catch (error) {
-        if ((error as Error).name === 'AbortError') break;
-        executed.push(action);
-        throw new Error(`${errorMessage(error)} (действие: ${JSON.stringify(action)})`);
-      }
-      if (options.stepDelayMs && action.type !== 'wait') await sleep(options.stepDelayMs, options.signal).catch(() => undefined);
-    }
-    return executed;
   }
 }
 

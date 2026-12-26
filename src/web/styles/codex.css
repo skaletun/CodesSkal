@@ -47,9 +47,8 @@
 .sidebar-link:hover { background: var(--surface); color: var(--text); }
 .sidebar-link.is-active { background: var(--surface-hover); color: var(--text); font-weight: 620; }
 .sidebar-link.is-active::before { display: none; }
-.sidebar-link > svg, .sidebar-link-deep .deep-icon { color: var(--text-3); }
-.sidebar-link.is-active > svg, .sidebar-link-deep.is-active > .deep-icon { color: var(--text); }
-.sidebar-link-deep .deep-icon { width: 16px; height: 16px; border-radius: 0; background: transparent; margin-left: 0; }
+.sidebar-link > svg { color: var(--text-3); }
+.sidebar-link.is-active > svg { color: var(--text); }
 .sidebar-update-badge { border-radius: 6px; font-family: var(--font-ui); font-size: 0.61rem; font-weight: 650; padding: 1px 6px; background: var(--accent-soft); color: var(--accent-text); }
 
 /* ------------------------------- Topbar ---------------------------------- */
@@ -406,7 +405,6 @@
   .palette-trigger-label { display: none; }
 }
 
-/* ------------------------------ SkalDeep studio ------------------------- */
 @media (max-width: 1180px) {
 }
 @media (max-width: 1020px) {

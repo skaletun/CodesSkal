@@ -977,7 +977,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   }
 }
 
-/** Convenience helper used by media/SkalDeep modules that just need a text completion. */
+/** Convenience helper used by media modules that just need a text completion. */
 export async function quickCompletion(
   runtime: Pick<AgentRuntime, 'config' | 'adapterFactory'>,
   params: {
@@ -989,7 +989,7 @@ export async function quickCompletion(
     maxTokens?: number;
     temperature?: number | null;
     signal?: AbortSignal;
-    purpose?: 'chat' | 'vision' | 'audio' | 'computer' | 'title' | 'compact';
+    purpose?: 'chat' | 'vision' | 'audio' | 'title' | 'compact';
   },
 ): Promise<{ text: string; reasoning: string; toolCalls: ToolCall[]; usage?: Usage }> {
   const adapter = (runtime.adapterFactory ?? createAdapter)(params.profile);

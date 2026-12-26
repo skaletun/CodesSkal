@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ImagePart, SkalDeepAction, SkalDeepMode } from '../types.js';
+import type { ImagePart, ComputerAction, ComputerUseMode } from '../types.js';
 import { artifactsDir } from '../config.js';
 import { ComputerController } from '../computer.js';
 import { errorMessage, sleep } from '../util.js';
@@ -15,11 +15,11 @@ function asNumber(value: unknown): number | undefined {
 }
 
 /** Lenient normalisation of one tool action (models often use Claude/UI-TARS aliases). */
-export function normalizeComputerToolAction(raw: unknown): SkalDeepAction | undefined {
+export function normalizeComputerToolAction(raw: unknown): ComputerAction | undefined {
   if (typeof raw === 'string') {
     const type = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
     if (type === 'screenshot' || type === 'observe' || type === 'look') return { type: 'move', x: -1, y: -1 };
-    if ((ACTION_TYPES as readonly string[]).includes(type)) return { type: type as SkalDeepAction['type'] };
+    if ((ACTION_TYPES as readonly string[]).includes(type)) return { type: type as ComputerAction['type'] };
     return undefined;
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -40,7 +40,7 @@ export function normalizeComputerToolAction(raw: unknown): SkalDeepAction | unde
   if (type === 'observe' || type === 'look' || type === 'screenshot' || type === 'screenshot_after') return { type: 'move', x: -1, y: -1 };
   if (!(ACTION_TYPES as readonly string[]).includes(type)) return undefined;
   if (type === 'scroll' && rawType === 'scroll_down') { /* default direction down */ }
-  const action: SkalDeepAction = { type: type as SkalDeepAction['type'] };
+  const action: ComputerAction = { type: type as ComputerAction['type'] };
   const x = asNumber(a.x ?? a.left ?? a.startX ?? a.start_x);
   const y = asNumber(a.y ?? a.top ?? a.startY ?? a.start_y);
   if (x !== undefined) action.x = x;
@@ -49,7 +49,7 @@ export function normalizeComputerToolAction(raw: unknown): SkalDeepAction | unde
   const toY = asNumber(a.toY ?? a.to_y ?? a.endY ?? a.end_y ?? a.y2);
   if (toX !== undefined) action.toX = toX;
   if (toY !== undefined) action.toY = toY;
-  if (typeof a.button === 'string' && ['left', 'right', 'middle'].includes(a.button.toLowerCase())) action.button = a.button.toLowerCase() as SkalDeepAction['button'];
+  if (typeof a.button === 'string' && ['left', 'right', 'middle'].includes(a.button.toLowerCase())) action.button = a.button.toLowerCase() as ComputerAction['button'];
   if (typeof a.text === 'string') action.text = a.text;
   else if (typeof a.content === 'string') action.text = a.content;
   else if (typeof a.value === 'string') action.text = a.value;
@@ -61,11 +61,11 @@ export function normalizeComputerToolAction(raw: unknown): SkalDeepAction | unde
   else if (typeof rawKeys === 'string' && rawKeys.trim()) action.keys = rawKeys.split(/\s*\+\s*|\s+/).filter(Boolean);
   if (action.type === 'hotkey' && !action.keys?.length && action.key) action.keys = [action.key];
   if (action.type === 'hotkey' && action.key && action.keys?.length) delete action.key;
-  if (typeof a.direction === 'string' && ['up', 'down', 'left', 'right'].includes(a.direction.toLowerCase())) action.direction = a.direction.toLowerCase() as SkalDeepAction['direction'];
+  if (typeof a.direction === 'string' && ['up', 'down', 'left', 'right'].includes(a.direction.toLowerCase())) action.direction = a.direction.toLowerCase() as ComputerAction['direction'];
   const amount = asNumber(a.amount ?? a.count ?? a.steps ?? a.clicks);
   if (amount !== undefined) action.amount = amount;
   if (typeof a.summary === 'string') action.summary = a.summary;
-  if (typeof a.risk === 'string' && ['low', 'medium', 'high'].includes(a.risk.toLowerCase())) action.risk = a.risk.toLowerCase() as SkalDeepAction['risk'];
+  if (typeof a.risk === 'string' && ['low', 'medium', 'high'].includes(a.risk.toLowerCase())) action.risk = a.risk.toLowerCase() as ComputerAction['risk'];
   if (typeof a.reason === 'string') action.reason = a.reason;
   if (action.type === 'scroll' && !action.direction) action.direction = action.amount !== undefined && action.amount < 0 ? 'up' : 'down';
   if (action.type === 'type' && !action.text) return undefined;
@@ -73,7 +73,7 @@ export function normalizeComputerToolAction(raw: unknown): SkalDeepAction | unde
   return action;
 }
 
-function describeAction(action: SkalDeepAction): string {
+function describeAction(action: ComputerAction): string {
   if (action.type === 'type') return `type «${(action.text ?? '').slice(0, 70)}${(action.text ?? '').length > 70 ? '…' : ''}»`;
   if (action.type === 'key') return `key ${action.key ?? ''}`;
   if (action.type === 'hotkey') return `hotkey ${(action.keys ?? []).join('+')}`;
@@ -84,9 +84,9 @@ function describeAction(action: SkalDeepAction): string {
   return action.type;
 }
 
-function actionsFromArgs(args: Record<string, unknown>): { actions: SkalDeepAction[]; observeOnly: boolean; invalid: number } {
+function actionsFromArgs(args: Record<string, unknown>): { actions: ComputerAction[]; observeOnly: boolean; invalid: number } {
   const rawList: unknown[] = Array.isArray(args.actions) ? args.actions : args.action !== undefined ? [args.action] : [];
-  const actions: SkalDeepAction[] = [];
+  const actions: ComputerAction[] = [];
   let invalid = 0;
   let observeOnly = rawList.length === 0;
   for (const raw of rawList.slice(0, 16)) {
@@ -98,12 +98,12 @@ function actionsFromArgs(args: Record<string, unknown>): { actions: SkalDeepActi
   return { actions, observeOnly: observeOnly && actions.length === 0, invalid };
 }
 
-const MODES: readonly SkalDeepMode[] = ['act', 'dry-run', 'guide'];
+const MODES: readonly ComputerUseMode[] = ['act', 'dry-run', 'guide'];
 
 export interface ComputerUseControllerLike {
   configure(config: ToolContext['config']['computer']): void;
   screenInfo(): Promise<{ width: number; height: number }>;
-  execute(action: SkalDeepAction, options?: { signal?: AbortSignal; screen?: { width: number; height: number } }): Promise<void>;
+  execute(action: ComputerAction, options?: { signal?: AbortSignal; screen?: { width: number; height: number } }): Promise<void>;
   capture(options?: { maxWidth?: number; quality?: number }): Promise<{ dataUrl: string; base64: string; jpeg: Buffer; screenWidth: number; screenHeight: number; width: number; height: number; capturedAt: string }>;
 }
 
@@ -117,12 +117,12 @@ export function setComputerUseControllerFactory(factory: () => ComputerUseContro
  * ComputerUse: fast vision-driven desktop control for ordinary CodesSkal sessions.
  * One call can run a short batch of mouse/keyboard actions and returns a fresh screenshot as
  * attached media for the next model turn, so the normal agent loop can see → act → verify
- * without entering SkalDeep's autonomous loop. Coordinates are normalised 0..1000 like SkalDeep.
+ * in a regular session. Coordinates are normalised to 0..1000.
  */
 export const computerUseTool: ToolDefinition = {
   name: 'computer_use',
   title: 'ComputerUse',
-  description: 'ComputerUse — реально управляет компьютером вне SkalDeep: снимок экрана, движение/клики мыши, перетаскивание, прокрутка, ввод текста и клавиши в любых приложениях. Один вызов может выполнить до 16 действий подряд, затем возвращает свежий скриншот (изображение придёт следующим сообщением) для проверки результата. Координаты x/y/toX/toY нормализованы 0..1000 по экрану: (0,0) — левый верхний угол, (500,500) — центр, (1000,1000) — правый нижний. Без actions просто делает снимок экрана. Используй для GUI-задач: открыть приложение, нажать кнопку, заполнить поле, посмотреть что на экране. Рискованные действия (отправка, оплата, удаление) в режиме Agent требуют подтверждения пользователя; в режиме Превью (dry-run) инструмент только показывает план без ввода; в режиме Подсказка (guide) возвращает скриншот и координаты цели.',
+  description: 'ComputerUse — реально управляет компьютером в обычной сессии: снимок экрана, движение/клики мыши, перетаскивание, прокрутка, ввод текста и клавиши в любых приложениях. Один вызов может выполнить до 16 действий подряд, затем возвращает свежий скриншот (изображение придёт следующим сообщением) для проверки результата. Координаты x/y/toX/toY нормализованы 0..1000 по экрану: (0,0) — левый верхний угол, (500,500) — центр, (1000,1000) — правый нижний. Без actions просто делает снимок экрана. Используй для GUI-задач: открыть приложение, нажать кнопку, заполнить поле, посмотреть что на экране. Рискованные действия (отправка, оплата, удаление) в режиме Agent требуют подтверждения пользователя; в режиме Превью (dry-run) инструмент только показывает план без ввода; в режиме Подсказка (guide) возвращает скриншот и координаты цели.',
   parameters: {
     type: 'object',
     properties: {
@@ -177,7 +177,7 @@ export const computerUseTool: ToolDefinition = {
     const { actions, invalid } = actionsFromArgs(args);
     if (invalid > 0 && actions.length === 0) return fail('ComputerUse: не удалось разобрать действия. Укажи type (click, type, key, hotkey, scroll, drag, move, wait) и нужные поля.');
     const config = ctx.config.computer;
-    const mode = MODES.includes(String(args.mode) as SkalDeepMode) ? String(args.mode) as SkalDeepMode : (config.mode ?? 'act');
+    const mode = MODES.includes(String(args.mode) as ComputerUseMode) ? String(args.mode) as ComputerUseMode : (config.mode ?? 'act');
     const controller = controllerFactory();
     controller.configure(config);
     let screen: { width: number; height: number };
@@ -192,7 +192,7 @@ export const computerUseTool: ToolDefinition = {
       return space === 'pixels' ? Math.max(0, Math.min(1000, (value / Math.max(1, limit)) * 1000)) : Math.max(0, Math.min(1000, value));
     };
     const prepared = actions.map((action) => {
-      const next: SkalDeepAction = { ...action };
+      const next: ComputerAction = { ...action };
       if (next.x !== undefined) next.x = toNormalized(next.x, screen.width);
       if (next.y !== undefined) next.y = toNormalized(next.y, screen.height);
       if (next.toX !== undefined) next.toX = toNormalized(next.toX, screen.width);
@@ -201,7 +201,7 @@ export const computerUseTool: ToolDefinition = {
       if (next.type === 'key' && !next.key) next.key = '';
       return next;
     });
-    const executed: SkalDeepAction[] = [];
+    const executed: ComputerAction[] = [];
     let actionError = '';
     const started = Date.now();
     if (mode === 'act') {
@@ -238,7 +238,7 @@ export const computerUseTool: ToolDefinition = {
         if (!ctx.signal?.aborted) captureError = errorMessage(error);
       }
     }
-    const modeRu: Record<SkalDeepMode, string> = { act: 'Действие', 'dry-run': 'Превью (без ввода)', guide: 'Подсказка (без ввода)' };
+    const modeRu: Record<ComputerUseMode, string> = { act: 'Действие', 'dry-run': 'Превью (без ввода)', guide: 'Подсказка (без ввода)' };
     const lines: string[] = [];
     if (prepared.length === 0) {
       lines.push(`ComputerUse: снимок экрана ${screen.width}×${screen.height}.`);

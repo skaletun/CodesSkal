@@ -1,7 +1,7 @@
 {
   "name": "CodesSkal",
   "short_name": "CodesSkal",
-  "description": "Локальный ИИ-агент для разработки: чат, инструменты, диффы, SkalDeep и понимание медиа.",
+  "description": "Локальный ИИ-агент для разработки: чат, инструменты, диффы и понимание медиа.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f110f",

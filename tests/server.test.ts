@@ -83,7 +83,7 @@ describe('HTTP server', () => {
     cleanups.push(server.close);
     const health = await request<{ ok: boolean; name: string; version: string }>(server, '/api/health');
     expect(health.status).toBe(200);
-    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.9.0' });
+    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.9.2' });
 
     const config = await request<{ config: { provider: string; agent: { maxSteps: number } }; capabilities: { media: { available: boolean }; profiles: Array<{ id: string; ready: boolean }> } }>(server, '/api/config');
     expect(config.status).toBe(200);
@@ -266,7 +266,28 @@ describe('HTTP server', () => {
     expect(empty.status).toBe(400);
   });
 
-  it('exposes git, console, modes, plugins and SkalDeep endpoints', async () => {
+  it('loads legacy desktop settings and retains only ComputerUse options', async () => {
+    const server = await createServer(() => []);
+    cleanups.push(server.close);
+    const configFile = path.join(server.env.home, 'config.json');
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    const computer = { mouseSpeed: 'fast', stepDelayMs: 120, mode: 'dry-run' };
+    config.computer = { ...computer, continuous: true, voiceAutoSpeak: true, maxSteps: 42 };
+    fs.writeFileSync(configFile, JSON.stringify(config));
+
+    const loaded = await request<{ config: { computer: unknown } }>(server, '/api/config');
+    expect(loaded.status).toBe(200);
+    expect(loaded.data.config.computer).toEqual(computer);
+
+    const saved = await request(server, '/api/config', { method: 'PUT', body: JSON.stringify({ ui: { locale: 'en' } }) });
+    expect(saved.status).toBe(200);
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).computer).toEqual(computer);
+
+    expect((await request(server, '/api/skaldeep/state')).status).toBe(404);
+    expect((await request(server, '/api/tts/status')).status).toBe(404);
+  });
+
+  it('exposes git, console, modes and plugins', async () => {
     const server = await createServer(() => [{ type: 'done' }]);
     cleanups.push(server.close);
     writeTree(server.env.workspace, { 'notes.txt': 'line one\n' });
@@ -326,11 +347,6 @@ describe('HTTP server', () => {
     const removePlugin = await request<{ ok: boolean }>(server, '/api/plugins/release-kit', { method: 'DELETE' });
     expect(removePlugin.data.ok).toBe(true);
 
-    const deep = await request<{ state: { status: string; steps: unknown[] }; config: { model: string } }>(server, '/api/skaldeep/state');
-    expect(deep.data.state.status).toBe('idle');
-    expect(Array.isArray(deep.data.state.steps)).toBe(true);
-    const invalidDeep = await request<{ error: string }>(server, '/api/skaldeep/start', { method: 'POST', body: JSON.stringify({ goal: '   ' }) });
-    expect(invalidDeep.status).toBe(400);
     const notFound = await request<{ error: string }>(server, '/api/nope');
     expect(notFound.status).toBe(404);
   });
