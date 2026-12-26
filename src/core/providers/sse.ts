@@ -70,6 +70,7 @@ export async function* parseSse(response: Response, signal?: AbortSignal): Async
     if (msg) yield msg;
   } finally {
     signal?.removeEventListener('abort', onAbort);
+    onAbort();
     try {
       reader.releaseLock();
     } catch {

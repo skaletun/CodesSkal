@@ -96,6 +96,33 @@ describe('MCP stdio client', () => {
     }
   });
 
+  it('cancels a single pending tool request without disconnecting the shared stdio server', async () => {
+    const env = setupTestEnv();
+    const manager = new McpManager();
+    try {
+      const script = path.join(env.root, 'cancel-mcp.mjs');
+      const receipt = path.join(env.root, 'cancelled.json');
+      const source = mockServerSource
+        .replace("else if (name === 'mutate') send", "else if (name === 'mutate') returnSlow(msg.id); else if (name === 'unused') send")
+        .replace("else if (msg.method === 'tools/list')", `else if (msg.method === 'notifications/cancelled') writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ requested: msg.params.requestId, running }));\n    else if (msg.method === 'tools/list')`);
+      fs.writeFileSync(script, `import { writeFileSync } from 'node:fs';\nlet running;\nfunction returnSlow(id) { running = id; }\n${source}`, 'utf8');
+      const registered = await manager.getToolDefinitions({ test: { command: process.execPath, args: [script] } });
+      expect(registered.errors).toEqual([]);
+      const controller = new AbortController();
+      const slow = manager.callTool('test', 'mutate', {}, '', controller.signal);
+      const cancelled = expect(slow).rejects.toMatchObject({ name: 'AbortError' });
+      expect((await manager.callTool('test', 'echo', { text: 'while waiting' })).output).toContain('while waiting');
+      controller.abort();
+      await cancelled;
+      expect((await manager.callTool('test', 'echo', { text: 'after stop' })).output).toContain('after stop');
+      const notice = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+      expect(notice.requested).toBe(notice.running);
+    } finally {
+      manager.closeAll();
+      env.cleanup();
+    }
+  });
+
   it('keeps same-named MCP servers isolated while agents use different workspaces', async () => {
     const env = setupTestEnv();
     const manager = new McpManager();

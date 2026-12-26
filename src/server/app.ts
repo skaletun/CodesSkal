@@ -15,6 +15,7 @@ import type {
   Session,
 } from '../core/types.js';
 import { quickCompletion, runAgent } from '../core/agent.js';
+import { SessionBusyError } from '../core/store.js';
 import {
   checkMediaTools,
   getMediaBinaries,
@@ -35,7 +36,7 @@ import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.9';
+export const APP_VERSION = '0.9.10';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -677,6 +678,7 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!prompt.trim() && !attachments.length) throw new HttpError(400, 'Пустой запрос.');
     const existing = body.sessionId ? runtime.store.getSession(body.sessionId) : undefined;
     if (body.sessionId && !existing) throw new HttpError(404, 'Сессия не найдена.');
+    if (existing && runtime.store.hasActiveRun(existing.id)) throw new SessionBusyError();
     let cwd: string | undefined;
     if (!existing) cwd = assertDirectory(body.cwd && body.cwd.trim() ? body.cwd : process.cwd());
     if (body.mode) {
@@ -693,7 +695,12 @@ export function createApp(options: CreateAppOptions = {}) {
     res.flushHeaders?.();
 
     let closed = false;
+    let activeRunId: string | undefined;
     const send = (event: AgentEvent | { type: 'stream_end' }) => {
+      if (event.type === 'run_start') {
+        activeRunId = event.runId;
+        runtime.chatStops.set(activeRunId, controller);
+      }
       if (closed || res.writableEnded) return;
       try {
         res.write(`data: ${JSON.stringify(event)}\n\n`);
@@ -747,23 +754,27 @@ export function createApp(options: CreateAppOptions = {}) {
       }
     });
     runtime.desktopUpdate.activeChats += 1;
+    const task = runAgent(runtime, {
+      sessionId: body.sessionId,
+      prompt,
+      attachments,
+      cwd,
+      mode: body.mode,
+      profileId: body.profileId,
+      model: body.model,
+      signal: controller.signal,
+      emit: send,
+      approve,
+    });
+    runtime.activeChatRuns.add(task);
     try {
-      const result = await runAgent(runtime, {
-        sessionId: body.sessionId,
-        prompt,
-        attachments,
-        cwd,
-        mode: body.mode,
-        profileId: body.profileId,
-        model: body.model,
-        signal: controller.signal,
-        emit: send,
-        approve,
-      });
+      const result = await task;
       if (result.session?.cwd) rememberWorkspace(runtime, result.session.cwd);
     } catch (error) {
       send({ type: 'error', message: errorMessage(error), sessionId: body.sessionId });
     } finally {
+      runtime.activeChatRuns.delete(task);
+      if (activeRunId) runtime.chatStops.delete(activeRunId);
       runtime.desktopUpdate.activeChats -= 1;
       clearInterval(heartbeat);
       for (const id of streamPending) {
@@ -781,6 +792,13 @@ export function createApp(options: CreateAppOptions = {}) {
         closed = true;
       }
     }
+  });
+
+  app.post('/api/chat/runs/:id/stop', (req, res) => {
+    const controller = runtime.chatStops.get(req.params.id);
+    if (!controller) throw new HttpError(404, 'Этот запуск уже завершился.');
+    controller.abort();
+    res.json({ ok: true });
   });
 
   app.post('/api/approvals/:id', (req, res) => {
@@ -1360,7 +1378,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (res.headersSent) return;
-    const status = error instanceof HttpError ? error.status : (error as { status?: number; type?: string }).type === 'entity.too.large' ? 413 : 500;
+    const status = error instanceof HttpError ? error.status : error instanceof SessionBusyError ? 409
+      : (error as { status?: number; type?: string }).type === 'entity.too.large' ? 413 : 500;
     const message =
       (error as { type?: string }).type === 'entity.too.large'
         ? 'Слишком большой запрос (лимит 256 МБ для файлов и 12 МБ для JSON).'

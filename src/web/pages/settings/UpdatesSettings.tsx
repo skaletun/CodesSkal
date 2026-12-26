@@ -57,7 +57,13 @@ export function UpdatesSettings() {
   const installing = !!desktopUpdate && ['checking', 'downloading', 'ready', 'installing'].includes(desktopUpdate.phase);
   const native = desktopUpdate?.channel === channel ? desktopUpdate : undefined;
   const nativeError = native?.phase === 'error'
-    ? native.reason === 'delta-unavailable'
+    ? native.reason === 'delta-base-unavailable'
+      ? L('Установщик текущей версии в кэше отсутствует или повреждён. Переустановите текущую версию или скачайте новую вручную.', 'The cached installer for your version is missing or damaged. Reinstall your version or download the new installer manually.')
+      : native.reason === 'delta-base-metadata'
+        ? L('Не удалось получить блок-карту текущей версии с GitHub. Проверьте соединение и повторите попытку.', 'Could not get the current version’s block map from GitHub. Check your connection and try again.')
+      : native.reason === 'download-failed'
+        ? L('Не удалось скачать файлы обновления. Проверьте соединение с GitHub и повторите попытку.', 'Could not download update files. Check your connection to GitHub and try again.')
+      : native.reason === 'delta-unavailable'
       ? L('Не удалось собрать обновление из изменившихся блоков. Повторите попытку или скачайте установщик вручную.', 'Could not assemble the update from changed blocks. Try again or download the installer manually.')
       : native.reason === 'candidate-changed'
         ? L('Версия или канал изменились. Проверьте обновления ещё раз.', 'The version or channel changed. Check for updates again.')

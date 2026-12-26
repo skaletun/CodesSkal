@@ -77,13 +77,21 @@ function releaseTurn(messages) {
     ].join('\n');
     return {
       reasoning: 'README и CHANGELOG прочитаны, репозиторий в ожидаемом состоянии. Сохраню черновик заметок о релизе отдельным файлом, чтобы его было удобно вычитать.',
-      tools: [plan(['done', 'done', 'in_progress']), { name: 'write_file', arguments: { path: 'RELEASE_NOTES.md', content: notes } }],
+      tools: [{ name: 'update_plan', arguments: { updates: [
+        { id: 'explore', status: 'done' }, { id: 'verify', status: 'done' }, { id: 'notes', status: 'in_progress' },
+      ] } }, { name: 'write_file', arguments: { path: 'RELEASE_NOTES.md', content: notes } }],
     };
   }
   if (!has('run_command')) {
     return {
       reasoning: 'Черновик сохранён. Осталась быстрая проверка: убедимся, что ключевые файлы на месте и готовы к вычитке.',
-      tools: [plan(['done', 'done', 'done']), { name: 'run_command', arguments: { command: 'node -e "const fs=require(\'fs\'); console.log(\'Preflight:\', fs.existsSync(\'RELEASE_NOTES.md\') ? \'release notes ready\' : \'missing\'); console.log(\'Checks: README ok, changelog ok\')"' } }],
+      tools: [{ name: 'run_command', arguments: { command: 'node -e "const fs=require(\'fs\'); console.log(\'Preflight:\', fs.existsSync(\'RELEASE_NOTES.md\') ? \'release notes ready\' : \'missing\'); console.log(\'Checks: README ok, changelog ok\')"' } }],
+    };
+  }
+  if (names.filter((name) => name === 'update_plan').length < 3) {
+    return {
+      reasoning: 'Проверка прошла. Отмечу последний шаг выполненным.',
+      tools: [{ name: 'update_plan', arguments: { updates: [{ id: 'notes', status: 'done' }] } }],
     };
   }
   void userText;

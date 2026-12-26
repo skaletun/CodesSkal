@@ -191,7 +191,7 @@ export async function streamChat(
       }
       if (!event || typeof event.type !== 'string') continue;
       onEvent(event);
-      if (event.type === 'stream_end') return;
+      if (event.type === 'stream_end') break;
       if (event.type === 'done' || event.type === 'error') terminal = true;
     }
   } catch (error) {

@@ -30,13 +30,38 @@ export interface CollectedCompletion {
   finishReason?: string;
 }
 
+/** Limit silence per response, while allowing long responses that are still producing data. */
+export async function* streamProvider(adapter: ProviderAdapter, request: ProviderRequest, idleTimeoutMs = 120_000): AsyncGenerator<ProviderDelta> {
+  const idle = new AbortController();
+  const signal = request.signal ? AbortSignal.any([request.signal, idle.signal]) : idle.signal;
+  const timeout = () => setTimeout(() => idle.abort(new DOMException(
+    `${request.profile.name}: нет данных от модели в течение ${Math.ceil(idleTimeoutMs / 1000)} с.`, 'TimeoutError',
+  )), idleTimeoutMs);
+  let timer = timeout();
+  try {
+    signal.throwIfAborted();
+    for await (const delta of adapter.stream({ ...request, signal })) {
+      signal.throwIfAborted();
+      clearTimeout(timer);
+      timer = timeout();
+      yield delta;
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function collectCompletion(adapter: ProviderAdapter, request: ProviderRequest): Promise<CollectedCompletion> {
   let text = '';
   let reasoning = '';
   const toolCalls: ToolCall[] = [];
   let usage: Usage | undefined;
   let finishReason: string | undefined;
-  for await (const delta of adapter.stream(request)) {
+  for await (const delta of streamProvider(adapter, request)) {
     if (delta.type === 'text') text += delta.delta;
     else if (delta.type === 'reasoning') reasoning += delta.delta;
     else if (delta.type === 'tool_call') toolCalls.push(delta.call);

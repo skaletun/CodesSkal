@@ -87,7 +87,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         const anyServer = server as http.Server & { closeAllConnections?: () => void };
         anyServer.closeAllConnections?.();
       });
-      runtime.close();
+      // Socket teardown cancels the agents. Let them finish recording the interrupted turn before closing SQLite.
+      const settled = Promise.allSettled([...runtime.activeChatRuns]);
+      let grace: NodeJS.Timeout | undefined;
+      await Promise.race([settled, new Promise<void>((resolve) => { grace = setTimeout(resolve, 3000); })]);
+      clearTimeout(grace);
+      if (runtime.activeChatRuns.size) void settled.then(() => runtime.close());
+      else runtime.close();
     },
   };
 }

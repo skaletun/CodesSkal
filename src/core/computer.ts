@@ -1,6 +1,7 @@
 import type { ComputerAction } from './types.js';
 import type { AppConfig } from './types.js';
 import { errorMessage, sleep } from './util.js';
+import { inspectWindowsElements } from './windows-accessibility.js';
 
 type NutModule = typeof import('@nut-tree-fork/nut-js');
 
@@ -26,6 +27,18 @@ export interface ScreenCapture {
   capturedAt: string;
 }
 
+export interface DesktopRect { left: number; top: number; width: number; height: number }
+export interface DesktopWindow { id: string; title: string; bounds: DesktopRect; active: boolean }
+export interface DesktopElement { name: string; role: string; bounds: DesktopRect; focused: boolean }
+
+export function sameBounds(a: DesktopRect, b: DesktopRect): boolean {
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+}
+
+export function containsPoint(rect: DesktopRect, x: number, y: number): boolean {
+  return x >= rect.left && y >= rect.top && x < rect.left + rect.width && y < rect.top + rect.height;
+}
+
 const SPEED_PX_PER_SEC: Record<AppConfig['computer']['mouseSpeed'], number> = {
   slow: 420,
   normal: 1500,
@@ -41,20 +54,63 @@ export class ComputerController {
 
   async screenInfo(): Promise<{ width: number; height: number }> {
     const nut = await loadNut();
-    return { width: await nut.screen.width(), height: await nut.screen.height() };
+    return nut.providerRegistry.getScreen().screenSize();
   }
 
-  /**
-   * Foreground window title, when the OS exposes it. Helps the planner stay oriented after a
-   * step changed focus. Never includes window contents; failures are silently ignored.
-   */
-  async capture(options: { maxWidth?: number; quality?: number } = {}): Promise<ScreenCapture> {
+  async listWindows(): Promise<DesktopWindow[]> {
+    const nut = await loadNut();
+    const provider = nut.providerRegistry.getWindow();
+    const [handles, active] = await Promise.all([provider.getWindows(), provider.getActiveWindow()]);
+    const ordered = [...new Set([active, ...handles])].filter((handle) => Number.isSafeInteger(handle) && handle > 0);
+    const windows = await Promise.allSettled(ordered.slice(0, 40).map((handle) => this.windowDetails(nut, handle, active)));
+    return windows.flatMap((item) => item.status === 'fulfilled' && item.value.title && item.value.bounds.width > 0 && item.value.bounds.height > 0 ? [item.value] : []);
+  }
+
+  private async windowDetails(nut: NutModule, handle: number, active: number): Promise<DesktopWindow> {
+    const window = new nut.Window(nut.providerRegistry, handle);
+    const [title, bounds] = await Promise.all([window.getTitle(), window.getRegion()]);
+    return { id: String(handle), title: String(title).trim().slice(0, 160), bounds, active: handle === active };
+  }
+
+  async windowInfo(id: string, focus = false): Promise<DesktopWindow> {
+    const nut = await loadNut();
+    const provider = nut.providerRegistry.getWindow();
+    let active = await provider.getActiveWindow();
+    const handle = id === 'active' ? active : /^\d+$/.test(id) ? Number(id) : 0;
+    if (!Number.isSafeInteger(handle) || handle <= 0 || (handle !== active && !(await provider.getWindows()).includes(handle))) {
+      throw new Error('Окно больше недоступно. Запросите новый список окон.');
+    }
+    if (focus && handle !== active) {
+      await new nut.Window(nut.providerRegistry, handle).focus();
+      active = await provider.getActiveWindow();
+      for (let attempt = 0; active !== handle && attempt < 3; attempt++) {
+        await sleep(40);
+        active = await provider.getActiveWindow();
+      }
+      if (active !== handle) throw new Error('Не удалось вывести выбранное окно на передний план.');
+    }
+    const details = await this.windowDetails(nut, handle, active);
+    if (details.bounds.width <= 0 || details.bounds.height <= 0) throw new Error('Выбранное окно находится за пределами области захвата.');
+    return details;
+  }
+
+  async listElements(window: DesktopWindow): Promise<DesktopElement[]> {
+    if (process.platform !== 'win32') throw new Error('Дерево элементов доступно в Windows. Используйте снимок окна.');
+    const elements = await inspectWindowsElements(window.id);
+    return elements.filter(({ bounds }) => containsPoint(window.bounds,
+      bounds.left + Math.floor(bounds.width / 2), bounds.top + Math.floor(bounds.height / 2))).slice(0, 60);
+  }
+
+  async capture(options: { maxWidth?: number; quality?: number; region?: DesktopRect } = {}): Promise<ScreenCapture> {
     const nut = await loadNut();
     const sharp = (await import('sharp')).default;
-    const screenWidth = await nut.screen.width();
-    const screenHeight = await nut.screen.height();
-    const grabbed = await nut.screen.grab();
-    const raw = Buffer.from(grabbed.data as unknown as ArrayLike<number>);
+    const region = options.region;
+    const grabbed = region
+      ? await nut.screen.grabRegion(new nut.Region(region.left, region.top, region.width, region.height))
+      : await nut.screen.grab();
+    const screenWidth = region?.width ?? grabbed.width;
+    const screenHeight = region?.height ?? grabbed.height;
+    const raw = Buffer.isBuffer(grabbed.data) ? grabbed.data : Buffer.from(grabbed.data as unknown as ArrayLike<number>);
     const expected = grabbed.width * grabbed.height * 4;
     if (raw.length < expected) throw new Error(`Захват экрана вернул неожиданный размер (${raw.length} вместо ${expected} байт).`);
     // nut-js/libnut returns RGBA on Windows and macOS. On some Linux builds it is BGRA; probe a pixel if needed later.
@@ -65,17 +121,17 @@ export class ComputerController {
     const resized = grabbed.width > maxWidth
       ? pipeline.resize({ width: maxWidth, withoutEnlargement: true })
       : pipeline;
-    const jpeg = await resized.jpeg({ quality: options.quality ?? 74, chromaSubsampling: '4:2:0' }).toBuffer();
-    const outMeta = await sharp(jpeg).metadata();
-    const base64 = jpeg.toString('base64');
+    const { data: jpeg, info } = await resized.jpeg({ quality: options.quality ?? 74, chromaSubsampling: '4:2:0' }).toBuffer({ resolveWithObject: true });
+    let encoded: string | undefined;
+    const base64 = () => encoded ??= jpeg.toString('base64');
     return {
-      dataUrl: `data:image/jpeg;base64,${base64}`,
-      base64,
+      get dataUrl() { return `data:image/jpeg;base64,${base64()}`; },
+      get base64() { return base64(); },
       jpeg,
       screenWidth,
       screenHeight,
-      width: outMeta.width ?? grabbed.width,
-      height: outMeta.height ?? grabbed.height,
+      width: info.width,
+      height: info.height,
       capturedAt: new Date().toISOString(),
     };
   }
@@ -104,6 +160,11 @@ export class ComputerController {
   }
 
   private async moveTo(nut: NutModule, x: number, y: number, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.speed === 'fast') {
+      await nut.mouse.setPosition(new nut.Point(Math.round(x), Math.round(y)));
+      return;
+    }
     const from = await nut.mouse.getPosition();
     const dx = x - from.x;
     const dy = y - from.y;
@@ -122,24 +183,24 @@ export class ComputerController {
       // Ease-out cubic for a natural, decelerating pointer.
       const eased = 1 - Math.pow(1 - t, 3);
       await nut.mouse.setPosition(new nut.Point(Math.round(from.x + dx * eased), Math.round(from.y + dy * eased)));
-      if (stepDelay >= 4) await sleep(stepDelay, signal).catch(() => undefined);
+      if (i < steps && stepDelay >= 4) await sleep(stepDelay, signal);
     }
   }
 
   /** Press keys one by one (modifiers first), then release in reverse order. Reliable across libnut quirks. */
-  private async pressKeySequence(nut: NutModule, keys: string[], holdMs = 35, signal?: AbortSignal): Promise<void> {
+  private async pressKeySequence(nut: NutModule, keys: string[], holdMs = 18, signal?: AbortSignal): Promise<void> {
     const codes = keys.map((key) => this.keyCode(nut, key));
-    for (const code of codes) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      await nut.keyboard.pressKey(code);
-      await sleep(14, signal).catch(() => undefined);
-    }
+    const pressed: number[] = [];
     try {
-      await sleep(holdMs, signal).catch(() => undefined);
+      for (const code of codes) {
+        signal?.throwIfAborted();
+        await nut.keyboard.pressKey(code);
+        pressed.push(code);
+      }
+      await sleep(holdMs, signal);
     } finally {
-      for (const code of [...codes].reverse()) {
+      for (const code of pressed.reverse()) {
         try { await nut.keyboard.releaseKey(code); } catch { /* best-effort release */ }
-        await sleep(10).catch(() => undefined);
       }
     }
   }
@@ -156,18 +217,17 @@ export class ComputerController {
     let pasted = false;
     if (clipboard?.setContent) {
       try {
+        signal?.throwIfAborted();
         try { previous = await clipboard.getContent(); } catch { previous = undefined; }
         await clipboard.setContent(text);
-        await sleep(55, signal).catch(() => undefined);
-        await this.pressKeySequence(nut, [process.platform === 'darwin' ? 'META' : 'CTRL', 'V'], 28, signal);
-        await sleep(70, signal).catch(() => undefined);
+        await this.pressKeySequence(nut, [process.platform === 'darwin' ? 'META' : 'CTRL', 'V'], 18, signal);
+        await sleep(65, signal);
         pasted = true;
       } catch (error) {
         if (signal?.aborted) throw error;
       } finally {
         if (previous !== undefined) {
-          await sleep(50).catch(() => undefined);
-          try { await clipboard.setContent(previous); } catch { /* clipboard may be locked by another app */ }
+          try { if (await clipboard.getContent() === text) await clipboard.setContent(previous); } catch { /* clipboard may be locked by another app */ }
         }
       }
     }
@@ -181,15 +241,17 @@ export class ComputerController {
    * Execute one action. Coordinates x/y/toX/toY are normalized to 0..1000 of the screen,
    * making them independent of screenshot downscaling.
    */
-  async execute(action: ComputerAction, options: { signal?: AbortSignal; screen?: { width: number; height: number } } = {}): Promise<void> {
+  async execute(action: ComputerAction, options: { signal?: AbortSignal; screen?: { width: number; height: number; left?: number; top?: number } } = {}): Promise<void> {
+    options.signal?.throwIfAborted();
     const nut = await loadNut();
     nut.keyboard.config.autoDelayMs = 8;
     nut.mouse.config.autoDelayMs = 0;
-    const screen = options.screen ?? (await this.screenInfo());
+    const screen = options.screen ?? { left: 0, top: 0, ...(await this.screenInfo()) };
     const toPx = (value: number | undefined, axis: 'x' | 'y'): number => {
       const limit = axis === 'x' ? screen.width : screen.height;
+      const offset = (axis === 'x' ? screen.left : screen.top) ?? 0;
       const n = Number.isFinite(value) ? Number(value) : 0;
-      return Math.min(limit - 1, Math.max(0, Math.round((Math.max(0, Math.min(1000, n)) / 1000) * limit)));
+      return offset + Math.min(limit - 1, Math.max(0, Math.round((Math.max(0, Math.min(1000, n)) / 1000) * limit)));
     };
     const buttonFor = (name: string | undefined) => {
       if (name === 'right') return nut.Button.RIGHT;
@@ -207,8 +269,9 @@ export class ComputerController {
       case 'right_click':
       case 'middle_click': {
         if (action.x !== undefined && action.y !== undefined) {
-          await this.moveTo(nut, toPx(action.x, 'x'), toPx(action.y, 'y'), options.signal);
+          await nut.mouse.setPosition(new nut.Point(toPx(action.x, 'x'), toPx(action.y, 'y')));
         }
+        options.signal?.throwIfAborted();
         const btn = type === 'right_click' ? nut.Button.RIGHT : type === 'middle_click' ? nut.Button.MIDDLE : buttonFor(action.button);
         if (type === 'double_click') await nut.mouse.doubleClick(btn);
         else await nut.mouse.click(btn);
@@ -222,10 +285,11 @@ export class ComputerController {
         try {
           const steps = 18;
           for (let i = 1; i <= steps; i++) {
+            options.signal?.throwIfAborted();
             const t = i / steps;
             const eased = 1 - Math.pow(1 - t, 2);
             await nut.mouse.setPosition(new nut.Point(Math.round(x1 + (x2 - x1) * eased), Math.round(y1 + (y2 - y1) * eased)));
-            await sleep(14);
+            if (i < steps) await sleep(this.speed === 'fast' ? 5 : 12, options.signal);
           }
         } finally {
           await nut.mouse.releaseButton(buttonFor(action.button));
@@ -234,9 +298,10 @@ export class ComputerController {
       }
       case 'scroll': {
         if (action.x !== undefined && action.y !== undefined) {
-          await this.moveTo(nut, toPx(action.x, 'x'), toPx(action.y, 'y'), options.signal);
+          await nut.mouse.setPosition(new nut.Point(toPx(action.x, 'x'), toPx(action.y, 'y')));
         }
-        const amount = Math.min(25, Math.max(1, Math.round(action.amount ?? 3)));
+        options.signal?.throwIfAborted();
+        const amount = Math.min(25, Math.max(1, Math.round(Math.abs(action.amount ?? 3))));
         if (action.direction === 'up') await nut.mouse.scrollUp(amount);
         else if (action.direction === 'left') await nut.mouse.scrollLeft(amount);
         else if (action.direction === 'right') await nut.mouse.scrollRight(amount);
@@ -250,16 +315,13 @@ export class ComputerController {
       }
       case 'key': {
         if (!action.key) throw new Error('Не указана клавиша для key.');
-        const code = this.keyCode(nut, action.key);
-        await nut.keyboard.pressKey(code);
-        await sleep(22);
-        await nut.keyboard.releaseKey(code);
+        await this.pressKeySequence(nut, [action.key], 18, options.signal);
         break;
       }
       case 'hotkey': {
         const keys = (action.keys ?? (action.key ? [action.key] : [])).filter(Boolean);
         if (!keys.length) throw new Error('Не указаны клавиши для hotkey.');
-        await this.pressKeySequence(nut, keys, 35, options.signal);
+        await this.pressKeySequence(nut, keys, 18, options.signal);
         break;
       }
       case 'wait': {

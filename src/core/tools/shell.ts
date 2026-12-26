@@ -18,6 +18,9 @@ export function runShellCommand(
   command: string,
   options: { cwd: string; timeoutMs?: number; signal?: AbortSignal; maxOutput?: number; env?: NodeJS.ProcessEnv },
 ): Promise<CommandResult> {
+  if (options.signal?.aborted) {
+    return Promise.resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, aborted: true, durationMs: 0 });
+  }
   return new Promise((resolve) => {
     const started = Date.now();
     const timeoutMs = options.timeoutMs ?? 120_000;

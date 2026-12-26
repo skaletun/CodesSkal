@@ -288,6 +288,7 @@ try {
         sawApprovalShot = true;
         await page.waitForTimeout(260);
         await shot('02-approval');
+        check('plan reflects live completed and active steps', (await page.locator('.composer-dock .pinned-plan-item.is-done').count()) === 2 && (await page.locator('.pinned-plan-item.is-in_progress').innerText()).includes('Подготовить заметки о релизе'));
         check('approval card shows a concrete diff', (await approval.locator('.approval-detail').innerText()).includes('RELEASE_NOTES.md'));
         check('approval offers allow / always / reject actions', (await approval.locator('.approval-actions .btn').count()) === 3);
       }
@@ -309,7 +310,9 @@ try {
   check('assistant completed release task', finalText.includes('Релиз готов к проверке'), `approvals clicked: ${approvalsClicked}`);
   check('two approvals were requested in Agent mode', approvalsClicked === 2 && sawApproval, `count=${approvalsClicked}`);
   check('tool cards were rendered', (await page.locator('.tool-card').count()) >= 6, `cards=${await page.locator('.tool-card').count()}`);
-  check('plan is pinned above the composer with completed steps', (await page.locator('.pinned-plan .pinned-plan-item.is-done').count()) === 3 && (await page.locator('.composer-dock .pinned-plan').count()) === 1);
+  const releaseChat = await api('/api/sessions/' + new URL(page.url()).pathname.split('/').pop());
+  const releasePlan = releaseChat.session.meta.plan;
+  check('completed plan leaves the composer and stays in session history', (await page.locator('.composer-dock .pinned-plan').count()) === 0 && releasePlan?.length === 3 && releasePlan.every((item) => item.status === 'done'));
   await shot('03-chat');
 
   // Automatic context compaction: lower the budget for this session and send one more message.
@@ -757,20 +760,35 @@ try {
   }
 
   // A closed connection without a terminal event is visible after the composer unlocks.
-  const streamRoute = (route) => route.fulfill({
-    contentType: 'text/event-stream',
-    body: 'data: {"type":"message_start","messageId":"interrupted-check","role":"assistant"}\n\n',
-  });
+  let releaseInterrupted;
+  const heldInterrupted = new Promise((resolve) => { releaseInterrupted = resolve; });
+  const streamRoute = async (route) => {
+    await heldInterrupted;
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: {"type":"message_start","messageId":"interrupted-check","role":"assistant"}\n\ndata: {"type":"stream_end"}\n\n',
+    });
+  };
   await page.route('**/api/chat/stream', streamRoute);
   try {
     await page.locator('.composer-input').fill('Проверка обрыва соединения');
     await page.locator('.composer-input').press('Enter');
+    await page.locator('.composer .stop-btn').waitFor();
+    await page.locator('.composer-input').fill('Очередь: сохранённый после сбоя вопрос');
+    await page.locator('.composer-input').press('Enter');
+    await page.locator('.queue-panel .queue-item').waitFor();
+    releaseInterrupted();
     await page.locator('.chat-run-issue').waitFor();
     check('a stream that closes early displays a persistent error and releases the composer', (await page.locator('.chat-run-issue').innerText()).includes('Связь с агентом оборвалась')
       && (await page.locator('.composer .stop-btn').count()) === 0);
+    check('a broken stream leaves queued messages available for an explicit restart', (await page.locator('.queue-panel').innerText()).includes('сохранённый после сбоя вопрос')
+      && await page.locator('.queue-resume').isVisible());
   } finally {
+    releaseInterrupted();
     await page.unroute('**/api/chat/stream', streamRoute);
   }
+  await page.locator('.queue-resume').click();
+  await page.locator('.assistant-markdown', { hasText: 'сохранённый после сбоя вопрос' }).waitFor();
 
   // User message queue: send follow-ups while the current answer is streaming.
   await page.locator('.new-session-btn').first().click();

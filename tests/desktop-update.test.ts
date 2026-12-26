@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { matchesUpdateRange, updateAvailability, updateResumeStore, updateTarget, validateUpdateInfo } from '../desktop/update-state.mjs';
+import { matchesUpdateRange, prepareWindowsDeltaBase, updateAvailability, updateResumeStore, updateTarget, validateUpdateInfo } from '../desktop/update-state.mjs';
 
 describe('desktop update inputs', () => {
   const result = { ok: true, available: true, repo: 'skaletun/CodesSkal', channel: 'latest', version: '0.9.4-latest.1' };
@@ -42,6 +44,40 @@ describe('desktop update inputs', () => {
     expect(matchesUpdateRange('bytes=9-15', 206, { 'content-range': ['bytes 9-15/100'] })).toBe(true);
     expect(matchesUpdateRange('bytes=9-15', 200, { 'accept-ranges': 'bytes' })).toBe(false);
     expect(matchesUpdateRange('bytes=9-15', 206, { 'content-range': 'bytes 9-16/100' })).toBe(false);
+  });
+
+  it('repairs a stale NSIS block map only when the cached installer matches the installed release', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeskal-delta-base-'));
+    try {
+      const installer = path.join(dir, 'installer.exe');
+      const map = path.join(dir, 'current.blockmap');
+      const binary = Buffer.from('installed');
+      const sha512 = createHash('sha512').update(binary).digest('base64');
+      const oldMap = gzipSync(JSON.stringify({ files: [{ sizes: [8], checksums: ['previous'] }] }));
+      const correctMap = gzipSync(JSON.stringify({ files: [{ sizes: [binary.length], checksums: ['current'] }] }));
+      const lookups: string[] = [];
+      const fetchAsset = async (url: string) => {
+        lookups.push(url);
+        if (url.endsWith('latest.yml')) return new Response(`version: 0.9.9\nfiles:\n  - url: CodesSkal-Setup-0.9.9-x64.exe\n    sha512: ${sha512}\n    size: ${binary.length}\n`);
+        return new Response(new Uint8Array(correctMap));
+      };
+      await fs.writeFile(installer, binary);
+      await fs.writeFile(map, oldMap);
+      expect(await prepareWindowsDeltaBase(dir, '0.9.9', fetchAsset)).toBe(true);
+      expect(await fs.readFile(map)).toEqual(correctMap);
+      expect(lookups).toEqual([
+        'https://github.com/skaletun/CodesSkal/releases/download/v0.9.9/latest.yml',
+        'https://github.com/skaletun/CodesSkal/releases/download/v0.9.9/CodesSkal-Setup-0.9.9-x64.exe.blockmap',
+      ]);
+      expect(await prepareWindowsDeltaBase(dir, '0.9.9', fetchAsset)).toBe(false);
+      await fs.writeFile(installer, Buffer.alloc(binary.length, 7));
+      lookups.length = 0;
+      await expect(prepareWindowsDeltaBase(dir, '0.9.9', fetchAsset)).rejects.toMatchObject({ code: 'delta-base-unavailable' });
+      expect(lookups).toHaveLength(1);
+      expect(await fs.readFile(map)).toEqual(correctMap);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('restores the open session and known UI settings only after the new version starts', async () => {

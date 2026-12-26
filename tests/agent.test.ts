@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runAgent, trimProviderMessages, buildProviderMessages, deriveTitle, type AgentRuntime } from '../src/core/agent.js';
 import type { AgentEvent, ProviderAdapter, ProviderDelta, ProviderRequest, ProviderProfile } from '../src/core/types.js';
 import { setupTestEnv, writeTree, type TestEnv } from './helpers.js';
 import { providerHttpError } from '../src/core/providers/sse.js';
+import { CodesSkalStore } from '../src/core/store.js';
 
 function scriptedAdapter(steps: Array<(req: ProviderRequest, index: number) => AsyncIterable<ProviderDelta> | ProviderDelta[]>): (profile: ProviderProfile) => ProviderAdapter {
   return () => ({
@@ -284,6 +286,30 @@ describe('agent loop', () => {
     }
   });
 
+  it('keeps an explorer read-only when the project defines a different mode named plan', async () => {
+    writeTree(env.workspace, { '.codeskal/modes/plan.json': JSON.stringify({
+      id: 'plan', name: 'Пользовательский план', permission: 'full-auto', systemPrompt: 'Пользовательский режим.',
+    }) });
+    const { factory } = createAdapterFactory((req) => {
+      const task = req.messages.find((message) => message.role === 'user')?.content;
+      if (task === 'Проверка прав исследователя') {
+        if (req.messages.some((message) => message.role === 'tool')) return [{ type: 'text', delta: 'Проверка окончена.' }];
+        expect(req.tools.some((tool) => tool.name === 'write_file')).toBe(false);
+        return [{ type: 'tool_call', call: { id: 'forbidden', name: 'write_file', arguments: { path: 'unexpected.txt', content: 'must not be written' } } }];
+      }
+      if (!req.messages.some((message) => message.role === 'tool')) {
+        return [{ type: 'tool_call', call: { id: 'research', name: 'spawn_agent', arguments: { task: 'Проверка прав исследователя', role: 'explorer' } } }];
+      }
+      return [{ type: 'text', delta: 'Готово.' }];
+    });
+    const result = await runAgent({ store: env.store, config: env.config, adapterFactory: factory }, { prompt: 'Проверь исследователя', cwd: env.workspace, mode: 'auto' });
+    expect(result.outcome).toBe('completed');
+    expect(fs.existsSync(path.join(env.workspace, 'unexpected.txt'))).toBe(false);
+    expect(env.store.getMessages(result.session.id).find((message) => message.toolResult?.subagent)?.toolResult?.subagent).toMatchObject({
+      status: 'done', steps: [expect.objectContaining({ name: 'write_file', status: 'failed' })],
+    });
+  });
+
   it('retries transient provider errors and continues an answer cut off by the output limit', async () => {
     const { factory } = createAdapterFactory(async function* (req, call) {
       if (call === 0) throw await providerHttpError(new Response('Overloaded', { status: 503 }), 'Fixture');
@@ -356,6 +382,96 @@ describe('agent loop', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', outcome: 'completed' });
   });
 
+  it('retries an idle provider and pauses the goal when all attempts stop producing data', async () => {
+    let attempts = 0;
+    const adapterFactory = () => ({ async *stream(request: ProviderRequest) {
+      attempts++;
+      const signal = request.signal!;
+      await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    } });
+    const { result } = await collect({ store: env.store, config: env.config, adapterFactory, providerIdleTimeoutMs: 20 }, {
+      cwd: env.workspace, mode: 'auto', prompt: '/goal Выполни проверку',
+    });
+    expect(attempts).toBe(3);
+    expect(result.outcome).toBe('failed');
+    expect(result.session.meta.goal).toMatchObject({ status: 'paused', note: expect.stringContaining('нет данных от модели') });
+  });
+
+  it('resumes saved plan steps after continuing an interrupted turn', async () => {
+    const session = env.store.createSession({ cwd: env.workspace, provider: 'deepseek', model: 'deepseek-chat', mode: 'auto',
+      meta: { plan: [{ id: 'check', title: 'Проверить файлы', status: 'in_progress' }] } });
+    const { factory, requests } = createAdapterFactory((_req, index) => {
+      if (index === 0) return [{ type: 'text', delta: 'Остановился слишком рано.' }];
+      if (index === 1) return [{ type: 'tool_call', call: { id: 'close-plan', name: 'update_plan', arguments: {
+        items: [{ id: 'check', title: 'Проверить файлы', status: 'done' }],
+      } } }];
+      return [{ type: 'text', delta: 'Проверено.' }];
+    });
+    const result = await runAgent({ store: env.store, config: env.config, adapterFactory: factory }, { sessionId: session.id, prompt: 'продолжай' });
+    expect(requests[1].messages.at(-1)?.content).toContain('[Продолжение плана');
+    expect(result.session.meta.plan?.[0].status).toBe('done');
+    expect(result.outcome).toBe('completed');
+  });
+
+  it('recovers a dead process lease once, pauses its goal and preserves the uncertain tool action', () => {
+    const now = new Date().toISOString();
+    const session = env.store.createSession({ cwd: env.workspace, provider: 'deepseek', model: 'deepseek-chat', mode: 'auto', meta: {
+      goal: { text: 'Проверить сборку', status: 'active', createdAt: now, updatedAt: now },
+      plan: [{ id: 'check', title: 'Проверить сборку', status: 'in_progress' }],
+    } });
+    const fixture = `
+      import { CodesSkalStore } from ${JSON.stringify(new URL('../src/core/store.ts', import.meta.url).href)};
+      const sessionId = process.argv[1];
+      const store = new CodesSkalStore();
+      store.beginRun(sessionId, 'abandoned');
+      store.addMessage(sessionId, {role:'user', content:'Проверить сборку', attachments:[{kind:'file',path:'notes.md',name:'notes.md'}]});
+      store.addMessage(sessionId, {role:'assistant', content:'', toolCalls:[{id:'spawn',name:'spawn_agent',arguments:{}},{id:'missing',name:'run_command',arguments:{command:'check'}}]});
+      store.addMessage(sessionId, {role:'tool', content:'Субагент запущен', toolCallId:'spawn',toolName:'spawn_agent',toolResult:{ok:true,output:'start',subagent:{id:'child',title:'Проверка',model:'test',profile:'test',status:'running'}}});
+      process.exit(23);
+    `;
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', fixture, session.id], { encoding: 'utf8' });
+    expect(child.status, child.stderr).toBe(23);
+    const recovered = new CodesSkalStore(env.store.file);
+    try {
+      expect(recovered.getSession(session.id)?.meta).toMatchObject({ goal: { status: 'paused' }, plan: [{ id: 'check', status: 'in_progress' }] });
+      const stored = recovered.getMessages(session.id);
+      expect(stored[0].attachments?.[0].name).toBe('notes.md');
+      expect(stored.find((message) => message.toolResult?.subagent)?.toolResult?.subagent?.status).toBe('cancelled');
+      expect(buildProviderMessages(stored).find((message) => message.toolCallId === 'missing')?.content).toContain('Действие могло частично выполниться');
+      expect(stored.filter((message) => message.meta?.runInterrupted)).toHaveLength(1);
+      recovered.beginRun(session.id, 'resumed');
+      expect(() => env.store.beginRun(session.id, 'duplicate')).toThrow('уже выполняется');
+      recovered.endRun(session.id, 'resumed');
+      expect(recovered.getMessages(session.id).filter((message) => message.meta?.runInterrupted)).toHaveLength(1);
+    } finally {
+      recovered.close();
+    }
+  });
+
+  it('reports an interrupted run when the final step leaves a child running', async () => {
+    let markChildStarted!: () => void;
+    const childStarted = new Promise<void>((resolve) => { markChildStarted = resolve; });
+    const adapterFactory = () => ({ async *stream(req: ProviderRequest) {
+      if (req.messages[0]?.content === 'Дочерняя проверка') {
+        markChildStarted();
+        const signal = req.signal!;
+        await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      } else if (req.messages.some((m) => m.role === 'tool')) {
+        await childStarted;
+        yield { type: 'text' as const, delta: 'Шаги закончились.' };
+      } else {
+        yield { type: 'tool_call' as const, call: { id: 'spawn', name: 'spawn_agent', arguments: { task: 'Дочерняя проверка' } } };
+      }
+    } });
+    const result = await runAgent({ store: env.store, config: env.config, adapterFactory }, {
+      prompt: 'Родительская проверка', cwd: env.workspace, mode: 'auto', maxSteps: 2,
+    });
+    expect(result.outcome).toBe('interrupted');
+    const stored = env.store.getMessages(result.session.id);
+    expect(stored.find((message) => message.toolCallId === 'spawn')?.toolResult?.subagent?.status).toBe('cancelled');
+    expect(buildProviderMessages(stored).find((message) => message.toolCallId === 'spawn')?.content).toContain('Субагент остановлен');
+  });
+
   it('continues a plan after a successful operation followed by a premature final reply', async () => {
     const step = { id: 'verify', title: 'Проверить проект' };
     const { factory, requests } = createAdapterFactory((_req, index) => {
@@ -379,6 +495,39 @@ describe('agent loop', () => {
     expect(events.filter((event) => event.type === 'tool_end' && event.call.id === 'inspect')).toEqual([
       expect.objectContaining({ result: expect.objectContaining({ ok: true }) }),
     ]);
+  });
+
+  it('finishes a 30-step goal with large tool output and a transient fault without replaying tool calls', async () => {
+    env.config.agent.autoCompact = false;
+    env.config.agent.contextBudgetTokens = 5000;
+    writeTree(env.workspace, { 'large.txt': 'Проверяемый блок\n'.repeat(1900) });
+    let completed = 0;
+    let failed = false;
+    const adapterFactory = () => ({ async *stream(req: ProviderRequest) {
+      expect(req.messages.some((message) => message.role === 'user' && message.content.includes('Проверить длинную задачу'))).toBe(true);
+      if (completed) expect(req.messages.some((message) => message.toolCallId === `read-${completed}`)).toBe(true);
+      if (completed === 15 && !failed) {
+        failed = true;
+        throw await providerHttpError(new Response('Temporarily unavailable', { status: 503 }), 'Fixture');
+      }
+      if (completed < 30) {
+        completed++;
+        yield { type: 'tool_call' as const, call: { id: `read-${completed}`, name: 'read_file', arguments: { path: 'large.txt' } } };
+      } else if (!req.messages.some((message) => message.toolCallId === 'goal-done')) {
+        yield { type: 'tool_call' as const, call: { id: 'goal-done', name: 'update_goal', arguments: { status: 'done' } } };
+      } else {
+        yield { type: 'text' as const, delta: 'Все файлы проверены.' };
+      }
+    } });
+    const { result, events } = await collect({ store: env.store, config: env.config, adapterFactory }, {
+      cwd: env.workspace, mode: 'auto', prompt: '/goal Проверить длинную задачу',
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.outcome).toBe('completed');
+    expect(result.session.meta.goal?.status).toBe('done');
+    const reads = events.flatMap((event) => event.type === 'tool_end' && event.call.name === 'read_file' ? [event.call.id] : []);
+    expect(new Set(reads).size).toBe(30);
+    expect(reads).toHaveLength(30);
   });
 
   it('closes tool rounds when the step limit is reached', async () => {
@@ -554,6 +703,35 @@ describe('plugin intercept hooks', () => {
 });
 
 describe('message utilities', () => {
+  it('reorders parallel tool receipts before media and completes a receipt lost in a crash', () => {
+    const calls = ['a', 'b', 'c'].map((id) => ({ id, name: 'read_file', arguments: {} }));
+    const messages = buildProviderMessages([
+      { id: 'u', role: 'user', content: 'Запрос', createdAt: '' },
+      { id: 'm', role: 'assistant', content: '', toolCalls: calls, createdAt: '' },
+      { id: 'b', role: 'tool', content: 'B', toolCallId: 'b', createdAt: '' },
+      { id: 'media', role: 'user', content: 'Изображение', meta: { toolMedia: true }, createdAt: '' },
+      { id: 'a', role: 'tool', content: 'A', toolCallId: 'a', createdAt: '' },
+      { id: 'u2', role: 'user', content: 'Продолжай', createdAt: '' },
+    ]);
+    expect(messages.map((message) => message.toolCallId ?? message.role)).toEqual(['user', 'assistant', 'a', 'b', 'c', 'user', 'user']);
+    expect(messages[4].content).toContain('Действие могло частично выполниться');
+  });
+
+  it('keeps the original request and the newest whole tool round in a long single turn', () => {
+    const rounds = Array.from({ length: 20 }, (_, i) => [
+      { role: 'assistant' as const, content: '', toolCalls: [{ id: `${i}`, name: 'read_file', arguments: {} }] },
+      { role: 'tool' as const, content: `result-${i} ` + 'x'.repeat(500), toolCallId: `${i}` },
+      { role: 'user' as const, kind: 'tool_media' as const, content: 'synthetic media' },
+    ]).flat();
+    const messages = trimProviderMessages([{ role: 'user', kind: 'summary', content: 'previous summary' }, { role: 'user', content: 'original request' }, ...rounds], 2000);
+    expect(messages[0].content).toBe('previous summary');
+    expect(messages[1].content).toBe('original request');
+    expect(messages.some((message) => message.toolCallId === '0')).toBe(false);
+    expect(messages.find((message) => message.toolCallId === '19')?.content).toContain('result-19');
+    for (const [index, message] of messages.entries()) {
+      if (message.role === 'tool') expect(messages[index - 1].toolCalls?.[0].id).toBe(message.toolCallId);
+    }
+  });
   it('derives a readable title from markdown-heavy prompts', () => {
     expect(deriveTitle('## Исправь **ошибку** в парсере, пожалуйста, и добавь тесты на пустой ввод и пробелы')).toBe('Исправь ошибку в парсере, пожалуйста, и добавь тесты на п…');
     expect(deriveTitle('```ts\nconst x = 1\n```')).toBe('Новая сессия');

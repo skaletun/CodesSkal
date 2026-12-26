@@ -309,6 +309,7 @@ export interface ProviderMessage {
   toolCalls?: ToolCall[];
   toolCallId?: string;
   toolName?: string;
+  kind?: 'tool_media' | 'summary';
 }
 
 export interface ProviderToolSpec {
@@ -365,7 +366,7 @@ export interface ApprovalDecision {
 }
 
 export type AgentEvent =
-  | { type: 'run_start'; sessionId: string }
+  | { type: 'run_start'; sessionId: string; runId: string }
   | { type: 'message_start'; messageId: string; role: 'assistant' }
   | { type: 'text_delta'; messageId: string; delta: string }
   | { type: 'reasoning_delta'; messageId: string; delta: string }

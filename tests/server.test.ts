@@ -78,12 +78,49 @@ afterEach(async () => {
 });
 
 describe('HTTP server', () => {
+  it('rejects concurrent edits or turns in one session while allowing independent sessions and a clean stop', async () => {
+    const server = await createServer((req) => req.messages.findLast((message) => message.role === 'user')?.content === 'Ожидай подтверждения'
+      ? [{ type: 'tool_call', call: { id: 'confirm-write', name: 'write_file', arguments: { path: 'cancelled.txt', content: 'must not run' } } }]
+      : [{ type: 'text', delta: 'Другой запрос выполнен.' }]);
+    cleanups.push(server.close);
+    const session = server.running.runtime.store.createSession({ cwd: server.env.workspace, provider: 'deepseek', model: 'deepseek-chat', mode: 'agent' });
+    const send = (prompt: string, sessionId?: string) => fetch(`${server.baseUrl}/api/chat/stream`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, prompt, cwd: server.env.workspace }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const response = await send('Ожидай подтверждения', session.id);
+    let hold!: () => void;
+    const waiting = new Promise<void>((resolve) => { hold = resolve; });
+    let runId = '';
+    const events: Array<AgentEvent | { type: 'stream_end' }> = [];
+    const reading = readSse(response, (event) => {
+      events.push(event);
+      if (event.type === 'run_start') runId = event.runId;
+      if (event.type === 'approval_required') hold();
+    });
+    await waiting;
+    const duplicate = await send('Дублирующий запрос', session.id);
+    expect(duplicate.status).toBe(409);
+    await duplicate.json();
+    const user = server.running.runtime.store.getMessages(session.id).find((message) => message.role === 'user')!;
+    expect((await request(server, `/api/sessions/${session.id}/messages/${user.id}`, { method: 'DELETE' })).status).toBe(409);
+    expect((await request(server, `/api/sessions/${session.id}`, { method: 'DELETE' })).status).toBe(409);
+    expect(await (await send('Независимый запрос')).text()).toContain('Другой запрос выполнен.');
+    expect((await request(server, `/api/chat/runs/${runId}/stop`, { method: 'POST' })).status).toBe(200);
+    await reading;
+    expect(events).toContainEqual(expect.objectContaining({ type: 'done', outcome: 'aborted' }));
+    expect(server.running.runtime.pendingApprovals.size).toBe(0);
+    expect(fs.existsSync(path.join(server.env.workspace, 'cancelled.txt'))).toBe(false);
+    expect(await (await send('После остановки', session.id)).text()).toContain('Другой запрос выполнен.');
+  });
+
   it('serves health, config and capabilities; validates and updates config and profiles', async () => {
     const server = await createServer(() => [{ type: 'done' }]);
     cleanups.push(server.close);
     const health = await request<{ ok: boolean; name: string; version: string }>(server, '/api/health');
     expect(health.status).toBe(200);
-    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.9.9' });
+    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.9.10' });
 
     const config = await request<{ config: { provider: string; agent: { maxSteps: number } }; capabilities: { media: { available: boolean }; profiles: Array<{ id: string; ready: boolean }> } }>(server, '/api/config');
     expect(config.status).toBe(200);

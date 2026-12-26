@@ -15,6 +15,7 @@ import type {
   GoalInfo,
   ImagePart,
   ModeDefinition,
+  PlanItem,
   ProviderAdapter,
   ProviderMessage,
   ProviderProfile,
@@ -28,11 +29,11 @@ import type {
 } from './types.js';
 import { CodesSkalStore } from './store.js';
 import { getActiveProfile, loadConfig, providerReadiness } from './config.js';
-import { loadContext, getMode, expandSlashCommand } from './context.js';
+import { BUILTIN_MODES, loadContext, getMode, expandSlashCommand } from './context.js';
 import type { LoadedContext } from './types.js';
 import type { McpManager } from './mcp.js';
 import { MarketplaceService } from './marketplace.js';
-import { addUsage, collectCompletion, createAdapter, prepareProviderRequest } from './providers/index.js';
+import { addUsage, collectCompletion, createAdapter, prepareProviderRequest, streamProvider } from './providers/index.js';
 import { incompleteProviderResponse, providerRetryDelay } from './providers/sse.js';
 import { describeApproval } from './approval.js';
 import {
@@ -81,6 +82,7 @@ export interface AgentRuntime {
   approve?: ApproveAction;
   /** Server enables this to execute multiple tool calls from one assistant turn concurrently. */
   parallelTools?: boolean;
+  providerIdleTimeoutMs?: number;
 }
 
 export interface RunAgentInput {
@@ -96,6 +98,7 @@ export interface RunAgentInput {
   approve?: ApproveAction;
   /** 0 = top-level; subagents increment this. */
   depth?: number;
+  forceReadOnly?: boolean;
   subagent?: Pick<SubagentActivity, 'id' | 'title'>;
   sessionTitle?: string;
   /** Internal: skip adding hooks/user duplication? reserved. */
@@ -132,6 +135,7 @@ export function buildSystemPrompt(params: {
   hookContext?: string;
   sessionId: string;
   goal?: GoalInfo | null;
+  plan?: PlanItem[];
   toolNames?: ReadonlySet<string>;
   unavailableMcp?: readonly string[];
   startedAt?: string;
@@ -170,9 +174,12 @@ export function buildSystemPrompt(params: {
   lines.push('- Сначала изучай факты (read_file, grep, list_files, git), затем меняй код. Не выдумывай содержимое файлов, результаты команд или факты о проекте.');
   lines.push('- Предпочитай точечные правки edit_file; write_file используй для новых файлов или полной перезаписи. После изменений по возможности запускай релевантные проверки (тесты, сборка, линтер) и исправляй ошибки.');
   lines.push('- Если инструмент вернул ошибку или пользователь отклонил действие — сделай вывод и попробуй другой корректный путь, не повторяй вслепую.');
-  lines.push('- Для нетривиальных задач из 3+ шагов веди план через update_plan. Не создавай план для простого вопроса.');
+  lines.push('- Для нетривиальной задачи задай items через update_plan. После каждого проверенного шага отправь updates с его id и статусом done. Для простого вопроса отдельный план не нужен.');
+  if (params.plan?.some((item) => item.status !== 'done')) {
+    lines.push('- Текущий план: ' + JSON.stringify(params.plan.map(({ id, title, status }) => ({ id, title, status }))));
+  }
   lines.push('- Медиа: view_image прикрепляет пиксели изображения к следующему сообщению; watch_video извлекает реальные кадры видео и прикрепляет их; listen_audio декодирует и анализирует звук (громкость, темп, тональность, спектр), а при наличии аудиомодели прикрепляет само аудио. Когда к результату инструмента приложены изображения/аудио, они придут следующим сообщением с пометкой «Медиа из результата инструмента» — обязательно рассмотри/прослушай их и не утверждай, что не видишь вложений.');
-  lines.push('- Рабочий стол (ComputerUse): чтобы открыть приложение, нажать кнопку, заполнить поле, прокрутить страницу или просто посмотреть, что сейчас на экране, вызывай computer_use. Координаты x/y/toX/toY нормализованы 0..1000 по экрану. Один вызов может выполнить несколько действий подряд и возвращает свежий скриншот (придёт изображением в следующем сообщении) — обязательно проверь его перед следующим шагом. Не используй computer_use для обычных файловых операций, где достаточно read_file/write_file/run_command.');
+  lines.push('- Рабочий стол (ComputerUse): operation=windows возвращает ID открытых окон, operation=inspect осматривает активное или указанное window_id и возвращает кадр и доступные элементы. Передавай focus_window=true, если выбранное окно нужно вывести вперёд. Для клика по элементу используй element_id и frame_id из осмотра. Для координат на изображении передавай frame_id и coordinate_space=screenshot; по умолчанию координаты 0..1000 относятся к выбранной области. Объединяй предсказуемые действия в короткий пакет. После смены интерфейса используй свежий кадр. Для обычных файловых операций используй read_file/write_file/run_command.');
   lines.push('- Субагенты: spawn_agent запускает независимую задачу в фоне и сразу возвращает ID субагента. Продолжай свои независимые шаги. Запрашивай отчёты через wait_agent, когда они нужны. Разделяй области правок между исполнителями. Если пользователь указал модель, передавай её точный ID в model, а при необходимости ID профиля в profile.');
   const modelProfiles = Object.values(config.profiles).map((provider) => {
     const models = [...new Set([provider.model, ...(provider.models ?? [])].filter(Boolean))].slice(0, 8);
@@ -229,55 +236,113 @@ export function buildSystemPrompt(params: {
   return lines.join('\n');
 }
 
-/** Build compact provider messages from stored session messages. */
+/** Reconstruct complete tool rounds without replaying calls whose result was lost. */
 export function buildProviderMessages(stored: ChatMessage[]): ProviderMessage[] {
   const out: ProviderMessage[] = [];
-  for (const m of stored) {
-    if (m.meta?.error || m.meta?.runInterrupted) continue;
-    if (m.role === 'user') {
-      const text = typeof m.meta?.expandedText === 'string' ? m.meta.expandedText : m.content;
-      const parts = m.parts?.filter((p): p is Exclude<ContentPart, { type: 'text' }> => p.type !== 'text');
-      out.push({ role: 'user', content: text, parts: parts?.length ? parts : undefined });
-    } else if (m.role === 'assistant') {
-      if (!m.content && !m.toolCalls?.length) continue;
-      out.push({ role: 'assistant', content: m.content, toolCalls: m.toolCalls?.length ? m.toolCalls : undefined });
-    } else if (m.role === 'tool') {
-      if (!m.toolCallId) continue;
-      out.push({ role: 'tool', content: m.content || m.toolResult?.output || '', toolCallId: m.toolCallId, toolName: m.toolName });
+  let round: { calls: ToolCall[]; results: Map<string, ProviderMessage>; media: ProviderMessage[] } | undefined;
+  const flushRound = () => {
+    if (!round) return;
+    for (const call of round.calls) {
+      out.push(round.results.get(call.id) ?? {
+        role: 'tool', toolCallId: call.id, toolName: call.name,
+        content: 'Результат не сохранился. Действие могло частично выполниться. Проверь текущее состояние перед повтором.',
+      });
+    }
+    out.push(...round.media);
+    round = undefined;
+  };
+  for (const message of stored) {
+    if (message.meta?.error || message.meta?.runInterrupted) continue;
+    if (message.role === 'tool') {
+      if (!round || !message.toolCallId || !round.calls.some((call) => call.id === message.toolCallId)) continue;
+      const activity = message.toolResult?.subagent;
+      let content = message.content || message.toolResult?.output || '';
+      if (activity && activity.status !== 'running') {
+        content += `\n\nСтатус субагента ${activity.id}: ${activity.status}. ${activity.report ?? ''}`;
+      }
+      round.results.set(message.toolCallId, { role: 'tool', content, toolCallId: message.toolCallId, toolName: message.toolName });
+      continue;
+    }
+    if (message.role === 'user') {
+      const content = typeof message.meta?.expandedText === 'string' ? message.meta.expandedText : message.content;
+      const parts = message.parts?.filter((part): part is Exclude<ContentPart, { type: 'text' }> => part.type !== 'text');
+      const user: ProviderMessage = { role: 'user', content, parts: parts?.length ? parts : undefined };
+      if (message.meta?.toolMedia) {
+        if (round) round.media.push({ ...user, kind: 'tool_media' });
+        continue;
+      }
+      flushRound();
+      out.push(user);
+    } else {
+      flushRound();
+      const calls = message.toolCalls;
+      if (!message.content && !calls?.length) continue;
+      out.push({ role: 'assistant', content: message.content, toolCalls: calls?.length ? calls : undefined });
+      if (calls?.length) round = { calls, results: new Map(), media: [] };
     }
   }
+  flushRound();
   return out;
 }
 
-function messageChars(m: ProviderMessage): number {
-  let chars = m.content.length + (m.toolCalls?.length ? JSON.stringify(m.toolCalls).length : 0) + 30;
-  for (const p of m.parts ?? []) {
-    if (p.type === 'image') chars += 3500; // rough token-equivalent expressed in chars
-    else if (p.type === 'audio') chars += 5000;
-    else chars += p.text.length;
+function messageChars(message: ProviderMessage): number {
+  let chars = message.content.length + (message.toolCalls?.length ? JSON.stringify(message.toolCalls).length : 0) + 30;
+  for (const part of message.parts ?? []) {
+    if (part.type === 'image') chars += 3500;
+    else if (part.type === 'audio') chars += 5000;
+    else chars += part.text.length;
   }
   return chars;
 }
 
-/** Drop the oldest complete turns so the request stays under the character budget. */
+function fitMessage(message: ProviderMessage, limit: number): ProviderMessage {
+  if (messageChars(message) <= limit) return message;
+  const withoutParts = { ...message, parts: undefined };
+  return { ...withoutParts, content: truncate(message.content, Math.max(0, limit - messageChars({ ...withoutParts, content: '' })), '…') };
+}
+
+/** Retain the current user request and complete recent tool rounds, even within a long single turn. */
 export function trimProviderMessages(messages: ProviderMessage[], budgetChars = 360_000): ProviderMessage[] {
-  let total = messages.reduce((sum, m) => sum + messageChars(m), 0);
-  if (total <= budgetChars) return messages;
-  let start = 0;
-  // Find the smallest index that is a user message and whose suffix fits.
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role !== 'user') continue;
-    total = 0;
-    for (let j = i; j < messages.length; j++) total += messageChars(messages[j]);
-    if (total <= budgetChars) {
-      start = i;
-      break;
+  let remaining = messages.reduce((sum, message) => sum + messageChars(message), 0);
+  if (remaining <= budgetChars) return messages;
+  const summary = messages[0]?.kind === 'summary' ? fitMessage(messages[0], Math.floor(budgetChars / 5)) : undefined;
+  const prefix = summary ? [summary] : [];
+  const budget = budgetChars - (summary ? messageChars(summary) : 0);
+  let lastUser = -1;
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role === 'user' && !message.kind) {
+      if (remaining <= budget) return [...prefix, ...messages.slice(index)];
+      lastUser = index;
     }
-    start = i;
+    remaining -= messageChars(message);
   }
-  let sliced = messages.slice(start);
-  while (sliced.length && sliced[0].role === 'tool') sliced = sliced.slice(1);
-  return sliced;
+  if (lastUser < 0) return prefix;
+
+  const head = fitMessage(messages[lastUser], Math.floor(budget / 2));
+  const notice: ProviderMessage = { role: 'user', content: 'Ранние результаты текущей задачи сокращены. Продолжи по сохранённому запросу и последним результатам.' };
+  const recentBudget = budget - messageChars(head) - messageChars(notice);
+  let available = recentBudget;
+  let start = messages.length;
+  for (let index = messages.length - 1; index > lastUser; index--) {
+    const message = messages[index];
+    available -= messageChars(message);
+    if (available < 0) break;
+    if (message.role === 'assistant') start = index;
+  }
+  if (start === messages.length) {
+    const latestAssistant = messages.findLastIndex((message) => message.role === 'assistant');
+    if (latestAssistant > lastUser) {
+      const latest = messages.slice(latestAssistant);
+      const base = latest.map((message) => messageChars({ ...message, content: '', parts: undefined }));
+      const fixed = base.reduce((sum, length) => sum + length, 0);
+      if (fixed < recentBudget) {
+        const capacity = Math.floor((recentBudget - fixed) / latest.length);
+        return [...prefix, head, notice, ...latest.map((message, index) => fitMessage(message, base[index] + capacity))];
+      }
+    }
+  }
+  return [...prefix, head, ...(available >= 0 && start === lastUser + 1 ? [] : [notice]), ...messages.slice(start)];
 }
 
 /** Provider messages with an active automatic-compaction summary injected before the kept suffix. */
@@ -289,6 +354,7 @@ export function buildProviderMessagesWithCompaction(stored: ChatMessage[], meta?
       const kept = buildProviderMessages(stored.slice(cutoffIndex));
       const summaryMessage: ProviderMessage = {
         role: 'user',
+        kind: 'summary',
         content: `[Автоматическое сжатие контекста] Краткое резюме предыдущей части сессии. Эти факты и договорённости извлечены из реальной истории; опирайся на них и не переспрашивай уже известное:\n\n${compaction.summary}`,
       };
       return [summaryMessage, ...kept];
@@ -443,7 +509,26 @@ async function runInterceptHooks(context: LoadedContext, event: string, payload:
 }
 
 export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Promise<RunAgentResult> {
+  const runId = uid('run_');
+  let leasedSessionId: string | undefined;
+  const reserveSession = (id: string) => {
+    runtime.store.beginRun(id, runId);
+    leasedSessionId = id;
+  };
+  if (input.sessionId) {
+    if (!runtime.store.getSession(input.sessionId)) throw new Error(`Сессия ${input.sessionId} не найдена.`);
+    reserveSession(input.sessionId);
+  }
+  try {
+    return await executeRun(runtime, input, runId, reserveSession);
+  } finally {
+    if (leasedSessionId) runtime.store.endRun(leasedSessionId, runId);
+  }
+}
+
+async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: string, reserveSession: (id: string) => void): Promise<RunAgentResult> {
   const { store, config } = runtime;
+  input.signal?.throwIfAborted();
   const startedAt = nowIso();
   const emit = input.emit ?? (() => {});
   const depth = input.depth ?? 0;
@@ -455,19 +540,21 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   if (!initialPrompt && !input.attachments?.length) {
     throw new Error('Пустой запрос: напишите сообщение или прикрепите файл.');
   }
-  const isNewSession = !input.sessionId;
   let session = input.sessionId ? store.getSession(input.sessionId) : undefined;
   if (input.sessionId && !session) throw new Error(`Сессия ${input.sessionId} не найдена.`);
   const savedGoalStatus = session?.meta.goal?.status;
+  const continueTask = /^(продолжай|continue)[.!]?$/i.test(initialPrompt);
   const resumeGoal = goalArg.toLowerCase() === 'resume'
-    || ((savedGoalStatus === 'paused' || savedGoalStatus === 'blocked') && /^(продолжай|continue)[.!]?$/i.test(initialPrompt));
+    || ((savedGoalStatus === 'paused' || savedGoalStatus === 'blocked') && continueTask);
   const cwd = path.resolve(session?.cwd || input.cwd || process.cwd());
   const providerId = input.profileId || session?.provider || config.provider;
   const profile = getActiveProfile(config, providerId);
   const model = input.model || (session && session.provider === profile.id ? session.model : '') || profile.model;
   let context = loadContext(cwd, config);
   const requestedMode = input.mode || session?.mode || config.agent.defaultMode || 'agent';
-  const mode = getMode(context, requestedMode, config.agent.defaultMode || 'agent');
+  const mode = input.forceReadOnly
+    ? BUILTIN_MODES.find((candidate) => candidate.id === 'plan')!
+    : getMode(context, requestedMode, config.agent.defaultMode || 'agent');
   const userPartsText = input.prompt || '';
   const expanded = expandSlashCommand(context, userPartsText);
   const userTurn = await buildUserTurn(userPartsText, input.attachments, cwd, profile);
@@ -485,6 +572,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   if (context.hookErrors?.length) {
     for (const err of context.hookErrors.slice(0, 3)) emit({ type: 'notice', message: err, level: 'warn' });
   }
+  input.signal?.throwIfAborted();
 
   if (!session) {
     session = store.createSession({
@@ -495,6 +583,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       mode: mode.id,
       ...(goalText ? { meta: { goal: { text: goalText, status: 'active' as const, createdAt: nowIso(), updatedAt: nowIso() } } } : {}),
     });
+    reserveSession(session.id);
     emit({ type: 'session_created', session });
   } else {
     const titlePatch =
@@ -509,7 +598,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   }
   if (!session) throw new Error('Не удалось создать сессию.');
   const sessionId = session.id;
-  emit({ type: 'run_start', sessionId });
+  emit({ type: 'run_start', sessionId, runId });
   if (goalText || resumeGoal) {
     const previous = store.getSession(sessionId)?.meta.goal;
     const text = goalText || previous?.text;
@@ -586,7 +675,8 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
 
   const spawnAgent: NonNullable<ToolContext['spawnAgent']> = ({ task, role, mode: requestedChildMode, title, model: requestedModel, profile: requestedProfile }) => {
     subagentSignal.throwIfAborted();
-    const childModeId = role === 'explorer' || mode.permission === 'readonly' ? 'plan' : requestedChildMode || mode.id;
+    const forceReadOnly = role === 'explorer' || mode.permission === 'readonly';
+    const childModeId = forceReadOnly ? 'plan' : requestedChildMode || mode.id;
     const childMode = getMode(context, childModeId, mode.id);
     // Keep an explicitly named model even if the gateway has no local catalogue entry.
     const knownProfiles = requestedModel
@@ -611,19 +701,17 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       status: 'running',
       task: truncate(task, 4_000),
     };
-    const updateActivity = (next: SubagentActivity, persist = false) => {
+    const updateActivity = (next: SubagentActivity) => {
       activity = next;
       const job = subagents.get(activity.id);
       if (!job) return;
       job.activity = next;
       if (!job.message?.toolResult) return;
       job.message.toolResult = { ...job.message.toolResult, subagent: next };
-      if (persist) {
-        try {
-          store.updateSubagentActivity(job.message.id, next);
-        } catch (error) {
-          emit({ type: 'notice', message: `Не удалось сохранить статус субагента: ${errorMessage(error)}`, level: 'warn' });
-        }
+      try {
+        store.updateSubagentActivity(job.message.id, next);
+      } catch (error) {
+        emit({ type: 'notice', message: `Не удалось сохранить статус субагента: ${errorMessage(error)}`, level: 'warn' });
       }
       emit({ type: 'subagent_status', messageId: job.message.id, subagent: next });
     };
@@ -653,6 +741,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       cwd,
       prompt: task,
       mode: childMode.id,
+      forceReadOnly,
       profileId: childProfile.id,
       model: childModel,
       signal: subagentSignal,
@@ -699,7 +788,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       status: subagentSignal.aborted ? 'cancelled' : 'failed',
       report: errorMessage(error),
     })).then((completed) => {
-      updateActivity(completed, true);
+      updateActivity(completed);
       return completed;
     }).finally(() => childStore.close());
     subagents.set(activity.id, { activity, report, collected: false });
@@ -784,7 +873,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   try {
     let compactionsThisRun = 0;
     let incompleteReplies = 0;
-    let planUpdated = false;
+    let planUpdated = continueTask && !!store.getSession(sessionId)?.meta.plan?.some((item) => item.status !== 'done');
     let providerFailures = 0;
     let outputContinuations = 0;
     let continuationHint: string | undefined;
@@ -803,9 +892,11 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         adapterFactory, extraTools, approvedTools,
       });
       const toolSpecs = callTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+      const currentSession = store.getSession(sessionId);
       const baseSystem = buildSystemPrompt({
         config, cwd, mode, model: stepModel, context, hookContext: contextHook, sessionId,
-        goal: store.getSession(sessionId)?.meta.goal,
+        goal: currentSession?.meta.goal,
+        plan: currentSession?.meta.plan,
         toolNames: new Set(callTools.map((tool) => tool.name)), unavailableMcp, startedAt,
       });
       const budgetTokens = Math.min(1_000_000, Math.max(800, Math.trunc(config.agent.contextBudgetTokens || 64_000)));
@@ -929,7 +1020,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       const adapter = adapterFactory(profile);
       let streamError: unknown;
       try {
-        for await (const delta of adapter.stream(prepared)) {
+        for await (const delta of streamProvider(adapter, prepared, runtime.providerIdleTimeoutMs)) {
           if (input.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
           if (delta.type === 'text') {
             text += delta.delta;
@@ -994,6 +1085,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       const latestGoal = latestMeta.goal;
       const goalIsActive = latestGoal?.status === 'active';
       const goalWasStopped = latestGoal && !goalIsActive && latestGoal.updatedAt !== activeGoal?.updatedAt;
+      const uncollectedSubagents = [...subagents.values()].some((job) => !job.collected);
       const pendingStep = planUpdated && !goalWasStopped
         ? latestMeta.plan?.find((item) => item.status === 'in_progress') ?? latestMeta.plan?.find((item) => item.status === 'pending')
         : undefined;
@@ -1003,7 +1095,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       // The parent has no more tool work in this response. Collect unclaimed reports
       // before the final answer so they can be handled in an ordinary tool round.
       if (!toolCalls.length && (!unfinished || incompleteReplies >= 3) && !outputRestricted && !outputTruncated
-        && step < maxSteps - 1 && [...subagents.values()].some((job) => !job.collected)) {
+        && step < maxSteps - 1 && uncollectedSubagents) {
         toolCalls.push({ id: uid('call_'), name: 'wait_agent', arguments: {} });
       }
 
@@ -1049,6 +1141,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
             ? stepLimit
             : 'Модель остановилась, пока в задаче оставалась работа. Отправьте «продолжай», чтобы возобновить её.');
         }
+        if (uncollectedSubagents) return finish(stepLimit);
         return finish();
       }
 
@@ -1081,7 +1174,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         let result: ToolResult;
         // tool.before hooks may rewrite arguments ({"args":{…}}) or block the call ({"block":true,"reason":"…"}).
         let blockedReason: string | undefined;
-        if (tool && !call.argumentError) {
+        if (tool && !call.argumentError && !input.signal?.aborted) {
           const nextArgs: Record<string, unknown> = { ...(call.arguments ?? {}) };
           const beforeHooks = await runInterceptHooks(context, 'tool.before', { sessionId, cwd, tool: call.name, args: nextArgs, callId: call.id });
           for (const run of beforeHooks) {
@@ -1096,7 +1189,9 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         }
         const needs = !!tool && !call.argumentError && !blockedReason && requiresApproval(tool, toolCtx) && !approvedTools.has(tool.name);
         emit({ type: 'tool_start', call, approvalRequired: needs });
-        if (call.argumentError) {
+        if (input.signal?.aborted) {
+          result = fail('Выполнение отменено до запуска инструмента.', { summary: 'Отменено' });
+        } else if (call.argumentError) {
           result = fail('Аргументы инструмента содержали неполный или некорректный JSON. Действие не выполнялось. Повтори корректный вызов с полным JSON-объектом. Длинное содержимое раздели на небольшие изменения.', {
             summary: 'Некорректные или обрезанные аргументы',
           });
@@ -1147,7 +1242,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
           }
         }
         // tool.after hooks may rewrite the output ({"output":"…"}) or append to it ({"append":"…"}).
-        if (tool && !blockedReason && !call.argumentError) {
+        if (tool && !blockedReason && !call.argumentError && !input.signal?.aborted) {
           const afterHooks = await runInterceptHooks(context, 'tool.after', {
             sessionId, cwd, tool: call.name, args: call.arguments ?? {}, callId: call.id, ok: result.ok, output: result.output, summary: result.summary,
           });
@@ -1186,7 +1281,11 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
 
       const results: Awaited<ReturnType<typeof runSingleTool>>[] = [];
       if ((runtime.parallelTools ?? true) && toolCalls.length > 1) {
-        results.push(...await Promise.all(toolCalls.map((call) => runSingleTool(call))));
+        const batch = await Promise.allSettled(toolCalls.map((call) => runSingleTool(call)));
+        for (const result of batch) {
+          if (result.status === 'rejected') throw result.reason;
+          results.push(result.value);
+        }
       } else {
         for (const call of toolCalls) results.push(await runSingleTool(call));
       }
