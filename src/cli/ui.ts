@@ -82,6 +82,7 @@ const TOOL_LABELS: Record<string, string> = {
   update_plan: 'План',
   load_skill: 'Навык',
   spawn_agent: 'Субагент',
+  wait_agent: 'Отчёты субагентов',
 };
 
 export class TerminalRenderer {
@@ -169,6 +170,13 @@ export class TerminalRenderer {
         this.planItems = event.items.map((i) => ({ title: i.title, status: i.status }));
         break;
       }
+      case 'subagent_status': {
+        this.breakLine();
+        const { title, model, status } = event.subagent;
+        const labels = { running: 'в работе', done: 'готово', failed: 'ошибка', cancelled: 'прерван' };
+        this.write(c.dim(`  Субагент ${title} (${model}) · ${labels[status]}\n`));
+        break;
+      }
       case 'approval_required': {
         this.breakLine();
         break;
@@ -211,6 +219,7 @@ export function printApproval(palette: Palette, request: ApprovalRequest): void 
   const c = palette;
   const out = process.stdout;
   out.write(`\n${c.yellow('◆')} ${c.bold(request.title)}\n`);
+  if (request.subagent) out.write(c.dim(`  Субагент: ${request.subagent.title}\n`));
   const lines = request.detail.split(/\r?\n/);
   const max = 70;
   const shown = lines.length > max ? [...lines.slice(0, max), `… ещё ${lines.length - max} строк`] : lines;

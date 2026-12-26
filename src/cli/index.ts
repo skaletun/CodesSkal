@@ -23,7 +23,7 @@ import { makePalette, TerminalRenderer, printApproval, toolHint, type Palette } 
 import { MarketplaceService } from '../core/marketplace.js';
 import type { MarketplaceItem } from '../core/marketplace-types.js';
 
-const VERSION = '0.9.4';
+const VERSION = '0.9.5';
 
 function makeColors(argv: string[] = process.argv): Palette {
   const enabled = !!process.stdout.isTTY && !process.env.NO_COLOR && !argv.includes('--no-color');
@@ -100,6 +100,18 @@ async function askApprovalInteractive(palette: Palette, question: (prompt: strin
     if (['a', 'always', 'в', 'всегда'].includes(answer)) return { approved: true, remember: true };
     output.write(palette.dim('  Ответьте y, n или a.\n'));
   }
+}
+
+function queueTerminalApprovals(palette: Palette, rl: readline.Interface) {
+  let pending = Promise.resolve();
+  return (request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision> => {
+    const answer = pending.then(() => {
+      if (signal?.aborted) return { approved: false };
+      return askApprovalInteractive(palette, (prompt) => rl.question(prompt, { signal }), request);
+    });
+    pending = answer.then(() => undefined, () => undefined);
+    return answer;
+  };
 }
 
 async function runOneShot(argv: string[]): Promise<number> {
@@ -203,9 +215,10 @@ async function runOneShot(argv: string[]): Promise<number> {
   process.on('SIGINT', onSigint);
   if (!flags.json) output.write(`${c.dim('Запуск')} ${c.bold(profile.name)}/${flags.model || session?.model || profile.model} ${c.dim('· режим')} ${mode} ${c.dim('· папка')} ${session?.cwd || baseCwd}\n`);
   let approvalNoticeShown = false;
-  const approve = async (request: ApprovalRequest): Promise<ApprovalDecision> => {
+  const approveInteractive = rl ? queueTerminalApprovals(c, rl) : undefined;
+  const approve = async (request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision> => {
     if (flags.json) return { approved: false };
-    if (rl) return askApprovalInteractive(c, (p) => rl.question(p), request);
+    if (approveInteractive) return approveInteractive(request, signal);
     if (!approvalNoticeShown) {
       approvalNoticeShown = true;
       output.write(c.dim(`  Действие «${request.title}» не подтверждено: нет TTY. Используйте --mode auto или --read-only.\n`));
@@ -274,6 +287,7 @@ async function runChat(argv: string[]): Promise<number> {
   let state: ChatState = { cwd: validateCwd(cwd || process.cwd()) };
   const rl = readline.createInterface({ input, output, terminal: true, historySize: 200 });
   const question = (prompt: string) => rl.question(prompt);
+  const approve = queueTerminalApprovals(c, rl);
   let running: AbortController | undefined;
   rl.on('SIGINT', () => {
     if (running) {
@@ -562,7 +576,7 @@ async function runChat(argv: string[]): Promise<number> {
           model: state.model,
           signal: running.signal,
           emit: (event) => {
-            if (event.type === 'session_created') {
+            if (event.type === 'session_created' && !event.session.parentId) {
               state.sessionId = event.session.id;
               state.cwd = event.session.cwd;
               state.modeId = event.session.mode;
@@ -570,7 +584,7 @@ async function runChat(argv: string[]): Promise<number> {
             }
             renderer.onEvent(event);
           },
-          approve: (request) => askApprovalInteractive(c, question, request),
+          approve,
         });
         renderer.finish();
         if (result.session) {

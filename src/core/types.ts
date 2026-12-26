@@ -44,6 +44,7 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  argumentError?: true;
 }
 
 export interface ToolResult {
@@ -55,6 +56,16 @@ export interface ToolResult {
   media?: ContentPart[];
   durationMs?: number;
   diff?: string;
+  subagent?: SubagentActivity;
+}
+
+export interface SubagentActivity {
+  id: string;
+  title: string;
+  profile: string;
+  model: string;
+  status: 'running' | 'done' | 'failed' | 'cancelled';
+  report?: string;
 }
 
 export type MessageRole = 'user' | 'assistant' | 'tool';
@@ -336,6 +347,7 @@ export interface ApprovalRequest {
   risk: ApprovalRisk;
   cwd: string;
   createdAt: string;
+  subagent?: Pick<SubagentActivity, 'id' | 'title'>;
 }
 
 export interface ApprovalDecision {
@@ -359,6 +371,7 @@ export type AgentEvent =
   | { type: 'compaction'; info: CompactionInfo }
   | { type: 'usage'; usage: Usage }
   | { type: 'session_created'; session: Session }
+  | { type: 'subagent_status'; messageId: string; subagent: SubagentActivity }
   | { type: 'title'; title: string }
   | { type: 'notice'; message: string; level?: 'info' | 'warn' | 'error' }
   | { type: 'done'; sessionId: string; messageId?: string; usage?: Usage }

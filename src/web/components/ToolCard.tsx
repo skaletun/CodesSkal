@@ -49,6 +49,7 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   update_plan: ListChecks,
   load_skill: BookOpenCheck,
   spawn_agent: Users,
+  wait_agent: Users,
 };
 
 const TOOL_LABELS: Record<string, [string, string]> = {
@@ -69,6 +70,7 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   update_plan: ['План работы', 'Update plan'],
   load_skill: ['Навык', 'Load skill'],
   spawn_agent: ['Субагент', 'Subagent'],
+  wait_agent: ['Отчёты субагентов', 'Subagent reports'],
 };
 
 export function toolTitle(name: string, locale: 'ru' | 'en'): string {
@@ -116,22 +118,28 @@ interface ToolCardProps {
 export function ToolCard({ toolName, args, result, status, live = false }: ToolCardProps) {
   const { t, locale } = useI18n();
   const prefs = useAppStore((s) => s.prefs);
-  const failed = result ? !result.ok && status !== 'rejected' : false;
+  const subagent = result?.subagent;
+  const liveSubagent = useAppStore((s) => subagent?.status === 'running' && Object.values(s.activeToolCalls).some((item) => item.result?.subagent?.id === subagent.id));
+  const subagentStatus = subagent?.status === 'running' && !liveSubagent ? 'cancelled' : subagent?.status;
+  const failed = subagentStatus === 'failed' || (result ? !result.ok && status !== 'rejected' : false);
   const rejected = status === 'rejected' || (!!result?.summary && /отклонено пользователем/i.test(result.summary));
-  const running = status === 'running';
+  const running = status === 'running' || subagentStatus === 'running';
   const [open, setOpen] = useState<boolean>(false);
   const Icon = toolIcon(toolName);
   const title = toolTitle(toolName, locale);
   const hint = toolArgHint(toolName, args, locale);
-  const summary = result?.summary || (running ? t('chat.toolRunning') : failed ? t('chat.toolFailed') : rejected ? t('chat.toolRejected') : t('chat.toolDone'));
+  const subagentLabels = locale === 'en'
+    ? { running: 'Working', done: 'Completed', failed: 'Failed', cancelled: 'Interrupted' }
+    : { running: 'В работе', done: 'Завершил работу', failed: 'Ошибка', cancelled: 'Прерван' };
+  const summary = subagentStatus ? subagentLabels[subagentStatus] : result?.summary || (running ? t('chat.toolRunning') : failed ? t('chat.toolFailed') : rejected ? t('chat.toolRejected') : t('chat.toolDone'));
   const duration = result?.durationMs ? `${result.durationMs < 1000 ? `${Math.round(result.durationMs)} мс` : `${(result.durationMs / 1000).toFixed(result.durationMs < 10_000 ? 1 : 0)} с`}` : '';
   const hasDetails = !!(args || result);
 
-  const outputText = result?.output || '';
+  const outputText = subagent?.report || result?.output || '';
   const hasDiff = !!result?.diff;
 
   return (
-    <div className={`tool-card ${running ? 'is-running' : ''} ${failed ? 'is-failed' : ''} ${rejected ? 'is-rejected' : ''} ${open ? 'is-open' : ''}`} data-tool={toolName}>
+    <div className={`tool-card ${running ? 'is-running' : ''} ${failed ? 'is-failed' : ''} ${rejected ? 'is-rejected' : ''} ${open ? 'is-open' : ''}`} data-tool={toolName} data-subagent-status={subagentStatus}>
       <button
         type="button"
         className="tool-head"
@@ -142,19 +150,20 @@ export function ToolCard({ toolName, args, result, status, live = false }: ToolC
         <span className="tool-main">
           <span className="tool-title-row">
             <span className="tool-title">{title}</span>
-            {hint && <code className="tool-hint" title={hint}>{hint}</code>}
+            {(subagent?.title || hint) && <code className="tool-hint" title={subagent?.title || hint}>{subagent?.title || hint}</code>}
           </span>
           <span className="tool-sub">
             {running ? (
               <><span className="tool-spinner" aria-hidden="true" /><span>{summary}</span></>
             ) : failed ? (
               <><X size={12} /> <span>{summary}</span></>
-            ) : rejected ? (
+            ) : rejected || subagentStatus === 'cancelled' ? (
               <><CircleSlash size={12} /> <span>{summary}</span></>
             ) : (
               <><Check size={12} /> <span>{summary}</span></>
             )}
             {duration && <span className="tool-duration">· {duration}</span>}
+            {subagent && <code className="tool-hint" title={`${subagent.profile} / ${subagent.model}`}>{subagent.profile} / {subagent.model}</code>}
             {live && <span className="tool-live-note">· live</span>}
           </span>
         </span>

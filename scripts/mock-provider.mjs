@@ -138,6 +138,21 @@ function decide(body) {
     };
   }
   const info = toolCallsSinceLastUser(messages);
+  if (info.userText === 'Проверка фоновой работы субагента') {
+    let tools = [];
+    if (!info.names.includes('spawn_agent')) tools = [{ name: 'spawn_agent', arguments: { task: 'Проверка подтверждения субагента', title: 'Дочерняя проверка', model: 'mock-coder-pro' } }];
+    else if (!info.names.includes('read_file')) tools = [
+      { name: 'write_file', rawArguments: '{"path":"invalid-check.txt","content":"обрезано' },
+      { name: 'read_file', arguments: { path: 'README.md' } },
+    ];
+    else if (!info.names.includes('wait_agent')) tools = [{ name: 'wait_agent', arguments: {} }];
+    return { kind: 'delegation', reasoning: '', text: tools.length ? '' : 'Отчёт субагента получен.', tools };
+  }
+  if (info.userText === 'Проверка подтверждения субагента') {
+    if (body.model !== 'mock-coder-pro') return { kind: 'delegation-child', reasoning: '', text: 'Модель субагента не переключилась.', tools: [] };
+    const tools = info.names.includes('write_file') ? [] : [{ name: 'write_file', arguments: { path: 'subagent-check.txt', content: 'Проверка' } }];
+    return { kind: 'delegation-child', reasoning: '', text: tools.length ? '' : 'Дочерняя проверка завершена.', tools };
+  }
   if (/релиз|release|заметк.*релиз/i.test(info.userText) || info.names.some((n) => ['list_files', 'update_plan', 'write_file'].includes(n))) {
     const turn = releaseTurn(messages);
     if (turn.tools.length === 0) return { kind: 'release-final', ...releaseFinalAnswer(), reasoning: turn.reasoning, tools: [] };
@@ -232,7 +247,7 @@ const server = http.createServer((req, res) => {
       if (decision.tools.length) {
         for (let i = 0; i < decision.tools.length; i++) {
           const tool = decision.tools[i];
-          const args = JSON.stringify(tool.arguments);
+          const args = tool.rawArguments ?? JSON.stringify(tool.arguments);
           const id = `call_mock_${Date.now()}_${i}`;
           chunk({ tool_calls: [{ index: i, id, type: 'function', function: { name: tool.name, arguments: args.slice(0, 24) } }] });
           for (let p = 24; p < args.length; p += 220) {

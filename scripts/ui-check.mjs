@@ -789,6 +789,34 @@ try {
   check('delete removes only the chosen request and its answer', afterDeleteUsers.length === 1 && afterDeleteUsers[0].includes('Оставить этот вопрос') && afterDeleteAnswers.length === 1 && afterDeleteAnswers[0].includes('Оставить этот вопрос') && !afterDeleteAnswers[0].includes('Удалить этот вопрос'), afterDeleteUsers.join(' | '));
   check('deleting one turn preserves the remaining stored history', deletedStored.messages.filter((m) => m.role === 'user').length === 1 && deletedStored.messages.filter((m) => m.role === 'assistant' && m.content).length === 1);
 
+  // The child can await approval while the parent's tools keep running in the same chat.
+  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.locator('.composer-input').fill('Проверка фоновой работы субагента');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForURL(/\/chat\/[^/]+$/);
+  const parentChat = page.url();
+  const spawnApproval = page.locator('.approval-card', { hasText: 'spawn_agent' });
+  await spawnApproval.locator('.btn-secondary').click();
+  const childApproval = page.locator('.approval-card', { hasText: 'subagent-check.txt' });
+  await childApproval.waitFor();
+  await page.locator('.tool-card[data-tool="read_file"]:not(.is-running)').waitFor();
+  const subagentCard = page.locator('.tool-card[data-tool="spawn_agent"]');
+  check('parent tools run while the child awaits approval in the original chat', page.url() === parentChat
+    && (await page.locator('.chat-head h1').innerText()).includes('Проверка фоновой работы субагента')
+    && (await childApproval.getAttribute('aria-label')) === 'Подтверждение для субагента'
+    && (await subagentCard.getAttribute('data-subagent-status')) === 'running'
+    && (await subagentCard.innerText()).includes('mock-coder-pro'));
+  check('invalid tool JSON is shown on its own card and the parent keeps working', (await page.locator('.tool-card[data-tool="write_file"].is-failed').innerText()).includes('Некорректные или обрезанные аргументы'));
+  await childApproval.locator('.btn-ghost').click();
+  await page.locator('.msg-row-assistant .assistant-markdown', { hasText: 'Отчёт субагента получен.' }).waitFor();
+  await page.locator('.composer .stop-btn').waitFor({ state: 'hidden' });
+  const parentConversation = await api('/api/sessions/' + new URL(parentChat).pathname.split('/').pop());
+  check('the parent stores the child report and the final reply', parentConversation.messages.some((m) => m.toolName === 'wait_agent' && m.content.includes('Дочерняя проверка завершена.'))
+    && parentConversation.messages.at(-1)?.content === 'Отчёт субагента получен.'
+    && (await subagentCard.getAttribute('data-subagent-status')) === 'done');
+  const allSessions = await api('/api/sessions?includeChildren=1');
+  check('subagent progress never creates an additional chat', allSessions.sessions.every((item) => item.parentId !== parentConversation.session.id));
+
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base, { waitUntil: 'networkidle' });

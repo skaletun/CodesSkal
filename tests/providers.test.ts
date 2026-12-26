@@ -208,6 +208,28 @@ describe('OpenAI-compatible adapter', () => {
 });
 
 describe('Anthropic adapter', () => {
+  it('keeps the IDs of malformed tool arguments and continues decoding sibling calls', async () => {
+    const mock = await startMock((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      send({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_bad', name: 'write_file', input: {} } });
+      send({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"content":"unfinished' } });
+      send({ type: 'content_block_stop', index: 0 });
+      send({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_good', name: 'read_file', input: { path: 'README.md' } } });
+      send({ type: 'content_block_stop', index: 1 });
+      send({ type: 'message_delta', delta: { stop_reason: 'tool_use' } });
+      send({ type: 'message_stop' });
+      res.end();
+    });
+    cleanups.push(mock.close);
+    const request = openAiRequest(mock.url);
+    const result = await collectCompletion(new AnthropicAdapter(), { ...request, profile: { ...request.profile, kind: 'anthropic' } });
+    expect(result.toolCalls).toEqual([
+      { id: 'toolu_bad', name: 'write_file', arguments: {}, argumentError: true },
+      { id: 'toolu_good', name: 'read_file', arguments: { path: 'README.md' } },
+    ]);
+  });
+
   it('streams thinking, text, tool_use input_json deltas and usage; converts messages and tools', async () => {
     const mock = await startMock((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });

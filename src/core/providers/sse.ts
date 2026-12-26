@@ -134,3 +134,43 @@ export function friendlyHttpHint(status: number, providerName: string): string {
   if (status >= 500) return `Сервер ${providerName} временно недоступен.`;
   return '';
 }
+
+const transientStatuses = new Set([408, 429, 500, 502, 503, 504, 529]);
+const transientCodes = new Set(['overloaded_error', 'rate_limit_error', 'server_error', 'api_error', 'temporarily_unavailable']);
+const connectionCodes = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+
+class TransientProviderError extends Error {
+  constructor(message: string, readonly retryAfterMs = 0) {
+    super(message);
+  }
+}
+
+export async function providerHttpError(response: Response, provider: string): Promise<Error> {
+  const detail = await readHttpError(response);
+  const hint = friendlyHttpHint(response.status, provider);
+  const message = `${provider}: ${detail}${hint ? `\n${hint}` : ''}`;
+  if (!transientStatuses.has(response.status) || /insufficient_quota|billing_hard_limit/i.test(detail)) return new Error(message);
+  const retryAfter = response.headers.get('retry-after');
+  const parsed = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : retryAfter ? Date.parse(retryAfter) - Date.now() : 0;
+  return new TransientProviderError(message, Number.isNaN(parsed) ? 0 : Math.max(0, parsed));
+}
+
+export function providerStreamError(provider: string, data: unknown): Error {
+  const error = data as { message?: string; type?: string; code?: string } | undefined;
+  const message = `${provider}: ${typeof data === 'string' ? data : error?.message || 'Ошибка потока ответа'}`;
+  return transientCodes.has(error?.code || error?.type || '') ? new TransientProviderError(message) : new Error(message);
+}
+
+export function providerRetryDelay(error: unknown, failures: number): number | undefined {
+  if (failures >= 2) return undefined;
+  if (error instanceof TransientProviderError) {
+    // Let the user decide when retrying requires a longer wait.
+    if (error.retryAfterMs > 10_000) return undefined;
+    return Math.max(error.retryAfterMs, 400 * (failures + 1));
+  }
+  const direct = error as { code?: string; cause?: { code?: string; cause?: { code?: string } } } | undefined;
+  if ([direct?.code, direct?.cause?.code, direct?.cause?.cause?.code].some((code) => typeof code === 'string' && connectionCodes.has(code))) {
+    return 400 * (failures + 1);
+  }
+  return undefined;
+}

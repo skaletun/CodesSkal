@@ -1,22 +1,13 @@
-import type { ContentPart, ProviderAdapter, ProviderDelta, ProviderMessage, ProviderRequest, ToolCall, Usage } from '../types.js';
-import { uid } from '../util.js';
-import { friendlyHttpHint, parseSse, readHttpError } from './sse.js';
+import type { ContentPart, ProviderAdapter, ProviderDelta, ProviderMessage, ProviderRequest, Usage } from '../types.js';
+import { errorMessage, uid } from '../util.js';
+import { parseSse, providerHttpError, providerStreamError } from './sse.js';
+import { decodeToolCall } from './tool-call.js';
 
 function messagesEndpoint(baseUrl: string): string {
   const base = baseUrl.trim().replace(/\/+$/, '');
   if (/\/v1\/messages$/i.test(base)) return base;
   if (/\/v1$/i.test(base)) return `${base}/messages`;
   return `${base}/v1/messages`;
-}
-
-function parseArgs(raw: string): Record<string, unknown> {
-  if (!raw.trim()) return {};
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { value: parsed };
-  } catch {
-    throw new Error(`Anthropic вернул некорректные аргументы инструмента: ${raw.slice(0, 200)}`);
-  }
 }
 
 interface AnthropicBlock {
@@ -122,16 +113,13 @@ export class AnthropicAdapter implements ProviderAdapter {
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: request.signal });
     } catch (error) {
       if ((error as Error).name === 'AbortError') throw error;
-      throw new Error(`Не удалось подключиться к ${profile.name} (${endpoint}): ${(error as Error).message}`);
+      throw new Error(`Не удалось подключиться к ${profile.name} (${endpoint}): ${errorMessage(error)}`, { cause: error });
     }
-    if (!response.ok) {
-      const detail = await readHttpError(response);
-      const hint = friendlyHttpHint(response.status, profile.name);
-      throw new Error(`${profile.name}: ${detail}${hint ? `\n${hint}` : ''}`);
-    }
+    if (!response.ok) throw await providerHttpError(response, profile.name);
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
       const data = (await response.json()) as Record<string, unknown>;
+      if (data.error) throw providerStreamError(profile.name, data.error);
       const usage = data.usage as Record<string, number> | undefined;
       if (usage) yield { type: 'usage', usage: { inputTokens: usage.input_tokens ?? 0, outputTokens: usage.output_tokens ?? 0, totalTokens: (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0) } };
       const blocks = (data.content as Array<Record<string, unknown>> | undefined) ?? [];
@@ -139,14 +127,14 @@ export class AnthropicAdapter implements ProviderAdapter {
         if (block.type === 'text' && typeof block.text === 'string') yield { type: 'text', delta: block.text };
         else if (block.type === 'thinking' && typeof block.thinking === 'string') yield { type: 'reasoning', delta: block.thinking };
         else if (block.type === 'tool_use') {
-          yield { type: 'tool_call', call: { id: String(block.id ?? uid('call_')), name: String(block.name ?? ''), arguments: (block.input as Record<string, unknown>) ?? {} } };
+          yield { type: 'tool_call', call: decodeToolCall(String(block.id ?? uid('call_')), String(block.name ?? 'unknown_tool'), block.input) };
         }
       }
       yield { type: 'done', finishReason: (data.stop_reason as string | undefined) ?? undefined };
       return;
     }
 
-    const toolBlocks = new Map<number, { id: string; name: string; json: string; initial?: Record<string, unknown> }>();
+    const toolBlocks = new Map<number, { id: string; name: string; json: string; initial?: unknown }>();
     let usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let usageChanged = false;
     let stopReason: string | undefined;
@@ -173,9 +161,9 @@ export class AnthropicAdapter implements ProviderAdapter {
         if (block.type === 'tool_use') {
           toolBlocks.set(index, {
             id: String(block.id ?? uid('call_')),
-            name: String(block.name ?? ''),
+            name: String(block.name ?? 'unknown_tool'),
             json: '',
-            initial: (block.input as Record<string, unknown> | undefined) ?? undefined,
+            initial: block.input,
           });
         } else if (block.type === 'text' && typeof block.text === 'string' && block.text) {
           yield { type: 'text', delta: block.text };
@@ -195,8 +183,7 @@ export class AnthropicAdapter implements ProviderAdapter {
         const entry = toolBlocks.get(index);
         if (entry) {
           toolBlocks.delete(index);
-          const args = entry.json.trim() ? parseArgs(entry.json) : entry.initial ?? {};
-          yield { type: 'tool_call', call: { id: entry.id, name: entry.name, arguments: args } };
+          yield { type: 'tool_call', call: decodeToolCall(entry.id, entry.name, entry.json || entry.initial) };
         }
       } else if (type === 'message_delta') {
         const delta = payload.delta as { stop_reason?: string } | undefined;
@@ -208,18 +195,15 @@ export class AnthropicAdapter implements ProviderAdapter {
           usageChanged = true;
         }
       } else if (type === 'message_stop') {
-        if (usageChanged) yield { type: 'usage', usage };
-        yield { type: 'done', finishReason: stopReason };
-        return;
+        break;
       } else if (type === 'error') {
-        const err = payload.error as { message?: string } | undefined;
-        throw new Error(`${profile.name}: ${err?.message ?? 'stream error'}`);
+        throw providerStreamError(profile.name, payload.error);
       }
     }
-    // Stream closed without message_stop.
-    for (const [index, entry] of [...toolBlocks.entries()].sort((a, b) => a[0] - b[0])) {
-      const args = entry.json.trim() ? parseArgs(entry.json) : entry.initial ?? {};
-      yield { type: 'tool_call', call: { id: entry.id, name: entry.name, arguments: args } };
+    // A block without content_block_stop is incomplete. Keep its ID so the
+    // model receives a rejection and can resend it without executing it.
+    for (const [, entry] of [...toolBlocks].sort(([first], [second]) => first - second)) {
+      yield { type: 'tool_call', call: { id: entry.id, name: entry.name, arguments: {}, argumentError: true } };
     }
     if (usageChanged) yield { type: 'usage', usage };
     yield { type: 'done', finishReason: stopReason };
