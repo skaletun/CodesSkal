@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OpenAiCompatibleAdapter, loadRequestDialect, sanitizeOpenAiMessages } from '../src/core/providers/openai.js';
 import { collectCompletion } from '../src/core/providers/index.js';
+import { fastServiceTier } from '../src/core/providers/speed.js';
 import { quickCompletion } from '../src/core/agent.js';
 import { ComputerController, type DesktopRect } from '../src/core/computer.js';
 import { computerUseTool, normalizeComputerToolAction, setComputerUseControllerFactory, type ComputerUseControllerLike } from '../src/core/tools/computer.js';
@@ -69,6 +70,44 @@ function request(baseUrl: string, profileOverrides: Partial<ProviderProfile> = {
 }
 
 describe('OpenAI-compatible automatic request adaptation', () => {
+  it('only offers fast processing on documented endpoints or opted-in gateways', () => {
+    const profile = request('https://api.openai.com/v1').profile;
+    expect(fastServiceTier(profile, 'gpt-5.4-2026-03-05')).toBe('fast');
+    expect(fastServiceTier(profile, 'gpt-5.4-mini')).toBeUndefined();
+    expect(fastServiceTier({ ...profile, baseUrl: 'https://api.openai.com.example.net' }, 'gpt-5.4')).toBeUndefined();
+    expect(fastServiceTier({ ...profile, baseUrl: 'https://openrouter.ai/api/v1' }, 'openai/gpt-5.4')).toBe('priority');
+    expect(fastServiceTier({ ...profile, baseUrl: 'https://gateway.example', fastServiceTier: 'fast' }, 'coding-model')).toBe('fast');
+  });
+
+  it('requests the selected service tier and reports the tier the provider actually used', async () => {
+    tempHome();
+    const mock = await startMock((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: {"service_tier":"default","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    });
+    cleanups.push(mock.close);
+    const adapter = new OpenAiCompatibleAdapter();
+    const deltas = [];
+    for await (const delta of adapter.stream(request(mock.url, {}, { serviceTier: 'priority' }))) deltas.push(delta);
+    expect(deltas).toContainEqual({ type: 'service_tier', tier: 'default' });
+    expect(mock.requests[0].body).toHaveProperty('service_tier', 'priority');
+    await collectCompletion(adapter, request(mock.url, {}, { serviceTier: 'default' }));
+    expect(mock.requests[1].body).toHaveProperty('service_tier', 'default');
+    await collectCompletion(adapter, request(mock.url));
+    expect(mock.requests[2].body).not.toHaveProperty('service_tier');
+  });
+
+  it('surfaces a rejected fast tier without silently retrying at another tier', async () => {
+    tempHome();
+    const mock = await startMock((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { param: 'service_tier', message: 'Fast tier is unsupported' } }));
+    });
+    cleanups.push(mock.close);
+    await expect(collectCompletion(new OpenAiCompatibleAdapter(), request(mock.url, {}, { serviceTier: 'priority' }))).rejects.toThrow('Fast tier is unsupported');
+    expect(mock.requests).toHaveLength(1);
+  });
+
   it('repairs interrupted tool turns and orphan tool results before sending', () => {
     const input = [
       { role: 'system', content: 'sys' },

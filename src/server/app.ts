@@ -36,7 +36,7 @@ import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.10';
+export const APP_VERSION = '0.9.11';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -116,6 +116,7 @@ function validateProfile(input: Partial<ProviderProfile>, base?: ProviderProfile
   p.visionModel = String(p.visionModel ?? '').trim() || undefined;
   p.audioModel = String(p.audioModel ?? '').trim() || undefined;
   p.reasoningEffort = ['low', 'medium', 'high'].includes(String(p.reasoningEffort)) ? p.reasoningEffort : '';
+  if (p.fastServiceTier !== 'fast' && p.fastServiceTier !== 'priority') delete p.fastServiceTier;
   if (!p.baseUrl) throw new HttpError(400, 'Укажите Base URL провайдера.');
   if (!p.model) throw new HttpError(400, 'Укажите модель по умолчанию.');
   return p;
@@ -234,6 +235,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const patch = (req.body ?? {}) as Partial<AppConfig>;
     delete (patch as Record<string, unknown>).version;
     const current = loadConfig();
+    if (patch.ui?.fastMode !== undefined && typeof patch.ui.fastMode !== 'boolean') throw new HttpError(400, 'fastMode должен быть логическим значением.');
     const merged = deepMerge(current, patch);
     merged.version = 1;
     if (patch.agent?.maxSteps !== undefined) merged.agent.maxSteps = Math.min(64, Math.max(1, Math.trunc(Number(merged.agent.maxSteps) || 24)));
@@ -672,6 +674,7 @@ export function createApp(options: CreateAppOptions = {}) {
       mode?: string;
       profileId?: string;
       model?: string;
+      fastMode?: boolean;
     };
     const prompt = typeof body.prompt === 'string' ? body.prompt : '';
     const attachments = Array.isArray(body.attachments) ? body.attachments.filter((a) => a && typeof a.path === 'string' && fs.existsSync(a.path)) : [];
@@ -762,6 +765,7 @@ export function createApp(options: CreateAppOptions = {}) {
       mode: body.mode,
       profileId: body.profileId,
       model: body.model,
+      fastMode: typeof body.fastMode === 'boolean' ? body.fastMode : undefined,
       signal: controller.signal,
       emit: send,
       approve,

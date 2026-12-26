@@ -194,6 +194,8 @@ export interface ProviderProfile {
   visionModel?: string;
   audioModel?: string;
   reasoningEffort?: ReasoningEffort;
+  /** Explicit request value for a custom OpenAI-compatible gateway with a fast service tier. */
+  fastServiceTier?: 'priority' | 'fast';
   builtin?: boolean;
   noKeyRequired?: boolean;
   headers?: Record<string, string>;
@@ -261,6 +263,7 @@ export interface AppConfig {
   };
   ui: {
     locale: Locale;
+    fastMode?: boolean;
   };
 }
 
@@ -326,6 +329,7 @@ export interface ProviderRequest {
   tools: ProviderToolSpec[];
   temperature?: number | null;
   maxTokens?: number;
+  serviceTier?: 'default' | 'priority' | 'fast';
   signal?: AbortSignal;
   purpose?: 'chat' | 'vision' | 'audio' | 'title' | 'compact';
 }
@@ -335,6 +339,7 @@ export type ProviderDelta =
   | { type: 'reasoning'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'usage'; usage: Usage }
+  | { type: 'service_tier'; tier: string | null }
   | { type: 'done'; finishReason?: string };
 
 export interface ProviderAdapter {
