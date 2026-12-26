@@ -9,6 +9,7 @@ import type {
   ToolResult,
 } from '../types.js';
 import type { CodesSkalStore } from '../store.js';
+import type { MarketplaceService } from '../marketplace.js';
 
 export type ToolCategory = 'read' | 'write' | 'exec' | 'network' | 'media' | 'agent';
 
@@ -30,6 +31,8 @@ export interface ToolContext {
   spawnAgent?: (input: { task: string; role: string; mode?: string; title?: string; model?: string; profile?: string }) => SubagentActivity;
   waitForAgents?: (agentIds?: string[]) => Promise<SubagentActivity[]>;
   approvedTools?: Set<string>;
+  marketplace?: MarketplaceService;
+  extensionsChanged?: (restartServer?: string) => void;
 }
 
 export interface ToolDefinition {

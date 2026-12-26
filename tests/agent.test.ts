@@ -178,6 +178,9 @@ describe('agent loop', () => {
     const routed: Array<[string, string, string]> = [];
     const { factory } = createAdapterFactory(async function* (req) {
       if (req.system.includes('Активный режим: План')) {
+        expect(req.system).toContain('## Расширения CodesSkal');
+        expect(req.tools?.some((tool) => tool.name === 'search_extensions')).toBe(true);
+        expect(req.tools?.some((tool) => tool.name === 'install_extension')).toBe(false);
         const task = req.messages.find((message) => message.role === 'user')?.content ?? '';
         const parser = task.includes('parser');
         if (!req.messages.some((message) => message.role === 'tool')) {

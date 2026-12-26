@@ -101,7 +101,7 @@ function headersWithAuth(base: Record<string, string>, authorization: string | u
 
 /** Expand ${ENV_VAR} placeholders used by plugin and registry MCP manifests. */
 function expandRuntimeVars(value: string): string {
-  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name: string) => process.env[name] ?? match);
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name: string) => process.env[name] ?? (name === 'CODESKAL_NODE' ? process.execPath : match));
 }
 
 abstract class McpClientBase {
@@ -136,7 +136,7 @@ abstract class McpClientBase {
           {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: 'CodesSkal', version: '0.9.7' },
+            clientInfo: { name: 'CodesSkal', version: '0.9.8' },
           },
           15_000,
         );
@@ -540,9 +540,10 @@ export class McpManager {
     return client;
   }
 
-  async getToolDefinitions(servers: Record<string, McpServerConfig>): Promise<{ tools: ToolDefinition[]; errors: string[] }> {
+  async getToolDefinitions(servers: Record<string, McpServerConfig>): Promise<{ tools: ToolDefinition[]; errors: string[]; unavailable: string[] }> {
     const tools: ToolDefinition[] = [];
     const errors: string[] = [];
+    const unavailable: string[] = [];
     for (const [serverId, config] of Object.entries(servers)) {
       if (!isUsableServer(config)) continue;
       try {
@@ -568,10 +569,11 @@ export class McpManager {
           });
         }
       } catch (error) {
+        unavailable.push(serverId);
         errors.push(`MCP «${serverId}»: ${(error as Error).message}`);
       }
     }
-    return { tools, errors };
+    return { tools, errors, unavailable };
   }
 
   async callTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<ToolResult> {
@@ -643,6 +645,11 @@ export class McpManager {
       }
     }
     return out;
+  }
+
+  closeServer(id: string): void {
+    this.clients.get(id)?.close();
+    this.clients.delete(id);
   }
 
   closeAll(): void {

@@ -362,6 +362,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const context = await getJson<ContextResponse>(`/api/context?cwd=${encodeURIComponent(target)}`);
       const state = get();
+      if (currentCwd(state) !== target) return;
       const config = state.config;
       const patch: Partial<AppState> = { context };
       if (!context.modes.some((m) => m.id === state.selectedMode)) {
@@ -688,6 +689,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           break;
         }
         case 'run_start':
+          break;
+        case 'extensions_changed':
+          void get().loadContext(event.cwd);
           break;
         case 'message_start': {
           hadErrorMessage = false;

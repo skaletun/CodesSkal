@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import * as tar from 'tar';
-import { ensureDir, nowIso, parseFrontmatter, slugify, uid } from './util.js';
+import { ensureDir, isPathInside, nowIso, parseFrontmatter, resolveWithin, slugify, uid } from './util.js';
 import { getHomeDir, loadConfig, saveConfig } from './config.js';
+import { extensionFolder, extensionRoot, populateExtension, type ExtensionScope } from './extension-files.js';
 import type { McpServerConfig } from './types.js';
 import type {
   MarketplaceCategory,
@@ -25,7 +26,7 @@ import type {
 } from './marketplace-types.js';
 
 const execFileAsync = promisify(execFile);
-const USER_AGENT = 'CodesSkal-Marketplace/0.9.7';
+const USER_AGENT = 'CodesSkal-Marketplace/0.9.8';
 const MCP_REGISTRY = 'https://registry.modelcontextprotocol.io/v0/servers';
 const TTL_SEARCH = 5 * 60_000;
 const TTL_FEATURED = 20 * 60_000;
@@ -496,6 +497,12 @@ function sanitizeSubdir(subdir: string): string[] {
     if (part === '..') throw new Error('Некорректный путь внутри архива.');
     return part;
   });
+}
+
+function regularExtensionEntry(source: string): boolean {
+  const stat = fs.lstatSync(source);
+  if (!stat.isFile() && !stat.isDirectory()) throw new Error('Расширение должно содержать обычные файлы и папки без символических ссылок.');
+  return true;
 }
 
 export class MarketplaceService {
@@ -983,7 +990,7 @@ export class MarketplaceService {
     }
   }
 
-  private async extractArchive(buffer: Buffer, subdir: string, destDir: string): Promise<void> {
+  private async extractArchive(buffer: Buffer, subdir: string, destDir: string, rejectLinks = false): Promise<void> {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codeskal-mkt-extract-'));
     try {
       const archivePath = path.join(tmp, 'source.tgz');
@@ -994,11 +1001,12 @@ export class MarketplaceService {
       const parts = sanitizeSubdir(subdir);
       const sourceDir = path.join(root, ...parts);
       if (!fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) throw new Error('В архиве не найдена папка плагина или навыка.');
+      if (!isPathInside(fs.realpathSync(root), fs.realpathSync(sourceDir))) throw new Error('Папка расширения находится вне архива.');
       const entries = fs.readdirSync(sourceDir);
       if (!entries.length) throw new Error('Папка плагина или навыка в архиве пуста.');
       fs.rmSync(destDir, { recursive: true, force: true });
       ensureDir(path.dirname(destDir));
-      fs.cpSync(sourceDir, destDir, { recursive: true });
+      fs.cpSync(sourceDir, destDir, { recursive: true, ...(rejectLinks ? { filter: regularExtensionEntry } : {}) });
     } finally {
       try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
     }
@@ -1095,7 +1103,7 @@ export class MarketplaceService {
     return warnings;
   }
 
-  async install(itemId: string, input: { methodId?: string; values?: MarketplaceInstallValues } = {}): Promise<MarketplaceInstallResult> {
+  async install(itemId: string, input: { methodId?: string; values?: MarketplaceInstallValues; fromEnvironment?: boolean } = {}): Promise<MarketplaceInstallResult> {
     return this.withLock(itemId, async () => {
       if (itemId.startsWith('mcp:')) return this.installMcp(itemId, input);
       if (itemId.startsWith('skill:')) return this.installSkill(itemId);
@@ -1104,13 +1112,86 @@ export class MarketplaceService {
     });
   }
 
-  private async installMcp(itemId: string, input: { methodId?: string; values?: MarketplaceInstallValues }): Promise<MarketplaceInstallResult> {
+  async installFromSource(
+    kind: 'skill' | 'plugin',
+    source: string,
+    options: { cwd: string; scope: ExtensionScope; id?: string; ref?: string },
+  ): Promise<{ id: string; folder: string; warnings: string[] }> {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codeskal-extension-'));
+    const staging = path.join(tmp, 'extension');
+    let defaultId: string;
+    try {
+      if (/^[a-z][a-z\d+.-]*:\/\//i.test(source)) {
+        const url = new URL(source);
+        const [owner, repoSlug, route, branch, ...parts] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+        if (url.protocol !== 'https:' || url.host !== 'github.com' || url.username || url.password
+          || !owner || !repoSlug || !/^[\w.-]+$/.test(owner) || !/^[\w.-]+$/.test(repoSlug)
+          || (route && (!['tree', 'blob'].includes(route) || !branch))) {
+          throw new Error('Укажите HTTPS-ссылку на репозиторий или папку GitHub либо путь к локальной папке.');
+        }
+        const repo = repoSlug.replace(/\.git$/i, '');
+        const file = parts.at(-1);
+        if (route === 'blob') {
+          const validFile = kind === 'skill' ? /^skill\.(md|markdown)$/i : /^plugin\.json$/i;
+          if (!file || !validFile.test(file)) throw new Error('Укажите папку расширения или ссылку на его манифест.');
+          parts.pop();
+          if (parts.at(-1) === '.claude-plugin') parts.pop();
+        }
+        if (parts.some((part) => part.includes('/') || part.includes('\\'))) throw new Error('Некорректный путь к папке GitHub.');
+        defaultId = parts.at(-1) || repo;
+        const ref = options.ref || branch || 'HEAD';
+        const archive = await this.download(`https://codeload.github.com/${owner}/${repo}/tar.gz/${encodeURIComponent(ref)}`);
+        await this.extractArchive(archive, parts.join('/'), staging, true);
+      } else {
+        let local = path.isAbsolute(source) ? path.normalize(source) : resolveWithin(options.cwd, source);
+        if (fs.statSync(local).isFile() && /^(skill\.(md|markdown)|plugin\.json)$/i.test(path.basename(local))) {
+          local = path.dirname(local);
+          if (path.basename(local) === '.claude-plugin') local = path.dirname(local);
+        }
+        if (!fs.statSync(local).isDirectory()) throw new Error('Источник должен быть папкой расширения.');
+        defaultId = path.basename(local);
+        fs.cpSync(local, staging, { recursive: true, filter: regularExtensionEntry });
+      }
+
+      const readManifest = (file: string): Record<string, unknown> | undefined => {
+        const manifest = path.join(staging, file);
+        return fs.existsSync(manifest) ? rec(JSON.parse(fs.readFileSync(manifest, 'utf8'))) : undefined;
+      };
+      const native = kind === 'plugin' ? readManifest('plugin.json') : undefined;
+      const claude = kind === 'plugin' ? readManifest('.claude-plugin/plugin.json') : undefined;
+      const id = options.id || slugify(str(native?.id) || str(native?.name) || str(claude?.name) || defaultId);
+      const folder = extensionFolder(extensionRoot(options.cwd, options.scope), kind, id);
+      let warnings: string[] = [];
+      if (kind === 'skill') {
+        if (!fs.readdirSync(staging, { withFileTypes: true }).some((entry) => entry.isFile() && /^skill\.(md|markdown)$/i.test(entry.name))) {
+          throw new Error('В выбранной папке нет SKILL.md. Укажите точную папку навыка.');
+        }
+      } else {
+        const hasLayout = ['skills', 'commands', 'modes', 'mcp.json', '.mcp.json', 'hooks.json', 'INSTRUCTIONS.md'].some((entry) => fs.existsSync(path.join(staging, entry)));
+        if (!native && !claude && !hasLayout) throw new Error('В выбранной папке нет манифеста или структуры плагина CodesSkal/Claude.');
+        if (typeof native?.instructions === 'string') resolveWithin(staging, native.instructions);
+        warnings = this.adaptPluginDirectory(staging, {
+          installId: id, catalogKey: 'direct', catalogLabel: 'Direct', sourceRepo: defaultId,
+          fallbackName: defaultId, fallbackDescription: 'Установленное расширение', entrySource: 'direct',
+          ...(source.startsWith('https://github.com/') ? { sourceUrl: source } : {}), finalDir: folder,
+        });
+      }
+      populateExtension(folder, () => fs.cpSync(staging, folder, { recursive: true, force: false, errorOnExist: true }));
+      return { id, folder, warnings };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  private async installMcp(itemId: string, input: { methodId?: string; values?: MarketplaceInstallValues; fromEnvironment?: boolean }): Promise<MarketplaceInstallResult> {
     const registryName = itemId.slice(4);
     const item = await this.registrySingle(registryName);
     const store = this.readStore();
     const existing = store.installed[item.id];
     const methodId = input.methodId || existing?.methodId || item.methods[0].id;
-    const method = item.methods.find((m) => m.id === methodId) ?? item.methods[0];
+    const selected = item.methods.find((m) => m.id === methodId);
+    if (input.methodId && !selected) throw new Error(`Способ установки «${input.methodId}» недоступен. Проверьте методы в каталоге.`);
+    const method = selected ?? item.methods[0];
     const values = input.values ?? {};
     let configEntry: McpServerConfig;
     if (method.runtime === 'remote') {
@@ -1129,7 +1210,9 @@ export class MarketplaceService {
       const env: Record<string, string> = {};
       const missing: string[] = [];
       for (const envVar of method.envVars ?? []) {
-        const value = (values.env?.[envVar.name] ?? envVar.defaultValue ?? '').trim();
+        const fromEnv = input.fromEnvironment && /^[A-Za-z_][A-Za-z0-9_]*$/.test(envVar.name) && process.env[envVar.name]
+          ? '${' + envVar.name + '}' : '';
+        const value = (values.env?.[envVar.name] ?? (fromEnv || envVar.defaultValue || '')).trim();
         if (value) env[envVar.name] = value;
         else if (envVar.required) missing.push(envVar.name);
       }

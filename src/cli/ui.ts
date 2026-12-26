@@ -57,6 +57,14 @@ export function toolHint(call: ToolCall): string {
       return truncate(String(args.title || args.task || '').split('\n')[0], 80, '…');
     case 'load_skill':
       return String(args.name ?? '');
+    case 'search_extensions':
+      return String(args.query ?? args.kind ?? '');
+    case 'install_extension':
+      return truncate(String(args.item_id ?? args.source ?? args.id ?? ''), 88, '…');
+    case 'create_extension':
+      return String(args.name ?? args.id ?? '');
+    case 'refresh_extensions':
+      return String(args.server_id ?? '');
     case 'update_plan':
       return `${Array.isArray(args.items) ? args.items.length : 0} шагов`;
     default:
@@ -65,6 +73,10 @@ export function toolHint(call: ToolCall): string {
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  search_extensions: 'Поиск расширений',
+  install_extension: 'Установка расширения',
+  create_extension: 'Создание расширения',
+  refresh_extensions: 'Обновление расширений',
   read_file: 'Чтение',
   write_file: 'Запись',
   edit_file: 'Правка',
@@ -200,6 +212,7 @@ export class TerminalRenderer {
       case 'run_start':
       case 'message_end':
       case 'session_created':
+      case 'extensions_changed':
       case 'approval_resolved':
       case 'done':
         break;

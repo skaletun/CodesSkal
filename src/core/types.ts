@@ -379,6 +379,7 @@ export type AgentEvent =
   | { type: 'compaction'; info: CompactionInfo }
   | { type: 'usage'; usage: Usage }
   | { type: 'session_created'; session: Session }
+  | { type: 'extensions_changed'; cwd: string }
   | { type: 'subagent_status'; messageId: string; subagent: SubagentActivity }
   | { type: 'title'; title: string }
   | { type: 'notice'; message: string; level?: 'info' | 'warn' | 'error' }

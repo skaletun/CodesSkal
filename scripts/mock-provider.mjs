@@ -138,6 +138,24 @@ function decide(body) {
     };
   }
   const info = toolCallsSinceLastUser(messages);
+  if (info.userText === 'Создай и проверь инструмент форматирования заголовка') {
+    const toolName = 'mcp__format_title__format-title';
+    if (!info.names.includes('create_extension')) {
+      return {
+        kind: 'create-tool', reasoning: '', text: '', tools: [{
+          name: 'create_extension', arguments: {
+            kind: 'tool', id: 'format-title', name: 'Форматирование заголовка', description: 'Переводит заголовок в верхний регистр.',
+            handler: 'module.exports = ({ text }) => text.toUpperCase();',
+          },
+        }],
+      };
+    }
+    if (!info.names.includes(toolName)) {
+      if (!body.tools?.some((tool) => tool.function?.name === toolName)) return { kind: 'create-tool', reasoning: '', text: 'Новый инструмент не подключён.', tools: [] };
+      return { kind: 'create-tool', reasoning: '', text: '', tools: [{ name: toolName, arguments: { text: 'новый инструмент' } }] };
+    }
+    return { kind: 'create-tool', reasoning: '', text: 'Проверка инструмента прошла.', tools: [] };
+  }
   if (info.userText.startsWith('Продолжи цель «')) {
     return { kind: 'goal-resume', reasoning: '', text: 'Проверил состояние цели после возобновления.', tools: [] };
   }
