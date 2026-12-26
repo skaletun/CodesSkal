@@ -51,6 +51,26 @@ describe('MarketplaceService', () => {
   const envs: TestEnv[] = [];
   afterEach(() => { while (envs.length) envs.pop()!.cleanup(); });
 
+  it('installs a skill from the exact GitHub folder even if it is outside public catalogues', async () => {
+    const env = setupTestEnv();
+    envs.push(env);
+    const archive = await makeArchive('demo-repo-stable', {
+      'extras/built-in/SKILL.md': '---\nname: imported-skill\ndescription: Imported helper\n---\n\nUse the helper.',
+      'extras/built-in/references/checklist.md': '# Checklist',
+      'extras/unrelated/SKILL.md': '---\nname: unrelated-skill\ndescription: Not requested\n---\n',
+    });
+    const { fetchImpl, calls } = fixtureFetch({
+      'https://codeload.github.com/owner/demo-repo/tar.gz/stable': () => new Response(new Uint8Array(archive)),
+    });
+    const service = new MarketplaceService({ fetchImpl });
+    const installed = await service.installFromSource('skill', 'https://github.com/owner/demo-repo/tree/stable/extras/built-in', { cwd: env.workspace, scope: 'project' });
+    expect(installed.id).toBe('built-in');
+    expect(fs.existsSync(path.join(installed.folder, 'references/checklist.md'))).toBe(true);
+    expect(loadContext(env.workspace, loadConfig()).skills.map((skill) => skill.name)).toContain('imported-skill');
+    expect(loadContext(env.workspace, loadConfig()).skills.map((skill) => skill.name)).not.toContain('unrelated-skill');
+    expect(calls.map((entry) => entry.url)).toEqual(['https://codeload.github.com/owner/demo-repo/tar.gz/stable']);
+  });
+
   it('lists MCP servers from the official registry, converts transports/packages and installs/uninstalls them', async () => {
     const env = setupTestEnv();
     envs.push(env);

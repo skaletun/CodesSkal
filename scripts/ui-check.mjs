@@ -904,6 +904,22 @@ try {
   await subagentsPanel.getByRole('button', { name: 'К списку субагентов' }).click();
   check('returning from a worker shows the completed list', await subagentsPanel.getByRole('region', { name: 'Завершённые' }).isVisible());
 
+  // Author and call a new tool through the ordinary chat approval flow.
+  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.locator('.composer-input').fill('Создай и проверь инструмент форматирования заголовка');
+  await page.locator('.composer-input').press('Enter');
+  const createToolApproval = page.locator('.approval-card', { hasText: 'create_extension' });
+  await createToolApproval.locator('.btn-secondary').click();
+  const invokeToolApproval = page.locator('.approval-card', { hasText: 'mcp__format_title__format-title' });
+  await invokeToolApproval.locator('.btn-secondary').click();
+  const authoredTool = page.locator('.tool-card[data-tool="mcp__format_title__format-title"]');
+  await authoredTool.waitFor();
+  await page.locator('.msg-row-assistant .assistant-markdown', { hasText: 'Проверка инструмента прошла.' }).waitFor();
+  const extensionSessionId = new URL(page.url()).pathname.split('/').pop();
+  const extensionSession = await api('/api/sessions/' + extensionSessionId);
+  check('chat creates and runs a new tool in the same session through standard approvals',
+    extensionSession.messages.some((message) => message.toolName === 'mcp__format_title__format-title' && message.content === 'НОВЫЙ ИНСТРУМЕНТ'));
+
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base, { waitUntil: 'networkidle' });

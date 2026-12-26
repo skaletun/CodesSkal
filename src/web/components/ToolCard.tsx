@@ -15,6 +15,7 @@ import {
   Image as ImageIcon,
   ListChecks,
   Plug,
+  RefreshCw,
   Search,
   Terminal,
   Trash2,
@@ -50,6 +51,10 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   load_skill: BookOpenCheck,
   spawn_agent: Users,
   wait_agent: Users,
+  search_extensions: Search,
+  install_extension: Plug,
+  create_extension: FilePlus2,
+  refresh_extensions: RefreshCw,
 };
 
 const TOOL_LABELS: Record<string, [string, string]> = {
@@ -71,6 +76,10 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   load_skill: ['Навык', 'Load skill'],
   spawn_agent: ['Субагент', 'Subagent'],
   wait_agent: ['Отчёты субагентов', 'Subagent reports'],
+  search_extensions: ['Поиск расширений', 'Find extensions'],
+  install_extension: ['Установка расширения', 'Install extension'],
+  create_extension: ['Создание расширения', 'Create extension'],
+  refresh_extensions: ['Обновление расширений', 'Reload extensions'],
 };
 
 export function toolTitle(name: string, locale: 'ru' | 'en'): string {
@@ -101,6 +110,10 @@ export function toolArgHint(name: string, args: Record<string, unknown> | undefi
   if (name === 'fetch_url') return truncateText(s('url'), 100, '…');
   if (name === 'web_search') return truncateText(s('query'), 100, '…');
   if (name === 'load_skill') return s('name');
+  if (name === 'search_extensions') return s('query') || s('kind');
+  if (name === 'install_extension') return truncateText(s('item_id') || s('source') || s('id'), 120, '…');
+  if (name === 'create_extension') return s('name') || s('id');
+  if (name === 'refresh_extensions') return s('server_id');
   if (name === 'spawn_agent') return truncateText((s('title') || s('task')).split('\n')[0], 100, '…');
   if (name === 'update_plan') return `${Array.isArray(args.items) ? args.items.length : 0} ${locale === 'en' ? 'steps' : 'шагов'}`;
   return truncateText(JSON.stringify(args), 110, '…');

@@ -16,6 +16,7 @@ import { gitReadTool, gitCommitTool } from './git-tools.js';
 import { listenAudioTool, watchVideoTool } from './media.js';
 import { computerUseTool } from './computer.js';
 import { webSearchTool } from './web-search.js';
+import { createExtensionTool, installExtensionTool, refreshExtensionsTool, searchExtensionsTool } from './extensions.js';
 
 export const updatePlanTool: ToolDefinition = {
   name: 'update_plan',
@@ -159,7 +160,7 @@ export const spawnAgentTool: ToolDefinition = {
 
 export const waitAgentTool: ToolDefinition = {
   name: 'wait_agent',
-  description: 'Collect subagent reports when you need them. Waits only if a requested subagent is still running. Omit session_ids to collect all reports you have not yet received in this turn.',
+  description: 'Collect subagent reports when you need them. Waits only if a requested subagent is still running. Omit agent_ids to collect all reports you have not yet received in this turn.',
   parameters: {
     type: 'object',
     properties: {
@@ -206,13 +207,20 @@ export const builtinTools: ToolDefinition[] = [
   updateGoalTool,
   spawnAgentTool,
   waitAgentTool,
+  searchExtensionsTool,
+  installExtensionTool,
+  createExtensionTool,
+  refreshExtensionsTool,
 ];
+
+const extensionWrites = new Set([installExtensionTool.name, createExtensionTool.name, refreshExtensionsTool.name]);
 
 export const toolByName = new Map(builtinTools.map((t) => [t.name, t]));
 
 export function getAvailableTools(ctx: ToolContext): ToolDefinition[] {
-  const all = [...builtinTools, ...(ctx.extraTools ?? [])];
   const mode = ctx.mode;
+  const all = [...builtinTools, ...(ctx.extraTools ?? [])]
+    .filter((tool) => mode.permission !== 'readonly' || !extensionWrites.has(tool.name));
   if (mode.allowedTools?.length) {
     const allowed = new Set(mode.allowedTools);
     return all.filter((tool) => {

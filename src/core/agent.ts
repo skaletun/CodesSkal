@@ -27,10 +27,11 @@ import type {
   Usage,
 } from './types.js';
 import { CodesSkalStore } from './store.js';
-import { getActiveProfile, providerReadiness } from './config.js';
+import { getActiveProfile, loadConfig, providerReadiness } from './config.js';
 import { loadContext, getMode, expandSlashCommand } from './context.js';
 import type { LoadedContext } from './types.js';
 import type { McpManager } from './mcp.js';
+import { MarketplaceService } from './marketplace.js';
 import { addUsage, collectCompletion, createAdapter, prepareProviderRequest } from './providers/index.js';
 import { incompleteProviderResponse, providerRetryDelay } from './providers/sse.js';
 import { describeApproval } from './approval.js';
@@ -73,6 +74,9 @@ export interface AgentRuntime {
   store: CodesSkalStore;
   config: AppConfig;
   mcp?: McpManager;
+  marketplace?: MarketplaceService;
+  reloadConfig?: () => AppConfig;
+  extensionRevision?: { value: number };
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
   approve?: ApproveAction;
   /** Server enables this to execute multiple tool calls from one assistant turn concurrently. */
@@ -128,6 +132,9 @@ export function buildSystemPrompt(params: {
   hookContext?: string;
   sessionId: string;
   goal?: GoalInfo | null;
+  toolNames?: ReadonlySet<string>;
+  unavailableMcp?: readonly string[];
+  startedAt?: string;
 }): string {
   const { config, cwd, mode, model, context } = params;
   const lines: string[] = [];
@@ -137,7 +144,7 @@ export function buildSystemPrompt(params: {
   lines.push('## Среда');
   lines.push(`- Рабочая папка (корень инструментов): ${cwd}`);
   lines.push(`- Операционная система: ${os.type()} ${os.release()} (${process.platform}/${process.arch}); оболочка команд: ${process.platform === 'win32' ? 'cmd.exe (Windows)' : '/bin/sh'}`);
-  lines.push(`- Дата и время: ${new Date().toISOString()}`);
+  lines.push(`- Дата и время начала хода: ${params.startedAt ?? nowIso()}`);
   lines.push(`- Модель: ${model}`);
   lines.push('');
   lines.push(`## Активный режим: ${mode.name}`);
@@ -175,6 +182,20 @@ export function buildSystemPrompt(params: {
   if (context.mcpServers && Object.keys(context.mcpServers).length) {
     lines.push('- MCP-инструменты имеют имена вида mcp__<сервер>__<инструмент> и работают как обычные инструменты.');
   }
+  if (params.toolNames?.has('search_extensions')) {
+    lines.push('', '## Расширения CodesSkal');
+    lines.push('- Пользуйся штатными инструментами расширений. Для установки по имени сначала вызови search_extensions и выбери точный ID и источник.');
+    if (params.toolNames.has('install_extension')) {
+      lines.push('- install_extension принимает ID каталога, прямую ссылку или локальную папку для навыка/плагина либо конфигурацию MCP. Если нужны секреты, используй переменные окружения или авторизацию в настройках MCP.');
+    } else {
+      lines.push('- В текущем режиме доступен поиск. Для установки нужен режим с разрешением на изменения.');
+    }
+    if (params.toolNames.has('create_extension')) {
+      lines.push('- create_extension создаёт навык, плагин, MCP или вызываемый инструмент. После установки или создания проверь расширение в следующем шаге. После ручных изменений используй refresh_extensions.');
+    }
+    lines.push('- Ориентируйся на схемы инструментов и результаты вызовов. Внутренний API и исходники CodesSkal для этих операций не нужны.');
+  }
+  if (params.unavailableMcp?.length) lines.push(`- MCP, не прошедшие подключение: ${params.unavailableMcp.join(', ')}. Если серверу нужна авторизация, пользователь может открыть настройки MCP.`);
   lines.push('- Не раскрывай пользователю внутренние рассуждения дословно; пиши краткий понятный итог. Не используй инструменты для действий, которые пользователь явно запретил.');
   lines.push('- Отвечай на языке последнего сообщения пользователя (по умолчанию — русский). Будь конкретным и честным: если что-то не проверено или не получилось, так и скажи.');
 
@@ -423,6 +444,7 @@ async function runInterceptHooks(context: LoadedContext, event: string, payload:
 
 export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Promise<RunAgentResult> {
   const { store, config } = runtime;
+  const startedAt = nowIso();
   const emit = input.emit ?? (() => {});
   const depth = input.depth ?? 0;
   const newMessages: ChatMessage[] = [];
@@ -443,7 +465,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   const providerId = input.profileId || session?.provider || config.provider;
   const profile = getActiveProfile(config, providerId);
   const model = input.model || (session && session.provider === profile.id ? session.model : '') || profile.model;
-  const context = loadContext(cwd, config);
+  let context = loadContext(cwd, config);
   const requestedMode = input.mode || session?.mode || config.agent.defaultMode || 'agent';
   const mode = getMode(context, requestedMode, config.agent.defaultMode || 'agent');
   const userPartsText = input.prompt || '';
@@ -526,22 +548,29 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   });
   newMessages.push(userMessage);
 
-  // MCP tools for this workspace.
-  let extraTools: ToolDefinition[] = [...((context.pluginTools ?? []) as ToolDefinition[])];
-  if (runtime.mcp) {
-    try {
-      const mcpResult = await runtime.mcp.getToolDefinitions(context.mcpServers);
-      extraTools = [...extraTools, ...mcpResult.tools];
-      for (const err of mcpResult.errors.slice(0, 3)) emit({ type: 'notice', message: err, level: 'warn' });
-    } catch (error) {
-      emit({ type: 'notice', message: `MCP: ${errorMessage(error)}`, level: 'warn' });
+  const marketplace = runtime.marketplace ?? new MarketplaceService();
+  const extensionRevision = runtime.extensionRevision ?? { value: 0 };
+  let seenRevision = extensionRevision.value;
+  let unavailableMcp: string[] = [];
+  const discoverExtensionTools = async () => {
+    const tools = [...((context.pluginTools ?? []) as ToolDefinition[])];
+    if (runtime.mcp) {
+      try {
+        const mcpResult = await runtime.mcp.getToolDefinitions(context.mcpServers);
+        tools.push(...mcpResult.tools);
+        unavailableMcp = mcpResult.unavailable;
+        for (const err of mcpResult.errors.slice(0, 3)) emit({ type: 'notice', message: err, level: 'warn' });
+      } catch (error) {
+        emit({ type: 'notice', message: `MCP: ${errorMessage(error)}`, level: 'warn' });
+      }
     }
-  }
+    return tools;
+  };
+  let extraTools = await discoverExtensionTools();
 
   const approvedTools = new Set<string>(Array.isArray(session.meta.approvedTools) ? (session.meta.approvedTools as string[]) : []);
   const adapterFactory = runtime.adapterFactory ?? createAdapter;
   const approveFn = input.approve ?? runtime.approve;
-  const baseSystem = buildSystemPrompt({ config, cwd, mode, model, context, hookContext: contextHook, sessionId, goal: activeGoal });
   const configuredMaxSteps = Math.max(1, Math.min(64, Math.trunc(input.maxSteps ?? config.agent.maxSteps ?? 24)));
   const maxSteps = activeGoal?.status === 'active' ? Math.max(configuredMaxSteps, 48) : configuredMaxSteps;
   let cumulativeUsage: Usage = session.meta.usage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
@@ -618,7 +647,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     };
     // Keep the worker's conversation private and relay its user-facing activity.
     const childStore = new CodesSkalStore(':memory:');
-    const report = runAgent({ ...runtime, store: childStore }, {
+    const report = runAgent({ ...runtime, marketplace, extensionRevision, store: childStore }, {
       subagent: { id: activity.id, title: activity.title },
       sessionTitle: activity.title,
       cwd,
@@ -761,12 +790,24 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     let continuationHint: string | undefined;
     for (let step = 0; step < maxSteps; step++) {
       if (input.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (seenRevision !== extensionRevision.value) {
+        seenRevision = extensionRevision.value;
+        const installed = runtime.reloadConfig?.() ?? loadConfig();
+        context = loadContext(cwd, { ...config, mcpServers: installed.mcpServers, plugins: installed.plugins });
+        extraTools = await discoverExtensionTools();
+        emit({ type: 'extensions_changed', cwd });
+      }
       const stepModel = resolveMessageModel(profile, model, modelOverride);
       const callTools = getAvailableTools({
         cwd, config, store, context, sessionId, profile, mode, model: stepModel, depth,
         adapterFactory, extraTools, approvedTools,
       });
       const toolSpecs = callTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+      const baseSystem = buildSystemPrompt({
+        config, cwd, mode, model: stepModel, context, hookContext: contextHook, sessionId,
+        goal: store.getSession(sessionId)?.meta.goal,
+        toolNames: new Set(callTools.map((tool) => tool.name)), unavailableMcp, startedAt,
+      });
       const budgetTokens = Math.min(1_000_000, Math.max(800, Math.trunc(config.agent.contextBudgetTokens || 64_000)));
       const thresholdTokens = Math.max(400, Math.floor(budgetTokens * Math.min(0.95, Math.max(0.3, config.agent.compactThreshold || 0.72))));
       let allStored = store.getMessages(sessionId);
@@ -1028,6 +1069,11 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         approvedTools,
         spawnAgent,
         waitForAgents,
+        marketplace,
+        extensionsChanged: (restartServer) => {
+          if (restartServer) runtime.mcp?.closeServer(restartServer);
+          extensionRevision.value++;
+        },
       };
 
       const runSingleTool = async (call: ToolCall): Promise<{ call: ToolCall; result: ToolResult; message: ChatMessage }> => {
