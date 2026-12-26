@@ -14,6 +14,7 @@ import type {
   ProviderProfile,
   Session,
 } from '../../core/types';
+import { parseSse } from '../../core/providers/sse';
 
 export class ApiError extends Error {
   status: number;
@@ -178,50 +179,26 @@ export async function streamChat(
   }
   if (!response.ok) throw new ApiError(await parseError(response), response.status);
   if (!response.body) throw new ApiError('Сервер не вернул поток ответа.', 500);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
+  let terminal = false;
+  const interrupted = 'Связь с агентом оборвалась до завершения. Проверьте уже выполненные шаги и отправьте «продолжай».';
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-      let boundary: number;
-      while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-        const raw = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        const dataLines: string[] = [];
-        for (const line of raw.split('\n')) {
-          if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
-        }
-        if (!dataLines.length) continue;
-        const payload = dataLines.join('\n').trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          onEvent(JSON.parse(payload) as AgentEvent | { type: 'stream_end' });
-        } catch {
-          // Ignore malformed keep-alive / partial payloads.
-        }
+    for await (const { data } of parseSse(response, signal)) {
+      let event: AgentEvent | { type: 'stream_end' };
+      try {
+        event = JSON.parse(data);
+      } catch {
+        continue;
       }
+      if (!event || typeof event.type !== 'string') continue;
+      onEvent(event);
+      if (event.type === 'stream_end') return;
+      if (event.type === 'done' || event.type === 'error') terminal = true;
     }
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      const dataLines = buffer.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, ''));
-      if (dataLines.length) {
-        try {
-          onEvent(JSON.parse(dataLines.join('\n')) as AgentEvent);
-        } catch {
-          // ignore trailing fragment
-        }
-      }
-    }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // ignore
-    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (!terminal) throw new ApiError(interrupted, 0);
   }
+  if (!terminal && !signal?.aborted) throw new ApiError(interrupted, 0);
 }
 
 export type { GitStatus, GitFileChange, FileNode, MediaProbe, PlanItem, Session, ChatMessage, AppConfig, Attachment, ProviderProfile };

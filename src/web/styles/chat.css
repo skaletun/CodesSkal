@@ -71,6 +71,7 @@ a.icon-btn { text-decoration: none; }
 .assistant-error-icon { color: var(--red); flex: none; margin-top: 3px; }
 .assistant-error .markdown { font-size: 0.85rem; line-height: 1.6; color: var(--text); }
 .assistant-error .markdown code { white-space: pre-wrap; }
+.chat-run-issue { margin: 0 auto 6px; font-size: 0.8rem; }
 .assistant-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; min-height: 25px; }
 .assistant-actions { display: flex; align-items: center; gap: 2px; opacity: 0.5; transition: opacity var(--dur-fast); }
 .assistant-message:hover .assistant-actions, .assistant-message:focus-within .assistant-actions { opacity: 1; }

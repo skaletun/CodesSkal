@@ -18,6 +18,7 @@ import type {
   ProviderAdapter,
   ProviderMessage,
   ProviderProfile,
+  RunOutcome,
   Session,
   SubagentActivity,
   SubagentStep,
@@ -31,7 +32,7 @@ import { loadContext, getMode, expandSlashCommand } from './context.js';
 import type { LoadedContext } from './types.js';
 import type { McpManager } from './mcp.js';
 import { addUsage, collectCompletion, createAdapter, prepareProviderRequest } from './providers/index.js';
-import { providerRetryDelay } from './providers/sse.js';
+import { incompleteProviderResponse, providerRetryDelay } from './providers/sse.js';
 import { describeApproval } from './approval.js';
 import {
   executeTool,
@@ -45,7 +46,6 @@ import { supportsNativeAudio } from './media/audio.js';
 import {
   errorMessage,
   estimateTokens,
-  isAbortError,
   nowIso,
   toPosix,
   truncate,
@@ -105,6 +105,7 @@ export interface RunAgentResult {
   usage?: Usage;
   error?: string;
   aborted?: boolean;
+  outcome: RunOutcome;
   newMessages: ChatMessage[];
 }
 
@@ -211,7 +212,7 @@ export function buildSystemPrompt(params: {
 export function buildProviderMessages(stored: ChatMessage[]): ProviderMessage[] {
   const out: ProviderMessage[] = [];
   for (const m of stored) {
-    if (m.meta?.error) continue;
+    if (m.meta?.error || m.meta?.runInterrupted) continue;
     if (m.role === 'user') {
       const text = typeof m.meta?.expandedText === 'string' ? m.meta.expandedText : m.content;
       const parts = m.parts?.filter((p): p is Exclude<ContentPart, { type: 'text' }> => p.type !== 'text');
@@ -435,6 +436,9 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   const isNewSession = !input.sessionId;
   let session = input.sessionId ? store.getSession(input.sessionId) : undefined;
   if (input.sessionId && !session) throw new Error(`Сессия ${input.sessionId} не найдена.`);
+  const savedGoalStatus = session?.meta.goal?.status;
+  const resumeGoal = goalArg.toLowerCase() === 'resume'
+    || ((savedGoalStatus === 'paused' || savedGoalStatus === 'blocked') && /^(продолжай|continue)[.!]?$/i.test(initialPrompt));
   const cwd = path.resolve(session?.cwd || input.cwd || process.cwd());
   const providerId = input.profileId || session?.provider || config.provider;
   const profile = getActiveProfile(config, providerId);
@@ -484,18 +488,22 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   if (!session) throw new Error('Не удалось создать сессию.');
   const sessionId = session.id;
   emit({ type: 'run_start', sessionId });
-  if (goalText) {
+  if (goalText || resumeGoal) {
     const previous = store.getSession(sessionId)?.meta.goal;
-    const goal: GoalInfo = {
-      text: goalText,
-      status: 'active',
-      createdAt: previous?.text === goalText && previous.createdAt ? previous.createdAt : nowIso(),
-      updatedAt: nowIso(),
-    };
-    store.updateSession(sessionId, { meta: { goal } });
-    emit({ type: 'goal', goal });
+    const text = goalText || previous?.text;
+    if (text) {
+      const goal: GoalInfo = {
+        text,
+        status: 'active',
+        createdAt: previous?.text === text ? previous.createdAt : nowIso(),
+        updatedAt: nowIso(),
+      };
+      store.updateSession(sessionId, { meta: { goal } });
+      emit({ type: 'goal', goal });
+    }
   }
   const activeGoal = store.getSession(sessionId)?.meta.goal ?? null;
+  let runGoalUpdatedAt = activeGoal?.updatedAt;
 
   // Persist user message. Slash-command expansions and attachment hints live in meta and are only sent to the model.
   const providerNotes = [...userTurn.notes];
@@ -504,6 +512,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
   }
   let expandedText = expanded.text;
   if (goalText) expandedText = `Цель (режим /goal): ${goalText}\n\nРаботай над целью автономно: составь план и выполни его до проверяемого результата. Когда цель достигнута, вызови update_goal(status:"done", note:"подтверждение").`;
+  if (resumeGoal && activeGoal) expandedText = `Продолжи цель «${activeGoal.text}» с сохранённого состояния. Учти выполненные шаги и результаты проверок.`;
   if (providerNotes.length) expandedText = `${expandedText}${expandedText ? '\n\n' : ''}${providerNotes.map((n) => `[${n}]`).join('\n')}`;
   const userMessage = store.addMessage(sessionId, {
     role: 'user',
@@ -653,7 +662,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       depth: depth + 1,
       maxSteps: Math.min(maxSteps, Math.max(8, Math.ceil(maxSteps / 2))),
     }).then<SubagentActivity, SubagentActivity>((result) => {
-      const status = result.aborted ? 'cancelled' : result.error ? 'failed' : 'done';
+      const status = result.aborted ? 'cancelled' : result.outcome === 'completed' ? 'done' : 'failed';
       const content = result.aborted ? 'Субагент остановлен.' : result.error || result.finalText.trim() || 'Субагент завершил работу без итогового текста.';
       return { ...activity, status, report: truncate(content, 14_000) };
     }, (error) => ({
@@ -695,36 +704,58 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     emit({ type: 'usage', usage: cumulativeUsage });
   };
 
-  const finish = async (extra: Partial<RunAgentResult> = {}): Promise<RunAgentResult> => {
+  const stepLimit = `Достигнут лимит шагов (${maxSteps}). Отправьте «продолжай», чтобы возобновить работу.`;
+  const finish = async (interruption?: string): Promise<RunAgentResult> => {
     // At cancellation, failure or the step limit, keep the turn open long enough
     // for child runs to stop and release their pending approvals.
     stopSubagents.abort();
     await Promise.all([...subagents.values()].map((job) => job.report));
     aborted ||= input.signal?.aborted === true;
-    const finalSession = store.getSession(sessionId) ?? session!;
+    const outcome: RunOutcome = aborted ? 'aborted' : errorText ? 'failed' : interruption ? 'interrupted' : 'completed';
+    const stopReason = aborted ? 'Выполнение прервано.' : errorText || interruption;
+    let finalSession = store.getSession(sessionId) ?? session!;
+    if (stopReason && finalSession.meta.goal?.status === 'active' && finalSession.meta.goal.updatedAt === runGoalUpdatedAt) {
+      const goal: GoalInfo = { ...finalSession.meta.goal, status: 'paused', note: truncate(stopReason, 500), updatedAt: nowIso() };
+      finalSession = store.updateSession(sessionId, { meta: { goal } }) ?? finalSession;
+      emit({ type: 'goal', goal });
+    }
+    if (stopReason && (outcome === 'interrupted' || outcome === 'aborted')) {
+      const message = store.addMessage(sessionId, {
+        role: 'assistant',
+        content: stopReason,
+        meta: { runInterrupted: true, ...(aborted ? { aborted: true } : {}) },
+      });
+      newMessages.push(message);
+      lastAssistant = message;
+      finalSession = store.getSession(sessionId) ?? finalSession;
+      emit({ type: 'message_end', messageId: message.id, message });
+      emit({ type: 'notice', message: stopReason, level: aborted ? 'info' : 'warn' });
+    }
+    const finalText = lastAssistant?.content ?? '';
     void context.hookRunner?.('session.end', {
       sessionId,
       cwd,
-      status: errorText ? 'error' : aborted ? 'aborted' : 'done',
-      finalText: extra.finalText ?? lastAssistant?.content ?? '',
+      status: outcome === 'failed' ? 'error' : outcome === 'completed' ? 'done' : outcome,
+      finalText,
       usage: cumulativeUsage,
     }).catch(() => undefined);
-    emit({ type: 'done', sessionId, messageId: lastAssistant?.id, usage: cumulativeUsage });
+    emit({ type: 'done', sessionId, messageId: lastAssistant?.id, usage: cumulativeUsage, outcome });
     return {
       session: finalSession,
-      finalText: extra.finalText ?? lastAssistant?.content ?? '',
+      finalText,
       finalMessage: lastAssistant,
       usage: cumulativeUsage,
       error: errorText,
       aborted,
+      outcome,
       newMessages,
-      ...extra,
     };
   };
 
   try {
     let compactionsThisRun = 0;
-    let goalContinuations = 0;
+    let incompleteReplies = 0;
+    let planUpdated = false;
     let providerFailures = 0;
     let outputContinuations = 0;
     let continuationHint: string | undefined;
@@ -822,7 +853,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
               rawMessages = buildProviderMessagesWithCompaction(allStored, currentMeta);
               estimate = estimateContextTokens(baseSystem, toolSpecs, rawMessages);
             } catch (error) {
-              if (isAbortError(error) || input.signal?.aborted) throw error;
+              if (input.signal?.aborted) throw error;
               emit({ type: 'notice', message: `Автосжатие контекста не удалось: ${errorMessage(error)}. Продолжаю с усечением истории.`, level: 'warn' });
             }
           }
@@ -877,21 +908,32 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         streamError = error;
       }
 
-      if (input.signal?.aborted || (streamError && isAbortError(streamError))) {
+      if (input.signal?.aborted) {
         aborted = true;
-        const partial = store.addMessage(sessionId, {
-          id: messageId,
-          role: 'assistant',
-          content: text || 'Остановлено по запросу пользователя.',
-          reasoning: reasoning || undefined,
-          meta: { model: stepModel, aborted: true },
-        });
-        newMessages.push(partial);
-        lastAssistant = partial;
-        emit({ type: 'message_end', messageId, message: partial });
+        if (text.trim() || reasoning.trim()) {
+          const partial = store.addMessage(sessionId, {
+            id: messageId,
+            role: 'assistant',
+            content: text,
+            reasoning: reasoning || undefined,
+            meta: { model: stepModel, aborted: true },
+          });
+          newMessages.push(partial);
+          emit({ type: 'message_end', messageId, message: partial });
+        }
         updateUsage(stepUsage, providerRequest, text + reasoning);
-        emit({ type: 'notice', message: 'Генерация остановлена пользователем.', level: 'info' });
-        return finish({ finalText: partial.content });
+        return finish();
+      }
+      const outputTruncated = finishReason === 'length' || finishReason === 'max_tokens';
+      const outputRestricted = finishReason === 'content_filter' || finishReason === 'refusal';
+      if (!streamError && ['error', 'abort', 'aborted'].includes(finishReason ?? '')) {
+        streamError = incompleteProviderResponse(profile.name, 'Провайдер прервал генерацию на этом шаге.');
+      }
+      const missingToolCalls = !toolCalls.length && ['tool_calls', 'function_call', 'tool_use'].includes(finishReason ?? '');
+      if (!streamError && (missingToolCalls || (!toolCalls.length && !text.trim() && !outputTruncated && !outputRestricted))) {
+        streamError = incompleteProviderResponse(profile.name, missingToolCalls
+          ? 'Модель не прислала объявленные вызовы инструментов.'
+          : 'Модель завершила шаг без ответа.');
       }
       if (streamError) {
         const retryDelay = providerRetryDelay(streamError, providerFailures);
@@ -907,13 +949,20 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       providerFailures = 0;
       continuationHint = undefined;
 
-      const latestGoal = !toolCalls.length ? store.getSession(sessionId)?.meta.goal : undefined;
-      const continueGoal = latestGoal?.status === 'active' && goalContinuations < 3 && step < maxSteps - 1 && !input.signal?.aborted;
-      const outputTruncated = finishReason === 'length' || finishReason === 'max_tokens';
+      const latestMeta = store.getSession(sessionId)?.meta ?? session.meta;
+      const latestGoal = latestMeta.goal;
+      const goalIsActive = latestGoal?.status === 'active';
+      const goalWasStopped = latestGoal && !goalIsActive && latestGoal.updatedAt !== activeGoal?.updatedAt;
+      const pendingStep = planUpdated && !goalWasStopped
+        ? latestMeta.plan?.find((item) => item.status === 'in_progress') ?? latestMeta.plan?.find((item) => item.status === 'pending')
+        : undefined;
+      const unfinished = goalIsActive || !!pendingStep;
       const continueOutput = outputTruncated && outputContinuations < 2 && step < maxSteps - 1;
+      if (outputRestricted) toolCalls.length = 0;
       // The parent has no more tool work in this response. Collect unclaimed reports
       // before the final answer so they can be handled in an ordinary tool round.
-      if (!toolCalls.length && !continueGoal && !continueOutput && !input.signal?.aborted && step < maxSteps - 1 && [...subagents.values()].some((job) => !job.collected)) {
+      if (!toolCalls.length && (!unfinished || incompleteReplies >= 3) && !outputRestricted && !outputTruncated
+        && step < maxSteps - 1 && [...subagents.values()].some((job) => !job.collected)) {
         toolCalls.push({ id: uid('call_'), name: 'wait_agent', arguments: {} });
       }
 
@@ -939,23 +988,27 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
       updateUsage(stepUsage, providerRequest, text + reasoning + JSON.stringify(toolCalls));
 
       if (!toolCalls.length) {
+        if (outputRestricted) return finish('Провайдер остановил ответ. Выполнение задачи приостановлено.');
         if (continueOutput) {
           outputContinuations++;
           continuationHint = 'Предыдущий ответ оборвался на лимите вывода. Продолжи текущую задачу с места обрыва. Для длинных правок используй несколько небольших полных вызовов инструментов.';
           continue;
         }
-        if (continueGoal) {
-          goalContinuations++;
-          const continuation = store.addMessage(sessionId, {
-            role: 'user',
-            content: `[Продолжение цели ${goalContinuations}/3] Цель «${latestGoal.text}» ещё активна. Не останавливайся на промежуточном отчёте: проверь сделанное, продолжи следующие шаги и заверши цель. Когда она действительно достигнута — вызови update_goal(status:"done", note:"подтверждение"); если продолжать нельзя — update_goal(status:"blocked" или "paused", note:"причина").`,
-            meta: { goalContinuation: true },
-          });
-          newMessages.push(continuation);
-          emit({ type: 'notice', message: `Цель ещё активна — продолжаю работу (${goalContinuations}/3).`, level: 'info' });
+        if (outputTruncated) return finish('Ответ оборвался на лимите вывода. Отправьте «продолжай», чтобы возобновить работу.');
+        if (unfinished && incompleteReplies < 3 && step < maxSteps - 1) {
+          incompleteReplies++;
+          continuationHint = goalIsActive
+            ? `[Продолжение цели ${incompleteReplies}/3] Цель «${latestGoal.text}» ещё активна. Продолжи оставшиеся шаги. Подтверди достижение через update_goal(status:"done", note:"подтверждение"); если нужна помощь пользователя, укажи причину через update_goal(status:"blocked" или "paused").`
+            : `[Продолжение плана ${incompleteReplies}/3] Остался шаг «${pendingStep?.title}». Продолжи с сохранённых результатов и обнови план. Если без пользователя продвинуться невозможно, объясни, что требуется.`;
+          emit({ type: 'notice', message: goalIsActive ? 'Цель ещё активна — продолжаю работу.' : 'В плане остались шаги — продолжаю работу.', level: 'info' });
           continue;
         }
-        return finish({ finalText: text });
+        if (unfinished) {
+          return finish(step === maxSteps - 1
+            ? stepLimit
+            : 'Модель остановилась, пока в задаче оставалась работа. Отправьте «продолжай», чтобы возобновить её.');
+        }
+        return finish();
       }
 
       const toolCtx: ToolContext = {
@@ -1085,36 +1138,32 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         return { call, result, message: toolMessage };
       };
 
+      const results: Awaited<ReturnType<typeof runSingleTool>>[] = [];
       if ((runtime.parallelTools ?? true) && toolCalls.length > 1) {
-        await Promise.all(toolCalls.map((call) => runSingleTool(call)));
+        results.push(...await Promise.all(toolCalls.map((call) => runSingleTool(call))));
       } else {
-        for (const call of toolCalls) await runSingleTool(call);
+        for (const call of toolCalls) results.push(await runSingleTool(call));
+      }
+      planUpdated ||= results.some(({ call, result }) => call.name === 'update_plan' && result.ok);
+      const afterTools = store.getSession(sessionId)?.meta;
+      if (results.some(({ call, result }) => call.name === 'update_goal' && result.ok)) {
+        runGoalUpdatedAt = afterTools?.goal?.updatedAt;
+      }
+      if (results.some(({ call, result }) => result.ok && call.name !== 'update_plan' && call.name !== 'update_goal')
+        || (afterTools?.plan?.filter((item) => item.status === 'done').length ?? 0)
+          > (latestMeta.plan?.filter((item) => item.status === 'done').length ?? 0)) {
+        incompleteReplies = 0;
       }
       if (input.signal?.aborted) {
         aborted = true;
-        const stopMessage = store.addMessage(sessionId, {
-          role: 'assistant',
-          content: 'Остановлено по запросу пользователя.',
-          meta: { aborted: true, model: stepModel },
-        });
-        newMessages.push(stopMessage);
-        lastAssistant = stopMessage;
-        emit({ type: 'message_end', messageId: stopMessage.id, message: stopMessage });
-        emit({ type: 'notice', message: 'Генерация остановлена пользователем.', level: 'info' });
-        return finish({ finalText: stopMessage.content });
-      }
-
-      if (step === maxSteps - 1) {
-        emit({ type: 'notice', message: `Достигнут лимит шагов (${maxSteps}). Отправьте «продолжай», чтобы агент завершил работу.`, level: 'warn' });
-        return finish({ finalText: lastAssistant?.content ?? '' });
+        return finish();
       }
     }
-    return finish();
+    return finish(stepLimit);
   } catch (error) {
-    if (isAbortError(error) || input.signal?.aborted) {
+    if (input.signal?.aborted) {
       aborted = true;
-      emit({ type: 'notice', message: 'Генерация остановлена пользователем.', level: 'info' });
-      return finish({ finalText: lastAssistant?.content ?? '' });
+      return finish();
     }
     const message = errorMessage(error);
     errorText = message;
@@ -1130,7 +1179,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     emit({ type: 'text_delta', messageId: errorMessageRecord.id, delta: errorMessageRecord.content });
     emit({ type: 'message_end', messageId: errorMessageRecord.id, message: errorMessageRecord });
     emit({ type: 'error', message, sessionId });
-    return finish({ finalText: errorMessageRecord.content, error: message });
+    return finish();
   }
 }
 

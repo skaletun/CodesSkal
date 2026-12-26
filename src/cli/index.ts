@@ -23,7 +23,7 @@ import { makePalette, TerminalRenderer, printApproval, toolHint, type Palette } 
 import { MarketplaceService } from '../core/marketplace.js';
 import type { MarketplaceItem } from '../core/marketplace-types.js';
 
-const VERSION = '0.9.6';
+const VERSION = '0.9.7';
 
 function makeColors(argv: string[] = process.argv): Palette {
   const enabled = !!process.stdout.isTTY && !process.env.NO_COLOR && !argv.includes('--no-color');
@@ -247,10 +247,10 @@ async function runOneShot(argv: string[]): Promise<number> {
       renderer.finish();
       const usage = result.usage;
       if (usage) {
-        output.write(c.dim(`  ${usage.inputTokens.toLocaleString('ru-RU')} → ${usage.outputTokens.toLocaleString('ru-RU')} токенов · сессия ${result.session.id.slice(-8)}${result.error ? ' · с ошибкой' : result.aborted ? ' · остановлено' : ''}\n`));
+        output.write(c.dim(`  ${usage.inputTokens.toLocaleString('ru-RU')} → ${usage.outputTokens.toLocaleString('ru-RU')} токенов · сессия ${result.session.id.slice(-8)}${result.error ? ' · с ошибкой' : result.outcome !== 'completed' ? ' · остановлено' : ''}\n`));
       }
     }
-    if (result.error) exitCode = 1;
+    if (result.error || result.outcome === 'interrupted') exitCode = 1;
     if (result.aborted) exitCode = 130;
   } catch (error) {
     output.write(`${flags.json ? '' : c.red('Ошибка: ')}${errorText(error)}\n`);

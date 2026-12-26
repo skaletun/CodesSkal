@@ -10,6 +10,7 @@ import type {
   GoalStatus,
   PlanItem,
   ReasoningEffort,
+  RunOutcome,
   Session,
   ToolCall,
   ToolResult,
@@ -139,6 +140,7 @@ interface AppState {
   streamMessageId?: string;
   streamText: string;
   streamReasoning: string;
+  runIssue?: { sessionId?: string; text: string };
   activeToolCalls: Record<string, ToolCallState>;
   pendingApprovals: ApprovalRequest[];
   approvalBusyId?: string;
@@ -196,6 +198,7 @@ interface AppState {
 
 let streamAbort: AbortController | null = null;
 let streamToken = 0;
+let sessionLoadToken = 0;
 let toastCounter = 0;
 
 function nowIso() {
@@ -390,8 +393,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async loadSession(id) {
     if (get().streaming) get().stopStreaming();
+    const token = streamToken;
+    const loadToken = ++sessionLoadToken;
     const previousSessionId = get().activeSessionId;
     const res = await getJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`);
+    if (token !== streamToken || loadToken !== sessionLoadToken) return res;
     const config = get().config;
     const session = res.session;
     const profile = config?.profiles[session.provider];
@@ -419,6 +425,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   newSession(cwd) {
+    sessionLoadToken++;
     if (get().streaming) {
       streamToken++;
       streamAbort?.abort();
@@ -436,6 +443,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       streamText: '',
       streamReasoning: '',
       streamMessageId: undefined,
+      runIssue: undefined,
       activeToolCalls: {},
       pendingApprovals: [],
       approvalBusyId: undefined,
@@ -551,6 +559,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   async updateGoal(status, note) {
     const id = get().activeSessionId;
     if (!id) return;
+    if (status === 'active' && note === undefined && !get().streaming) {
+      await get().sendMessage('/goal resume');
+      return;
+    }
     try {
       const res = await putJson<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/goal`, { status, ...(note !== undefined ? { note } : {}) });
       if (get().activeSessionId === res.session.id) set({ session: res.session });
@@ -616,6 +628,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       streamText: '',
       streamReasoning: '',
       streamMessageId: undefined,
+      runIssue: undefined,
       activeToolCalls: {},
       pendingApprovals: [],
       approvalBusyId: undefined,
@@ -624,6 +637,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     let hadErrorMessage = false;
     let runErrorText = '';
     let lastFinalReply = '';
+    let interruptionText = '';
+    let outcome: RunOutcome | undefined;
     // Batch high-frequency token deltas into ~40 fps store updates instead of re-rendering on every token.
     let pendingText = '';
     let pendingReasoning = '';
@@ -692,7 +707,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           clearPending();
           const message = event.message;
           if (message.meta?.error) hadErrorMessage = true;
-          if (message.role === 'assistant' && !message.meta?.error && message.content.trim()) lastFinalReply = message.content;
+          if (message.meta?.runInterrupted) interruptionText = message.content;
+          else if (message.role === 'assistant' && !message.meta?.error && message.content.trim()) lastFinalReply = message.content;
           const exists = get().messages.some((m) => m.id === message.id);
           set({
             messages: exists ? get().messages : [...get().messages, message],
@@ -811,6 +827,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           break;
         }
         case 'done':
+          outcome = event.outcome;
+          break;
         case 'stream_end':
           break;
       }
@@ -830,8 +848,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         controller.signal,
       );
     } catch (error) {
-      if (token === streamToken && (error as Error).name !== 'AbortError') {
-        get().toast((error as Error).message, 'error');
+      if (token === streamToken && !controller.signal.aborted) {
+        runErrorText = (error as Error).message;
+        set({ runIssue: { sessionId: get().activeSessionId, text: runErrorText } });
+        get().toast(runErrorText, 'error');
         if (!get().activeSessionId) {
           set({ messages: get().messages.filter((m) => m.id !== tempId) });
         }
@@ -839,6 +859,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     } finally {
       clearPending();
       if (token === streamToken) {
+        const sessionId = get().activeSessionId;
+        const isCurrentRun = () => token === streamToken && get().activeSessionId === sessionId;
         set({
           streaming: false,
           streamMessageId: undefined,
@@ -852,11 +874,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         const notifySettings = get().config;
         const notifyEn = notifySettings?.ui.locale === 'en';
         if (!controller.signal.aborted) {
-          if (runErrorText) {
+          if (runErrorText || outcome === 'interrupted') {
             if (notifySettings?.notifications?.onError !== false) {
-              void notifySystem(notifySettings, { kind: 'error', title: notifyEn ? 'CodesSkal: run error' : 'CodesSkal: ошибка выполнения', body: runErrorText.slice(0, 240), tag: 'run-error' });
+              void notifySystem(notifySettings, { kind: 'error', title: notifyEn ? 'Agent stopped' : 'Агент остановился', body: (runErrorText || interruptionText).slice(0, 240), tag: 'run-error' });
             }
-          } else if (lastFinalReply) {
+          } else if (outcome === 'completed' && lastFinalReply) {
             if (notifySettings?.notifications?.onComplete !== false) {
               const plain = lastFinalReply.replace(/```[\s\S]*?```/g, ' [код] ').replace(/[*_#>`~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
               const sessionTitle = get().session?.title || (notifyEn ? 'CodesSkal' : 'CodesSkal');
@@ -865,29 +887,22 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
         await get().refreshSessions();
-        const sessionId = get().activeSessionId;
-        if (sessionId) {
+        if (sessionId && isCurrentRun()) {
           try {
-            await get().loadSession(sessionId);
+            const { session, messages } = await getJson<SessionDetail>(`/api/sessions/${encodeURIComponent(sessionId)}`);
+            if (isCurrentRun()) set({ session, messages, plan: session.meta.plan ?? [], liveUsage: session.meta.usage });
           } catch (error) {
-            get().toast((error as Error).message, 'error');
+            if (isCurrentRun() && !runErrorText) get().toast((error as Error).message, 'error');
           }
         }
         const cwdNow = get().session?.cwd || get().workspaces?.current;
-        if (cwdNow) await get().refreshGit(cwdNow);
+        if (cwdNow && isCurrentRun()) await get().refreshGit(cwdNow);
         // Automatically hand the composer queue to the next user message once cleanup is complete.
-        if (!get().streaming) {
-          const pending = get().queuedMessages;
-          if (pending.length) {
-            const [next, ...rest] = pending;
-            const activeNow = get().activeSessionId;
-            if (!next.sessionId || !activeNow || next.sessionId === activeNow) {
-              set({ queuedMessages: rest });
-              window.setTimeout(() => {
-                const current = get();
-                if (!current.streaming) void current.sendMessage(next.text, next.attachments);
-              }, 0);
-            }
+        if (isCurrentRun() && !get().streaming) {
+          const [next, ...rest] = get().queuedMessages;
+          if (next && (!next.sessionId || !sessionId || next.sessionId === sessionId)) {
+            set({ queuedMessages: rest });
+            void get().sendMessage(next.text, next.attachments);
           }
         }
       }
@@ -905,6 +920,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   stopStreaming() {
     const id = get().activeSessionId;
     streamToken++;
+    const stoppedToken = streamToken;
     streamAbort?.abort();
     streamAbort = null;
     set({
@@ -918,11 +934,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     if (id) {
       window.setTimeout(() => {
-        if (get().activeSessionId === id && !get().streaming) {
+        if (stoppedToken === streamToken && get().activeSessionId === id && !get().streaming) {
           void get().loadSession(id).then(() => {
             // Stopping the active answer must not strand messages queued while it was running.
             const current = get();
-            if (current.streaming || current.activeSessionId !== id) return;
+            if (stoppedToken !== streamToken || current.streaming || current.activeSessionId !== id) return;
             const next = current.queuedMessages[0];
             if (!next || (next.sessionId && next.sessionId !== id)) return;
             set({ queuedMessages: current.queuedMessages.slice(1) });

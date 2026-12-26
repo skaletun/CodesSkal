@@ -67,6 +67,23 @@ function openAiRequest(baseUrl: string, overrides: Partial<ProviderRequest> = {}
 }
 
 describe('OpenAI-compatible adapter', () => {
+  it('distinguishes a truncated text stream from a final CRLF-framed completion', async () => {
+    const mock = await startMock((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (mock.requests.length === 1) {
+        res.end('data: {"choices":[{"delta":{"content":"Partial answer"}}]}\n\n');
+        return;
+      }
+      res.write('data: {"choices":[{"delta":{"content":"Complete answer"},"finish_reason":"stop"}]}\r');
+      setTimeout(() => res.end('\n\r\n'), 20);
+    });
+    cleanups.push(mock.close);
+    const adapter = new OpenAiCompatibleAdapter();
+    const request = openAiRequest(mock.url);
+    await expect(collectCompletion(adapter, request)).rejects.toThrow('Поток ответа оборвался');
+    await expect(collectCompletion(adapter, request)).resolves.toMatchObject({ text: 'Complete answer', finishReason: 'stop' });
+  });
+
   it('streams reasoning, text, multiple tool calls and usage over SSE', async () => {
     const mock = await startMock((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
@@ -208,6 +225,16 @@ describe('OpenAI-compatible adapter', () => {
 });
 
 describe('Anthropic adapter', () => {
+  it('surfaces a stream cut off during ordinary text without an end marker', async () => {
+    const mock = await startMock((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial answer"}}\n\n');
+    });
+    cleanups.push(mock.close);
+    const request = openAiRequest(mock.url);
+    await expect(collectCompletion(new AnthropicAdapter(), { ...request, profile: { ...request.profile, kind: 'anthropic' } })).rejects.toThrow('Поток ответа оборвался');
+  });
+
   it('keeps the IDs of malformed tool arguments and continues decoding sibling calls', async () => {
     const mock = await startMock((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });

@@ -66,6 +66,7 @@ describe('agent loop', () => {
       if (call === 1) {
         return [
           { type: 'tool_call', call: { id: 'c3', name: 'write_file', arguments: { path: 'notes/hello.txt', content: 'Привет!\n' } } },
+          { type: 'tool_call', call: { id: 'c4', name: 'update_plan', arguments: { items: [{ title: 'Создать файл', status: 'done' }] } } },
           { type: 'usage', usage: { inputTokens: 160, outputTokens: 25, totalTokens: 185 } },
           { type: 'done', finishReason: 'tool_calls' },
         ];
@@ -94,7 +95,7 @@ describe('agent loop', () => {
     expect(requests[1].messages.filter((m) => m.role === 'tool')).toHaveLength(2);
     expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(['session_created', 'run_start', 'message_start', 'reasoning_delta', 'tool_start', 'tool_end', 'message_end', 'plan', 'usage', 'done']));
     expect(events.filter((e) => e.type === 'text_delta').map((e) => e.delta).join('')).toBe('Готово: файл `notes/hello.txt` создан.');
-    expect(env.store.getMessages(result.session.id).map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'assistant', 'tool', 'assistant']);
+    expect(env.store.getMessages(result.session.id).map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'assistant', 'tool', 'tool', 'assistant']);
   });
 
   it('asks for approval in agent mode, rejects cleanly, and remembers approved tools', async () => {
@@ -339,6 +340,44 @@ describe('agent loop', () => {
     expect(providerMessages.some((m) => m.role === 'assistant' && m.content.includes('invalid key'))).toBe(false);
   });
 
+  it('retries a reasoning-only reply to an ordinary question', async () => {
+    const { factory, requests } = createAdapterFactory((_req, index) => index === 0
+      ? [{ type: 'reasoning', delta: 'Размышляю.' }, { type: 'done', finishReason: 'stop' }]
+      : [{ type: 'text', delta: 'Ответ после повтора.' }, { type: 'done', finishReason: 'stop' }]);
+    const { result, events } = await collect({ store: env.store, config: env.config, adapterFactory: factory }, {
+      prompt: 'Ответь на вопрос без инструментов', cwd: env.workspace,
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages).toEqual(requests[0].messages);
+    expect(result.finalText).toBe('Ответ после повтора.');
+    expect(events.at(-1)).toMatchObject({ type: 'done', outcome: 'completed' });
+  });
+
+  it('continues a plan after a successful operation followed by a premature final reply', async () => {
+    const step = { id: 'verify', title: 'Проверить проект' };
+    const { factory, requests } = createAdapterFactory((_req, index) => {
+      if (index === 0) return [
+        { type: 'tool_call', call: { id: 'plan', name: 'update_plan', arguments: { items: [{ ...step, status: 'in_progress' }] } } },
+        { type: 'tool_call', call: { id: 'inspect', name: 'read_file', arguments: { path: 'README.md' } } },
+      ];
+      if (index === 1) return [{ type: 'text', delta: 'Файл прочитан.' }, { type: 'done', finishReason: 'stop' }];
+      if (index === 2) return [
+        { type: 'tool_call', call: { id: 'complete', name: 'update_plan', arguments: { items: [{ ...step, status: 'done' }] } } },
+      ];
+      return [{ type: 'text', delta: 'Проверка завершена.' }, { type: 'done', finishReason: 'stop' }];
+    });
+    const { result, events } = await collect({ store: env.store, config: env.config, adapterFactory: factory }, {
+      prompt: 'Проверь проект', cwd: env.workspace, mode: 'auto',
+    });
+    expect(requests).toHaveLength(4);
+    expect(requests[2].messages.at(-1)?.content).toContain('[Продолжение плана');
+    expect(result.session.meta.plan?.[0]?.status).toBe('done');
+    expect(result.finalText).toBe('Проверка завершена.');
+    expect(events.filter((event) => event.type === 'tool_end' && event.call.id === 'inspect')).toEqual([
+      expect.objectContaining({ result: expect.objectContaining({ ok: true }) }),
+    ]);
+  });
+
   it('closes tool rounds when the step limit is reached', async () => {
     const { factory } = createAdapterFactory((_req, call) => [{ type: 'tool_call', call: { id: `c${call}`, name: 'list_files', arguments: {} } }, { type: 'done' }]);
     const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory };
@@ -346,6 +385,8 @@ describe('agent loop', () => {
     expect(result.error).toBeUndefined();
     expect(events.some((e) => e.type === 'notice' && e.message.includes('лимит шагов'))).toBe(true);
     expect(events.filter((e) => e.type === 'tool_end')).toHaveLength(2);
+    expect(result.outcome).toBe('interrupted');
+    expect(env.store.getMessages(result.session.id).at(-1)).toMatchObject({ content: expect.stringContaining('лимит шагов'), meta: { runInterrupted: true } });
   });
 
   it('automatically compacts older turns into a persisted summary before calling the model', async () => {

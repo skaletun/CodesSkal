@@ -107,6 +107,7 @@ export interface Usage {
 }
 
 export type GoalStatus = 'active' | 'paused' | 'done' | 'blocked';
+export type RunOutcome = 'completed' | 'interrupted' | 'failed' | 'aborted';
 
 /** Session-level long-running objective set via /goal or update_goal. */
 export interface GoalInfo {
@@ -381,7 +382,7 @@ export type AgentEvent =
   | { type: 'subagent_status'; messageId: string; subagent: SubagentActivity }
   | { type: 'title'; title: string }
   | { type: 'notice'; message: string; level?: 'info' | 'warn' | 'error' }
-  | { type: 'done'; sessionId: string; messageId?: string; usage?: Usage }
+  | { type: 'done'; sessionId: string; messageId?: string; usage?: Usage; outcome: RunOutcome }
   | { type: 'error'; message: string; sessionId?: string };
 
 // ---------------------------------------------------------------------------

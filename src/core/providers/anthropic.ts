@@ -1,6 +1,6 @@
 import type { ContentPart, ProviderAdapter, ProviderDelta, ProviderMessage, ProviderRequest, Usage } from '../types.js';
 import { errorMessage, uid } from '../util.js';
-import { parseSse, providerHttpError, providerStreamError } from './sse.js';
+import { incompleteProviderResponse, parseSse, providerHttpError, providerStreamError } from './sse.js';
 import { decodeToolCall } from './tool-call.js';
 
 function messagesEndpoint(baseUrl: string): string {
@@ -138,6 +138,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     let usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let usageChanged = false;
     let stopReason: string | undefined;
+    let sawStop = false;
     for await (const sse of parseSse(response, request.signal)) {
       let payload: Record<string, unknown>;
       try {
@@ -195,10 +196,14 @@ export class AnthropicAdapter implements ProviderAdapter {
           usageChanged = true;
         }
       } else if (type === 'message_stop') {
+        sawStop = true;
         break;
       } else if (type === 'error') {
         throw providerStreamError(profile.name, payload.error);
       }
+    }
+    if (!sawStop && !stopReason) {
+      throw incompleteProviderResponse(profile.name, 'Поток ответа оборвался до завершения.');
     }
     // A block without content_block_stop is incomplete. Keep its ID so the
     // model receives a rejection and can resend it without executing it.
