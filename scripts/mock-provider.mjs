@@ -138,6 +138,9 @@ function decide(body) {
     };
   }
   const info = toolCallsSinceLastUser(messages);
+  if (info.userText.startsWith('Продолжи цель «')) {
+    return { kind: 'goal-resume', reasoning: '', text: 'Проверил состояние цели после возобновления.', tools: [] };
+  }
   if (info.userText === 'Проверка фоновой работы субагента') {
     let tools = [];
     if (!info.names.includes('spawn_agent')) tools = [{ name: 'spawn_agent', arguments: { task: 'Проверка подтверждения субагента', title: 'Дочерняя проверка', model: 'mock-coder-pro' } }];
@@ -229,7 +232,7 @@ const server = http.createServer((req, res) => {
       const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       chunk({ role: 'assistant' });
       // Give UI queue tests a deterministic window to add follow-up messages while streaming.
-      if (decision.kind === 'fallback' && /очередь/i.test(JSON.stringify(body.messages ?? []))) await pause(800);
+      if (decision.kind === 'goal-resume' || (decision.kind === 'fallback' && /очередь/i.test(JSON.stringify(body.messages ?? [])))) await pause(800);
       if (decision.reasoning) {
         const words = decision.reasoning.match(/\S+\s*/g) ?? [decision.reasoning];
         for (let i = 0; i < words.length; i += 5) {

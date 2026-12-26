@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { ContentPart, ProviderAdapter, ProviderDelta, ProviderMessage, ProviderRequest, Usage } from '../types.js';
 import { getHomeDir } from '../config.js';
 import { errorMessage, uid } from '../util.js';
-import { parseSse, providerHttpError, parseHttpErrorDetails, providerStreamError } from './sse.js';
+import { incompleteProviderResponse, parseSse, providerHttpError, parseHttpErrorDetails, providerStreamError } from './sse.js';
 import { decodeToolCall } from './tool-call.js';
 
 function chatEndpoint(baseUrl: string): string {
@@ -414,12 +414,13 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
         }
       }
     }
+    if (!sawDone && !finishReason) {
+      throw incompleteProviderResponse(profile.name, 'Поток ответа оборвался до завершения.');
+    }
     for (const [, entry] of [...pending].sort(([first], [second]) => first - second)) {
       if (!entry.name) continue;
       const id = entry.id || uid('call_');
-      const call = !sawDone && !finishReason
-        ? { id, name: entry.name, arguments: {}, argumentError: true as const }
-        : decodeToolCall(id, entry.name, entry.args, true, finishReason === 'length');
+      const call = decodeToolCall(id, entry.name, entry.args, true, finishReason === 'length');
       yield { type: 'tool_call', call };
     }
     if (usage) yield { type: 'usage', usage };

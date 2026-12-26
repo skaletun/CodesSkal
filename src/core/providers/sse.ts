@@ -37,7 +37,10 @@ export async function* parseSse(response: Response, signal?: AbortSignal): Async
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const { value, done } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      buffer += decoder.decode(value, { stream: true });
+      const trailingCr = buffer.endsWith('\r');
+      if (trailingCr) buffer = buffer.slice(0, -1);
+      buffer = buffer.replace(/\r\n?/g, '\n');
       let newline: number;
       while ((newline = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, newline);
@@ -56,6 +59,7 @@ export async function* parseSse(response: Response, signal?: AbortSignal): Async
           dataLines.push(line.trim());
         }
       }
+      if (trailingCr) buffer += '\r';
     }
     buffer += decoder.decode();
     if (buffer.trim()) {
@@ -145,6 +149,10 @@ class TransientProviderError extends Error {
   }
 }
 
+export function incompleteProviderResponse(provider: string, reason: string): Error {
+  return new TransientProviderError(`${provider}: ${reason}`);
+}
+
 export async function providerHttpError(response: Response, provider: string): Promise<Error> {
   const detail = await readHttpError(response);
   const hint = friendlyHttpHint(response.status, provider);
@@ -169,7 +177,8 @@ export function providerRetryDelay(error: unknown, failures: number): number | u
     return Math.max(error.retryAfterMs, 400 * (failures + 1));
   }
   const direct = error as { code?: string; cause?: { code?: string; cause?: { code?: string } } } | undefined;
-  if ([direct?.code, direct?.cause?.code, direct?.cause?.cause?.code].some((code) => typeof code === 'string' && connectionCodes.has(code))) {
+  if ((error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))
+    || [direct?.code, direct?.cause?.code, direct?.cause?.cause?.code].some((code) => typeof code === 'string' && connectionCodes.has(code))) {
     return 400 * (failures + 1);
   }
   return undefined;

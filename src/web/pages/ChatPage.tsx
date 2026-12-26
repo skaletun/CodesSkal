@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowDown, ArrowRight, ArrowUpRight, Bug, Download, FileText, FolderTree, GitBranch, GitFork, ListChecks, Minimize2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowRight, ArrowUpRight, Bug, Download, FileText, FolderTree, GitBranch, GitFork, ListChecks, Minimize2 } from 'lucide-react';
 import type { ChatMessage, ToolCall } from '../../core/types';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
@@ -32,6 +32,7 @@ export function ChatPage() {
   const session = useAppStore((s) => s.session);
   const messages = useAppStore((s) => s.messages);
   const streaming = useAppStore((s) => s.streaming);
+  const runIssue = useAppStore((s) => s.runIssue?.sessionId === id ? s.runIssue?.text : undefined);
   const streamText = useAppStore((s) => s.streamText);
   const streamReasoning = useAppStore((s) => s.streamReasoning);
   const activeToolCalls = useAppStore((s) => s.activeToolCalls);
@@ -371,6 +372,12 @@ export function ChatPage() {
 
         <div className="composer-dock">
           <ApprovalCard />
+          {runIssue && (
+            <div className="assistant-error chat-run-issue" role="alert">
+              <AlertTriangle size={17} className="assistant-error-icon" aria-hidden="true" />
+              <span>{runIssue}</span>
+            </div>
+          )}
           <PinnedGoal />
           <PinnedPlan />
           <Composer />

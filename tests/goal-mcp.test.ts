@@ -54,8 +54,29 @@ describe('goal mode and plugin MCP auto-loading', () => {
     expect(String(secondUser?.content)).toContain('Продолжение цели 1/3');
     expect(events.some((event) => event.type === 'goal' && event.goal?.status === 'done')).toBe(true);
     const stored = env.store.getMessages(result.session.id);
-    expect(stored.some((message) => message.meta?.goalContinuation === true)).toBe(true);
+    expect(stored.filter((message) => message.role === 'user')).toHaveLength(1);
     expect(stored.some((message) => message.role === 'tool' && message.toolName === 'update_goal')).toBe(true);
+  });
+
+  it('persists a paused goal when the model keeps ending before completion and really resumes it', async () => {
+    const { factory, requests } = createAdapterFactory((_req, index) => {
+      if (index < 4) return [{ type: 'text', delta: 'Промежуточный ответ.' }, { type: 'done', finishReason: 'stop' }];
+      if (index === 4) return [
+        { type: 'tool_call', call: { id: 'verified', name: 'update_goal', arguments: { status: 'done', note: 'Результат проверен.' } } },
+      ];
+      return [{ type: 'text', delta: 'Готово.' }, { type: 'done', finishReason: 'stop' }];
+    });
+    const runtime: AgentRuntime = { store: env.store, config: env.config, adapterFactory: factory };
+    const events: AgentEvent[] = [];
+    const result = await runAgent(runtime, { prompt: '/goal Проверить результат', cwd: env.workspace, mode: 'auto', emit: (event) => events.push(event) });
+    expect(requests).toHaveLength(4);
+    expect(events.at(-1)).toMatchObject({ type: 'done', outcome: 'interrupted' });
+    expect(result.session.meta.goal).toMatchObject({ status: 'paused', note: expect.stringContaining('Модель остановилась') });
+    expect(env.store.getMessages(result.session.id).at(-1)).toMatchObject({ meta: { runInterrupted: true } });
+    const resumed = await runAgent(runtime, { prompt: 'продолжай', sessionId: result.session.id, mode: 'auto' });
+    expect(requests[4].system).toContain('Статус: active');
+    expect(resumed.outcome).toBe('completed');
+    expect(resumed.session.meta.goal).toMatchObject({ text: 'Проверить результат', status: 'done', note: 'Результат проверен.' });
   });
 
   it('loads a plugin .mcp.json server, expands CLAUDE_PLUGIN_ROOT and env secrets, and executes its tool', async () => {

@@ -10,10 +10,13 @@ export function PinnedGoal() {
   const { locale } = useI18n();
   const en = locale === 'en';
   const goal = useAppStore((s) => s.session?.meta.goal);
+  const streaming = useAppStore((s) => s.streaming);
   const updateGoal = useAppStore((s) => s.updateGoal);
   const clearGoal = useAppStore((s) => s.clearGoal);
   if (!goal) return null;
-  const statusLabel = { active: en ? 'in progress' : 'в работе', paused: en ? 'paused' : 'на паузе', done: en ? 'done' : 'выполнена', blocked: en ? 'blocked' : 'заблокирована' }[goal.status];
+  const working = goal.status === 'active' && streaming;
+  const canResume = goal.status === 'paused' || goal.status === 'blocked' || (goal.status === 'active' && !streaming);
+  const statusLabel = { active: working ? (en ? 'in progress' : 'в работе') : (en ? 'waiting to continue' : 'ждёт продолжения'), paused: en ? 'paused' : 'на паузе', done: en ? 'done' : 'выполнена', blocked: en ? 'blocked' : 'заблокирована' }[goal.status];
   const StatusIcon = goal.status === 'done' ? Check : goal.status === 'paused' ? CirclePause : goal.status === 'blocked' ? TriangleAlert : CirclePlay;
   return (
     <section className={`pinned-goal is-${goal.status}`} aria-label={en ? 'Session goal' : 'Цель сессии'}>
@@ -22,7 +25,7 @@ export function PinnedGoal() {
         <div className="pinned-goal-head">
           <span className="pinned-goal-label">{en ? 'Goal' : 'Цель'}</span>
           <span className="pinned-goal-status"><StatusIcon size={12} /> {statusLabel}</span>
-          {goal.status === 'active' && <span className="pinned-goal-running"><i />{en ? 'working until done' : 'агент работает до результата'}</span>}
+          {working && <span className="pinned-goal-running"><i />{en ? 'agent is working' : 'агент работает'}</span>}
         </div>
         <p className="pinned-goal-text">{goal.text}</p>
         {goal.note && <p className="pinned-goal-note"><Flag size={12} /> {goal.note}</p>}
@@ -31,7 +34,7 @@ export function PinnedGoal() {
         {goal.status === 'active' && (
           <button type="button" className="goal-btn" onClick={() => void updateGoal('paused')} title={en ? 'Pause goal' : 'Приостановить цель'}><Pause size={13} /> {en ? 'Pause' : 'Пауза'}</button>
         )}
-        {(goal.status === 'paused' || goal.status === 'blocked') && (
+        {canResume && (
           <button type="button" className="goal-btn" onClick={() => void updateGoal('active')} title={en ? 'Resume goal' : 'Продолжить цель'}><Play size={13} /> {en ? 'Resume' : 'Продолжить'}</button>
         )}
         {goal.status !== 'done' && (

@@ -699,22 +699,78 @@ try {
   await page.waitForSelector('.pinned-goal', { timeout: 10000 });
   for (const closeToast of await page.locator('.toast-close').all()) await closeToast.click().catch(() => undefined);
   const pinnedGoalText = await page.locator('.pinned-goal').innerText();
-  check('/goal objective is pinned above the composer', pinnedGoalText.includes(goalText) && pinnedGoalText.includes('в работе') && await page.evaluate(() => document.querySelector('.composer-dock .pinned-goal')?.nextElementSibling?.classList.contains('composer-zone') || !!document.querySelector('.composer-dock .pinned-goal')), '');
+  check('/goal is pinned and displays a waiting status when the agent is idle', pinnedGoalText.includes(goalText) && pinnedGoalText.includes('ждёт продолжения')
+    && (await page.locator('.composer-dock .pinned-goal-running').count()) === 0);
   await page.waitForTimeout(250);
   await shot('28-goal-pinned');
   await page.locator('.pinned-goal .goal-btn').filter({ hasText: 'Пауза' }).click();
   await page.waitForSelector('.pinned-goal.is-paused', { timeout: 5000 });
   check('goal can be paused from the pinned bar', (await page.locator('.pinned-goal').innerText()).includes('на паузе'));
   await page.locator('.pinned-goal .goal-btn').filter({ hasText: 'Продолжить' }).click();
-  await page.waitForSelector('.pinned-goal.is-active', { timeout: 5000 });
+  await page.waitForSelector('.pinned-goal.is-active .pinned-goal-running', { timeout: 5000 });
+  check('resuming a goal starts an actual run', (await page.locator('.composer .stop-btn').isVisible()));
   await page.locator('.pinned-goal .goal-btn').filter({ hasText: 'Выполнено' }).click();
   await page.waitForSelector('.pinned-goal.is-done', { timeout: 5000 });
+  await page.locator('.composer .stop-btn').waitFor({ state: 'hidden' });
   const goalAfter = await api('/api/sessions');
   const storedGoal = goalAfter.sessions.find((s) => s.id === goalSession.id)?.meta?.goal;
   check('goal status is persisted and completion is shown', storedGoal?.status === 'done' && (await page.locator('.pinned-goal').innerText()).includes('выполнена'), `status=${storedGoal?.status}`);
   await page.locator('.pinned-goal .goal-btn.is-icon').click();
   await page.waitForFunction(() => !document.querySelector('.pinned-goal'), null, { timeout: 5000 });
   check('goal can be cleared', true);
+
+  // An old cleanup must not call the navigation loader and abort a subsequent request.
+  await page.waitForLoadState('networkidle');
+  let markRefreshStarted;
+  const refreshStarted = new Promise((resolve) => { markRefreshStarted = resolve; });
+  let releaseRefresh;
+  const heldRefresh = new Promise((resolve) => { releaseRefresh = resolve; });
+  let holdNextRefresh = true;
+  const sessionsRoute = async (route) => {
+    if (holdNextRefresh && route.request().method() === 'GET') {
+      holdNextRefresh = false;
+      markRefreshStarted();
+      await heldRefresh;
+    }
+    await route.continue();
+  };
+  await page.route('**/api/sessions', sessionsRoute);
+  try {
+    await page.locator('.composer-input').fill('Очередь: проверка первого завершения');
+    await page.locator('.composer-input').press('Enter');
+    await Promise.race([
+      refreshStarted,
+      page.waitForTimeout(10000).then(() => { throw new Error('Old run did not start refreshing its session list'); }),
+    ]);
+    const nextRequest = page.waitForRequest((request) => request.url().endsWith('/api/chat/stream')
+      && request.postData()?.includes('проверка второго запуска'));
+    await page.locator('.composer-input').fill('Очередь: проверка второго запуска');
+    await page.locator('.composer-input').press('Enter');
+    await nextRequest;
+    releaseRefresh();
+    await page.locator('.assistant-markdown', { hasText: 'проверка второго запуска' }).waitFor();
+    await page.locator('.composer .stop-btn').waitFor({ state: 'hidden' });
+    check('an earlier run refreshing its history cannot stop a later run', !await page.locator('.assistant-markdown', { hasText: 'Выполнение прервано' }).count());
+  } finally {
+    releaseRefresh();
+    await page.unroute('**/api/sessions', sessionsRoute);
+  }
+
+  // A closed connection without a terminal event is visible after the composer unlocks.
+  const streamRoute = (route) => route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'data: {"type":"message_start","messageId":"interrupted-check","role":"assistant"}\n\n',
+  });
+  await page.route('**/api/chat/stream', streamRoute);
+  try {
+    await page.locator('.composer-input').fill('Проверка обрыва соединения');
+    await page.locator('.composer-input').press('Enter');
+    await page.locator('.chat-run-issue').waitFor();
+    check('a stream that closes early displays a persistent error and releases the composer', (await page.locator('.chat-run-issue').innerText()).includes('Связь с агентом оборвалась')
+      && (await page.locator('.composer .stop-btn').count()) === 0);
+  } finally {
+    await page.unroute('**/api/chat/stream', streamRoute);
+  }
 
   // User message queue: send follow-ups while the current answer is streaming.
   await page.locator('.new-session-btn').first().click();
