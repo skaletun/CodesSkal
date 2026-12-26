@@ -1,6 +1,6 @@
 // CodesSkal desktop shell (Electron). Cross-platform: Windows, macOS, Linux.
 // The Node.js backend is started locally on an ephemeral port and the web studio is loaded in a native window.
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net as electronNet, Notification, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -153,6 +153,7 @@ function registerUpdates() {
   };
   const updates = createDesktopUpdates({
     app,
+    fetchAsset: (url, options) => electronNet.fetch(url, options),
     loadManifest: async () => {
       const response = await fetch(serverUrl + '/api/updates/check', { signal: AbortSignal.timeout(17_000) });
       if (!response.ok) throw new UpdateError('metadata-unavailable');

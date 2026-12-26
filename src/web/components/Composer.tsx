@@ -93,6 +93,7 @@ export function Composer() {
   const queuedMessagesRaw = useAppStore((s) => s.queuedMessages);
   const removeQueuedMessage = useAppStore((s) => s.removeQueuedMessage);
   const clearQueuedMessages = useAppStore((s) => s.clearQueuedMessages);
+  const resumeQueuedMessages = useAppStore((s) => s.resumeQueuedMessages);
   const stopStreaming = useAppStore((s) => s.stopStreaming);
   const setProfile = useAppStore((s) => s.setProfile);
   const setModel = useAppStore((s) => s.setModel);
@@ -496,7 +497,13 @@ export function Composer() {
           <div className="queue-panel" role="region" aria-label={locale === 'en' ? 'Queued messages' : 'Очередь сообщений'}>
             <div className="queue-head">
               <span className="queue-title"><ListOrdered size={13} /><span>{locale === 'en' ? 'Up next' : 'Очередь сообщений'}</span><span className="queue-count">{queuedMessages.length}</span></span>
-              <span className="queue-hint">{locale === 'en' ? 'Sent automatically one by one after the current answer' : 'Отправятся автоматически по одному после текущего ответа'}</span>
+              {streaming ? (
+                <span className="queue-hint">{locale === 'en' ? 'Sent automatically one by one after the current answer' : 'Отправятся автоматически по одному после текущего ответа'}</span>
+              ) : (
+                <button type="button" className="queue-clear queue-resume" onClick={resumeQueuedMessages}>
+                  {locale === 'en' ? 'Resume queue' : 'Продолжить очередь'}
+                </button>
+              )}
               <button type="button" className="queue-clear" onClick={clearQueuedMessages}>{locale === 'en' ? 'Clear all' : 'Очистить всё'}</button>
             </div>
             <div className="queue-list">

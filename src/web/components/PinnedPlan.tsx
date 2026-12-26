@@ -26,18 +26,16 @@ export function PinnedPlan() {
     if (row) row.scrollIntoView({ block: 'nearest' });
   }, [activeId, collapsed]);
 
-  // A completed plan stays visible until a new plan replaces it, but starts collapsed on reload.
   useEffect(() => {
-    if (plan.length === 0) setCollapsed(false);
-  }, [plan.length]);
+    if (!plan.length || progress === 1) setCollapsed(false);
+  }, [plan.length, progress]);
 
-  if (!plan.length) return null;
+  if (!plan.length || progress === 1) return null;
   return (
     <section className={`pinned-plan ${collapsed ? 'is-collapsed' : ''}`} aria-label={en ? 'Task plan' : 'План задачи'}>
       <div className="pinned-plan-head">
         <span className="pinned-plan-title"><ListChecks size={15} aria-hidden="true" /><span>{en ? 'Plan' : 'План'}</span><em>{done}/{plan.length}</em></span>
         {active && <span className="pinned-plan-active">{!streaming && (en ? 'Remaining · ' : 'Осталось · ')}{active.title}</span>}
-        {!active && <span className="pinned-plan-active is-complete">{en ? 'All steps completed' : 'Все шаги выполнены'}</span>}
         <span className="pinned-plan-progress" aria-hidden="true"><i style={{ width: `${Math.round(progress * 100)}%` }} /></span>
         <button type="button" className="pinned-plan-toggle" onClick={() => setCollapsed((value) => !value)} aria-expanded={!collapsed} aria-label={collapsed ? (en ? 'Expand plan' : 'Развернуть план') : (en ? 'Collapse plan' : 'Свернуть план')} title={collapsed ? (en ? 'Expand plan' : 'Развернуть план') : (en ? 'Collapse plan' : 'Свернуть план')}>
           {collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
@@ -55,7 +53,7 @@ export function PinnedPlan() {
                 </span>
                 <span className="pinned-plan-step">{String(index + 1).padStart(2, '0')}</span>
                 <span className="pinned-plan-text">{item.title}</span>
-                {working && <span className="pinned-plan-state">{en ? 'in progress' : 'в работе'}</span>}
+                {item.status === 'in_progress' && <span className="pinned-plan-state">{working ? (en ? 'in progress' : 'в работе') : (en ? 'paused' : 'на паузе')}</span>}
               </li>
             );
           })}

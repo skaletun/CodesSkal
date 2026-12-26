@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { ImagePart, ComputerAction, ComputerUseMode } from '../types.js';
 import { artifactsDir } from '../config.js';
-import { ComputerController } from '../computer.js';
+import { ComputerController, sameBounds, type DesktopRect, type DesktopWindow, type DesktopElement, type ScreenCapture } from '../computer.js';
 import { errorMessage, sleep } from '../util.js';
 import { fail, ok, type ToolContext, type ToolDefinition } from './types.js';
 
-const ACTION_TYPES = ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'type', 'key', 'hotkey', 'wait', 'screenshot'] as const;
+const ACTION_TYPES = ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'type', 'key', 'hotkey', 'wait'] as const;
+const CLICKS = new Set<ComputerAction['type']>(['click', 'double_click', 'right_click', 'middle_click']);
+type TargetedAction = ComputerAction & { elementId?: string };
 
 function asNumber(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -15,7 +19,7 @@ function asNumber(value: unknown): number | undefined {
 }
 
 /** Lenient normalisation of one tool action (models often use Claude/UI-TARS aliases). */
-export function normalizeComputerToolAction(raw: unknown): ComputerAction | undefined {
+export function normalizeComputerToolAction(raw: unknown): TargetedAction | undefined {
   if (typeof raw === 'string') {
     const type = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
     if (type === 'screenshot' || type === 'observe' || type === 'look') return { type: 'move', x: -1, y: -1 };
@@ -39,16 +43,19 @@ export function normalizeComputerToolAction(raw: unknown): ComputerAction | unde
                         : rawType;
   if (type === 'observe' || type === 'look' || type === 'screenshot' || type === 'screenshot_after') return { type: 'move', x: -1, y: -1 };
   if (!(ACTION_TYPES as readonly string[]).includes(type)) return undefined;
-  if (type === 'scroll' && rawType === 'scroll_down') { /* default direction down */ }
-  const action: ComputerAction = { type: type as ComputerAction['type'] };
-  const x = asNumber(a.x ?? a.left ?? a.startX ?? a.start_x);
-  const y = asNumber(a.y ?? a.top ?? a.startY ?? a.start_y);
-  if (x !== undefined) action.x = x;
-  if (y !== undefined) action.y = y;
-  const toX = asNumber(a.toX ?? a.to_x ?? a.endX ?? a.end_x ?? a.x2);
-  const toY = asNumber(a.toY ?? a.to_y ?? a.endY ?? a.end_y ?? a.y2);
-  if (toX !== undefined) action.toX = toX;
-  if (toY !== undefined) action.toY = toY;
+  const action: TargetedAction = { type: type as ComputerAction['type'] };
+  if (typeof a.element_id === 'string') action.elementId = a.element_id.trim();
+  const coordinates = {
+    x: ['x', 'left', 'startX', 'start_x'], y: ['y', 'top', 'startY', 'start_y'],
+    toX: ['toX', 'to_x', 'endX', 'end_x', 'x2'], toY: ['toY', 'to_y', 'endY', 'end_y', 'y2'],
+  } as const;
+  for (const axis of ['x', 'y', 'toX', 'toY'] as const) {
+    const key = coordinates[axis].find((candidate) => Object.hasOwn(a, candidate));
+    if (!key) continue;
+    const value = asNumber(a[key]);
+    if (value === undefined) return undefined;
+    action[axis] = value;
+  }
   if (typeof a.button === 'string' && ['left', 'right', 'middle'].includes(a.button.toLowerCase())) action.button = a.button.toLowerCase() as ComputerAction['button'];
   if (typeof a.text === 'string') action.text = a.text;
   else if (typeof a.content === 'string') action.text = a.content;
@@ -84,185 +91,295 @@ function describeAction(action: ComputerAction): string {
   return action.type;
 }
 
-function actionsFromArgs(args: Record<string, unknown>): { actions: ComputerAction[]; observeOnly: boolean; invalid: number } {
-  const rawList: unknown[] = Array.isArray(args.actions) ? args.actions : args.action !== undefined ? [args.action] : [];
-  const actions: ComputerAction[] = [];
-  let invalid = 0;
-  let observeOnly = rawList.length === 0;
-  for (const raw of rawList.slice(0, 16)) {
+function actionsFromArgs(args: Record<string, unknown>): TargetedAction[] {
+  if (args.actions !== undefined && !Array.isArray(args.actions)) throw new Error('actions должен быть массивом.');
+  if (args.actions !== undefined && args.action !== undefined) throw new Error('Укажите action или actions.');
+  const rawList = Array.isArray(args.actions) ? args.actions : args.action !== undefined ? [args.action] : [];
+  if (rawList.length > 16) throw new Error('В одном пакете доступно до 16 действий.');
+  return rawList.flatMap((raw, index) => {
     const action = normalizeComputerToolAction(raw);
-    if (!action) { invalid++; continue; }
-    if (action.type === 'move' && action.x === -1 && action.y === -1) { observeOnly = true; continue; }
-    actions.push(action);
-  }
-  return { actions, observeOnly: observeOnly && actions.length === 0, invalid };
+    if (!action) throw new Error(`Действие ${index + 1} не распознано.`);
+    if (action.type === 'move' && action.x === -1 && action.y === -1) return [];
+    if ((action.x === undefined) !== (action.y === undefined) ||
+      (action.type === 'move' && action.x === undefined) ||
+      (action.type === 'drag' && [action.x, action.y, action.toX, action.toY].some((value) => value === undefined)) ||
+      (action.type === 'key' && !action.key?.trim()) ||
+      (action.type === 'type' && !action.text) ||
+      (action.type === 'hotkey' && !action.keys?.some((key) => key.trim())) ||
+      (action.elementId && (!CLICKS.has(action.type) || action.x !== undefined))) {
+      throw new Error(`Действие ${index + 1} имеет неполные или несовместимые параметры.`);
+    }
+    return [action];
+  });
 }
 
 const MODES: readonly ComputerUseMode[] = ['act', 'dry-run', 'guide'];
+const frameLifetime = 5 * 60_000;
 
 export interface ComputerUseControllerLike {
   configure(config: ToolContext['config']['computer']): void;
   screenInfo(): Promise<{ width: number; height: number }>;
-  execute(action: ComputerAction, options?: { signal?: AbortSignal; screen?: { width: number; height: number } }): Promise<void>;
-  capture(options?: { maxWidth?: number; quality?: number }): Promise<{ dataUrl: string; base64: string; jpeg: Buffer; screenWidth: number; screenHeight: number; width: number; height: number; capturedAt: string }>;
+  execute(action: ComputerAction, options?: { signal?: AbortSignal; screen?: Pick<DesktopRect, 'width' | 'height'> & Partial<Pick<DesktopRect, 'left' | 'top'>> }): Promise<void>;
+  capture(options?: { maxWidth?: number; quality?: number; region?: DesktopRect }): Promise<ScreenCapture>;
+  listWindows?(): Promise<DesktopWindow[]>;
+  windowInfo?(id: string, focus?: boolean): Promise<DesktopWindow>;
+  listElements?(window: DesktopWindow): Promise<DesktopElement[]>;
 }
 
-/** Test seam: production always creates the real desktop controller. */
 let controllerFactory = (): ComputerUseControllerLike => new ComputerController();
 export function setComputerUseControllerFactory(factory: () => ComputerUseControllerLike): void {
   controllerFactory = factory;
 }
 
-/**
- * ComputerUse: fast vision-driven desktop control for ordinary CodesSkal sessions.
- * One call can run a short batch of mouse/keyboard actions and returns a fresh screenshot as
- * attached media for the next model turn, so the normal agent loop can see → act → verify
- * in a regular session. Coordinates are normalised to 0..1000.
- */
+interface Frame {
+  owner: string;
+  created: number;
+  bounds: DesktopRect;
+  image?: { width: number; height: number };
+  window?: DesktopWindow;
+  foreground?: string;
+  elements: DesktopElement[];
+}
+
+const frames = new Map<string, Frame>();
+let desktopTail = Promise.resolve();
+
+// The screen, input devices and clipboard are shared by all sessions on this desktop.
+async function onDesktop<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  const previous = desktopTail;
+  let release!: () => void;
+  const ticket = new Promise<void>((resolve) => { release = resolve; });
+  desktopTail = previous.then(() => ticket);
+  let abortWaiting: (() => void) | undefined;
+  try {
+    if (signal) {
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        abortWaiting = () => reject(signal.reason);
+        signal.addEventListener('abort', abortWaiting, { once: true });
+      });
+      await Promise.race([previous, cancelled]);
+    } else await previous;
+    signal?.throwIfAborted();
+    if (abortWaiting) signal?.removeEventListener('abort', abortWaiting);
+    return await task();
+  } finally {
+    if (abortWaiting) signal?.removeEventListener('abort', abortWaiting);
+    release();
+  }
+}
+
+const actionSchema = {
+  type: 'object',
+  properties: {
+    type: { type: 'string', enum: ACTION_TYPES },
+    x: { type: 'number' }, y: { type: 'number' }, toX: { type: 'number' }, toY: { type: 'number' },
+    element_id: { type: 'string', description: 'For a click, an element from operation=inspect. Pass its frame_id and omit x/y.' },
+    text: { type: 'string' }, key: { type: 'string' }, keys: { type: 'array', items: { type: 'string' } },
+    direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] }, amount: { type: 'number', description: 'Scroll ticks or wait duration in milliseconds.' },
+    button: { type: 'string', enum: ['left', 'right', 'middle'] }, reason: { type: 'string' },
+  },
+  required: ['type'],
+  additionalProperties: false,
+};
+
+function prepareActions(actions: TargetedAction[], bounds: DesktopRect, space: unknown, image?: Frame['image']): TargetedAction[] {
+  const scale = (value: number | undefined, axis: 'width' | 'height') => {
+    if (value === undefined) return undefined;
+    const limit = space === 'screenshot' && image ? image[axis] : bounds[axis];
+    const max = space === 'pixels' || space === 'screenshot' ? limit : 1000;
+    if (value < 0 || value > max) throw new Error(`Координата ${value} вне области ${axis} (0…${max}).`);
+    return (value / Math.max(1, max)) * 1000;
+  };
+  return actions.map((action) => ({
+    ...action,
+    x: scale(action.x, 'width'), y: scale(action.y, 'height'),
+    toX: scale(action.toX, 'width'), toY: scale(action.toY, 'height'),
+  }));
+}
+
+function attachFrame(owner: string, screenshot: ScreenCapture | undefined, bounds: DesktopRect, elements: DesktopElement[], window?: DesktopWindow, foreground?: string) {
+  // Quality/size changes don't invalidate a frame's mapping back to its observation rectangle.
+  const id = randomUUID();
+  const image = screenshot && { width: screenshot.width, height: screenshot.height };
+  for (const [key, frame] of frames) if (Date.now() - frame.created > frameLifetime) frames.delete(key);
+  if (frames.size >= 64) frames.delete(frames.keys().next().value!);
+  frames.set(id, { owner, bounds, image, window, foreground, elements, created: Date.now() });
+  return id;
+}
+
+async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
+  const operation = args.operation ?? 'act';
+  if (operation !== 'act' && operation !== 'inspect' && operation !== 'windows') return fail('Операция должна быть act, inspect или windows.');
+  if (args.coordinate_space !== undefined && !['normalized', 'pixels', 'screenshot'].includes(String(args.coordinate_space))) return fail('Укажите coordinate_space: normalized, pixels или screenshot.');
+  const actions = actionsFromArgs(args);
+  if (operation !== 'act' && actions.length) return fail('Для ввода используйте operation=act.');
+  if (operation === 'windows' && args.focus_window === true) return fail('Выберите окно по ID, чтобы вывести его на передний план.');
+  const owner = ctx.sessionId ?? ctx.cwd;
+  const frame = typeof args.frame_id === 'string' ? frames.get(args.frame_id) : undefined;
+  if ((args.frame_id !== undefined || args.coordinate_space === 'screenshot' || actions.some((action) => action.elementId)) &&
+      (!frame || frame.owner !== owner || Date.now() - frame.created > frameLifetime)) {
+    return fail('Снимок устарел или принадлежит другому чату. Запросите новый кадр перед действием.');
+  }
+
+  if (args.coordinate_space === 'screenshot' && !frame?.image) return fail('Для coordinate_space=screenshot нужен кадр с изображением.');
+  const configuredMode = ctx.config.computer.mode ?? 'act';
+  const mode = configuredMode === 'act' && MODES.includes(args.mode as ComputerUseMode) ? args.mode as ComputerUseMode : configuredMode;
+  const controller = controllerFactory();
+  controller.configure(ctx.config.computer);
+  if (operation === 'windows') {
+    if (!controller.listWindows) return fail('Драйвер не поддерживает список окон.');
+    const windows = await controller.listWindows();
+    return ok(windows.length ? windows.map((item) => `${item.id} ${item.active ? '[активное] ' : ''}${item.title}`).join('\n') : 'В области захвата нет открытых окон.', { summary: `Окна · ${windows.length}`, metadata: { windows } });
+  }
+
+  const targetId = args.window_id !== undefined ? String(args.window_id) : frame?.window?.id ?? (operation === 'inspect' ? 'active' : undefined);
+  if ((targetId || args.focus_window === true) && (!targetId || !controller.windowInfo)) return fail('Для этой операции нужен поддерживаемый идентификатор окна.');
+  let window = targetId ? await controller.windowInfo!(targetId) : undefined;
+  const screen = window ? { width: window.bounds.width, height: window.bounds.height } : await controller.screenInfo();
+  const bounds = window?.bounds ?? { left: 0, top: 0, ...screen };
+  const prepared = prepareActions(actions, bounds, args.coordinate_space, frame?.image);
+  const observe = args.observe !== false;
+  const lines: string[] = [];
+  let elements: DesktopElement[] = [];
+  let actionError = '';
+  let captureError = '';
+  let screenshot: ScreenCapture | undefined;
+  const executed: ComputerAction[] = [];
+  const delay = Math.min(5000, Math.max(0, Math.round(ctx.config.computer.stepDelayMs ?? 130)));
+  const settle = Math.min(5000, Math.max(0, Math.round(asNumber(args.settle_ms ?? args.settleMs) ?? delay)));
+  const started = performance.now();
+  if (window) lines.push(`Окно ${window.id}: ${window.title}.`);
+
+  if (mode === 'act' && (prepared.length || args.focus_window === true)) {
+    try {
+      if (frame && (frame.window?.id !== window?.id || !sameBounds(frame.bounds, bounds))) throw new Error('После снимка область окна изменилась. Запросите новый кадр.');
+      if (!window && frame?.foreground && controller.windowInfo && (await controller.windowInfo('active')).id !== frame.foreground) {
+        throw new Error('После снимка активное окно изменилось. Запросите новый кадр.');
+      }
+      if (window && prepared.some((action) => CLICKS.has(action.type) && !action.elementId && action.x === undefined)) {
+        throw new Error('При клике в выбранном окне укажите координаты или element_id.');
+      }
+      if (window && args.focus_window === true && !window.active) {
+        ctx.signal?.throwIfAborted();
+        window = await controller.windowInfo!(window.id, true);
+        if (prepared.length && !sameBounds(window.bounds, bounds)) throw new Error('При переключении окно переместилось. Запросите новый кадр.');
+      }
+      if (window && !window.active) throw new Error('Окно не находится на переднем плане. Передайте focus_window или выберите другое окно.');
+      for (const [index, action] of prepared.entries()) {
+        ctx.signal?.throwIfAborted();
+        if (window && index > 0) {
+          const current = await controller.windowInfo!(window.id);
+          if (!current.active || !sameBounds(current.bounds, bounds)) throw new Error('Окно сменилось или переместилось между действиями. Остаток пакета остановлен.');
+        }
+        let resolved = action;
+        if (action.elementId) {
+          if (!window || !frame || !controller.listElements) throw new Error('Для клика по элементу нужен свежий осмотр окна.');
+          const match = /^e([1-9]\d*)$/.exec(action.elementId);
+          const expected = match ? frame.elements[Number(match[1]) - 1] : undefined;
+          const current = expected && (await controller.listElements(window)).find((item) =>
+            item.name === expected.name && item.role === expected.role && sameBounds(item.bounds, expected.bounds));
+          if (!current) throw new Error(`Элемент ${action.elementId} изменился. Обновите список элементов окна.`);
+          const x = current.bounds.left + Math.floor(current.bounds.width / 2) - bounds.left;
+          const y = current.bounds.top + Math.floor(current.bounds.height / 2) - bounds.top;
+          resolved = { ...action, x: x / bounds.width * 1000, y: y / bounds.height * 1000 };
+        } else if (window && action.type === 'scroll' && action.x === undefined) {
+          resolved = { ...action, x: 500, y: 500 };
+        }
+        await controller.execute(resolved, { signal: ctx.signal, screen: window ? bounds : screen });
+        executed.push(resolved);
+        if (delay && index < prepared.length - 1 && action.type !== 'wait' && action.type !== 'move') await sleep(delay, ctx.signal);
+      }
+    } catch (error) {
+      actionError = ctx.signal?.aborted ? 'Выполнение остановлено.' : errorMessage(error);
+    }
+  }
+  const actionMs = Math.round(performance.now() - started);
+  const describeActions = (items: ComputerAction[]) => items.map(describeAction).join(' → ') || '—';
+  if (!prepared.length && observe) lines.push(`ComputerUse: снимок экрана ${screen.width}×${screen.height}.`);
+  else if (!prepared.length && operation === 'inspect') lines.push('ComputerUse: осмотр элементов окна.');
+  else if (!prepared.length) lines.push('ComputerUse: ввод не запрошен.');
+  else if (mode === 'act') lines.push(`ComputerUse выполнил ${executed.length} из ${prepared.length} действий за ${actionMs} мс: ${describeActions(executed)}.`);
+  else lines.push(`ComputerUse · запланировано ${prepared.length} действий: ${describeActions(prepared)}.`);
+
+  let observedWindow = window;
+  if (!ctx.signal?.aborted) {
+    if (observe && prepared.length && mode === 'act' && settle) await sleep(settle, ctx.signal);
+    if (window) {
+      try { observedWindow = await controller.windowInfo!(window.id); }
+      catch (error) { observedWindow = undefined; captureError = errorMessage(error); }
+    }
+    if (operation === 'inspect' && observedWindow) {
+      try { elements = await controller.listElements?.(observedWindow) ?? []; }
+      catch (error) { lines.push(`Дерево элементов недоступно: ${errorMessage(error)}.`); }
+    }
+    if (observe && !captureError) {
+      try {
+        if (observedWindow && !observedWindow.active) throw new Error('Выбранное окно ушло с переднего плана. Получите снимок активного окна или верните нужное окно на передний план.');
+        screenshot = await controller.capture({
+          maxWidth: Math.min(1920, Math.max(640, Math.round(asNumber(args.max_width) ?? 1368))),
+          quality: Math.min(95, Math.max(30, Math.round(asNumber(args.quality) ?? 72))),
+          region: observedWindow?.bounds,
+        });
+      } catch (error) { captureError = errorMessage(error); }
+    }
+  }
+  ctx.signal?.throwIfAborted();
+  let imagePart: ImagePart | undefined;
+  if (screenshot) {
+    const dir = path.join(artifactsDir(), 'computer');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `shot-${randomUUID()}.jpg`);
+    fs.writeFileSync(file, screenshot.jpeg);
+    imagePart = { type: 'image', path: file, mimeType: 'image/jpeg', alt: observedWindow ? `Окно ${observedWindow.title}` : 'Свежий снимок рабочего стола' };
+  }
+  let frameId: string | undefined;
+  if (screenshot || elements.length) {
+    const afterBounds = observedWindow?.bounds ?? { left: 0, top: 0, width: screenshot?.screenWidth ?? bounds.width, height: screenshot?.screenHeight ?? bounds.height };
+    const foreground = !observedWindow && controller.windowInfo ? await controller.windowInfo('active').then((current) => current.id, () => undefined) : undefined;
+    frameId = attachFrame(owner, screenshot, afterBounds, elements, observedWindow, foreground);
+    if (screenshot) lines.push(`Снимок ${screenshot.width}×${screenshot.height}, frame_id ${frameId}. Для координат на этом снимке используйте coordinate_space=screenshot.`);
+    else lines.push(`Осмотр окна, frame_id ${frameId}.`);
+    for (const [index, item] of elements.entries()) lines.push(`e${index + 1} [${item.role}] ${item.name}${item.focused ? ' (фокус)' : ''}`);
+  }
+  if (captureError) lines.push(`Снимок не получен: ${captureError}`);
+  if (actionError) lines.push(`Ошибка: ${actionError}`);
+  const failure = !!actionError || (!!captureError && !elements.length) || (operation === 'inspect' && !screenshot && !elements.length);
+  return {
+    ...(failure ? fail(lines.join('\n')) : ok(lines.join('\n'))),
+    summary: failure ? 'ComputerUse · действие или наблюдение прервано' : `ComputerUse · ${executed.length ? describeActions(executed).slice(0, 100) : window?.title || 'снимок экрана'}`,
+    ...(imagePart ? { media: [imagePart] } : {}),
+    metadata: { tool: 'ComputerUse', mode, screen, executed: executed.length, requested: prepared.length, actionMs,
+      ...(frameId ? { frameId } : {}), ...(screenshot ? { screenshotWidth: screenshot.width, screenshotHeight: screenshot.height } : {}),
+      ...(observedWindow ? { window: observedWindow } : {}), ...(actionError ? { error: actionError } : {}) },
+  };
+}
+
 export const computerUseTool: ToolDefinition = {
   name: 'computer_use',
   title: 'ComputerUse',
-  description: 'ComputerUse — реально управляет компьютером в обычной сессии: снимок экрана, движение/клики мыши, перетаскивание, прокрутка, ввод текста и клавиши в любых приложениях. Один вызов может выполнить до 16 действий подряд, затем возвращает свежий скриншот (изображение придёт следующим сообщением) для проверки результата. Координаты x/y/toX/toY нормализованы 0..1000 по экрану: (0,0) — левый верхний угол, (500,500) — центр, (1000,1000) — правый нижний. Без actions просто делает снимок экрана. Используй для GUI-задач: открыть приложение, нажать кнопку, заполнить поле, посмотреть что на экране. Рискованные действия (отправка, оплата, удаление) в режиме Agent требуют подтверждения пользователя; в режиме Превью (dry-run) инструмент только показывает план без ввода; в режиме Подсказка (guide) возвращает скриншот и координаты цели.',
+  description: 'Observe and control the local desktop. operation=windows lists window IDs; inspect reads accessible elements and captures the active or selected window. Act with a short batch of clicks, text, keys, scrolls, drag or wait. For window actions specify window_id; focus_window explicitly brings it forward. Prefer element_id from inspect or coordinates from the last frame_id. Inspect the result after a change in UI.',
   parameters: {
     type: 'object',
     properties: {
-      actions: {
-        type: 'array',
-        maxItems: 16,
-        description: 'Последовательность действий. Если не указана — просто вернуть свежий скриншот экрана.',
-        items: {
-          type: 'object',
-          properties: {
-            type: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'type', 'key', 'hotkey', 'wait'], description: 'move — навести; click/double_click/right_click/middle_click — клик; drag — перетащить; scroll — прокрутить; type — напечатать text; key — нажать одну клавишу; hotkey — комбинация keys; wait — подождать amount мс.' },
-            x: { type: 'number', description: 'X в диапазоне 0..1000 (нормализовано по ширине экрана). Для scroll — необязательная точка под курсором.' },
-            y: { type: 'number', description: 'Y в диапазоне 0..1000 (нормализовано по высоте экрана).' },
-            toX: { type: 'number', description: 'Конечный X для drag (0..1000).' },
-            toY: { type: 'number', description: 'Конечный Y для drag (0..1000).' },
-            text: { type: 'string', description: 'Текст для type.' },
-            key: { type: 'string', description: 'Клавиша для key: Enter, Esc, Tab, Up, Down, Left, Right, Backspace, Delete, F5, буква или цифра.' },
-            keys: { type: 'array', items: { type: 'string' }, description: 'Клавиши для hotkey, например ["CTRL","C"] или ["WIN","R"].' },
-            direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Направление прокрутки.' },
-            amount: { type: 'number', description: 'Сила прокрутки (1..15) или задержка wait в мс.' },
-            button: { type: 'string', enum: ['left', 'right', 'middle'] },
-            reason: { type: 'string', description: 'Коротко, зачем это действие (показывается в подтверждении и истории).' },
-          },
-          required: ['type'],
-          additionalProperties: false,
-        },
-      },
-      action: {
-        type: 'object',
-        description: 'Одно действие — альтернатива массиву actions.',
-        properties: {
-          type: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'type', 'key', 'hotkey', 'wait'] },
-          x: { type: 'number' }, y: { type: 'number' }, toX: { type: 'number' }, toY: { type: 'number' },
-          text: { type: 'string' }, key: { type: 'string' }, keys: { type: 'array', items: { type: 'string' } },
-          direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] }, amount: { type: 'number' },
-          button: { type: 'string', enum: ['left', 'right', 'middle'] }, reason: { type: 'string' },
-        },
-        required: ['type'],
-        additionalProperties: false,
-      },
-      mode: { type: 'string', enum: ['act', 'dry-run', 'guide'], description: 'Переопределить режим: act — выполнять (по умолчанию из настроек); dry-run — только план без ввода; guide — подсказка координат.' },
-      observe: { type: 'boolean', description: 'Вернуть свежий скриншот после действий. По умолчанию true.' },
-      settle_ms: { type: 'integer', description: 'Сколько миллисекунд подождать перед итоговым снимком, чтобы интерфейс успел обновиться (0..5000, по умолчанию 220).' },
-      max_width: { type: 'integer', description: 'Ширина скриншота в пикселях (800..1920, по умолчанию 1368).' },
-      quality: { type: 'integer', description: 'Качество JPEG 30..95 (по умолчанию 72).' },
-      coordinate_space: { type: 'string', enum: ['normalized', 'pixels'], description: 'normalized (по умолчанию) — координаты 0..1000; pixels — реальные пиксели экрана, будут пересчитаны автоматически.' },
+      operation: { type: 'string', enum: ['windows', 'inspect', 'act'] },
+      window_id: { type: 'string', description: 'An ID returned by windows, or active.' },
+      focus_window: { type: 'boolean', description: 'Bring the requested window forward before inspecting or acting.' },
+      frame_id: { type: 'string', description: 'The current observation ID. Required for screenshot coordinates and element_id.' },
+      actions: { type: 'array', maxItems: 16, items: actionSchema },
+      action: actionSchema,
+      mode: { type: 'string', enum: MODES },
+      observe: { type: 'boolean', description: 'Include a fresh image, true by default. Inspect can return accessible elements without an image.' },
+      settle_ms: { type: 'integer', minimum: 0, maximum: 5000 },
+      max_width: { type: 'integer', minimum: 640, maximum: 1920 },
+      quality: { type: 'integer', minimum: 30, maximum: 95 },
+      coordinate_space: { type: 'string', enum: ['normalized', 'pixels', 'screenshot'], description: 'Default: normalized 0–1000 within the selected screen/window. Pixels use the unscaled region. Screenshot uses the last image pixels.' },
     },
     additionalProperties: false,
   },
   category: 'exec',
-  async execute(args, ctx: ToolContext) {
-    const { actions, invalid } = actionsFromArgs(args);
-    if (invalid > 0 && actions.length === 0) return fail('ComputerUse: не удалось разобрать действия. Укажи type (click, type, key, hotkey, scroll, drag, move, wait) и нужные поля.');
-    const config = ctx.config.computer;
-    const mode = MODES.includes(String(args.mode) as ComputerUseMode) ? String(args.mode) as ComputerUseMode : (config.mode ?? 'act');
-    const controller = controllerFactory();
-    controller.configure(config);
-    let screen: { width: number; height: number };
-    try {
-      screen = await controller.screenInfo();
-    } catch (error) {
-      return fail(`ComputerUse: не удалось получить доступ к экрану: ${errorMessage(error)}`);
-    }
-    const space = args.coordinate_space === 'pixels' ? 'pixels' : 'normalized';
-    const toNormalized = (value: number | undefined, limit: number): number | undefined => {
-      if (value === undefined || !Number.isFinite(value)) return undefined;
-      return space === 'pixels' ? Math.max(0, Math.min(1000, (value / Math.max(1, limit)) * 1000)) : Math.max(0, Math.min(1000, value));
-    };
-    const prepared = actions.map((action) => {
-      const next: ComputerAction = { ...action };
-      if (next.x !== undefined) next.x = toNormalized(next.x, screen.width);
-      if (next.y !== undefined) next.y = toNormalized(next.y, screen.height);
-      if (next.toX !== undefined) next.toX = toNormalized(next.toX, screen.width);
-      if (next.toY !== undefined) next.toY = toNormalized(next.toY, screen.height);
-      if (next.type === 'hotkey' && next.keys?.length) next.keys = next.keys.map((key) => key.trim()).filter(Boolean);
-      if (next.type === 'key' && !next.key) next.key = '';
-      return next;
-    });
-    const executed: ComputerAction[] = [];
-    let actionError = '';
-    const started = Date.now();
-    if (mode === 'act') {
-      for (const action of prepared) {
-        if (ctx.signal?.aborted) break;
-        try {
-          await controller.execute(action, { signal: ctx.signal, screen });
-          executed.push(action);
-        } catch (error) {
-          if ((error as Error).name === 'AbortError' || ctx.signal?.aborted) break;
-          actionError = `${errorMessage(error)} (действие: ${describeAction(action)})`;
-          break;
-        }
-      }
-    }
-    const actionMs = Date.now() - started;
-    const observe = args.observe !== false;
-    let screenshot: Awaited<ReturnType<ComputerUseControllerLike['capture']>> | undefined;
-    let captureError = '';
-    let imagePart: ImagePart | undefined;
-    if (observe) {
-      const settle = Math.min(5000, Math.max(0, Math.round(asNumber(args.settle_ms ?? args.settleMs) ?? 220)));
-      if (mode === 'act' && prepared.length > 0 && settle > 0) await sleep(settle, ctx.signal).catch(() => undefined);
-      try {
-        const maxWidth = Math.min(1920, Math.max(800, Math.round(asNumber(args.max_width) ?? 1368)));
-        const quality = Math.min(95, Math.max(30, Math.round(asNumber(args.quality) ?? 72)));
-        screenshot = await controller.capture({ maxWidth, quality });
-        const dir = path.join(artifactsDir(), 'computer');
-        fs.mkdirSync(dir, { recursive: true });
-        const file = path.join(dir, `shot-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`);
-        fs.writeFileSync(file, screenshot.jpeg);
-        imagePart = { type: 'image', path: file, mimeType: 'image/jpeg', alt: 'Свежий скриншот экрана после ComputerUse' };
-      } catch (error) {
-        if (!ctx.signal?.aborted) captureError = errorMessage(error);
-      }
-    }
-    const modeRu: Record<ComputerUseMode, string> = { act: 'Действие', 'dry-run': 'Превью (без ввода)', guide: 'Подсказка (без ввода)' };
-    const lines: string[] = [];
-    if (prepared.length === 0) {
-      lines.push(`ComputerUse: снимок экрана ${screen.width}×${screen.height}.`);
-    } else if (mode === 'act') {
-      lines.push(`ComputerUse выполнил ${executed.length} из ${prepared.length} действий за ${actionMs} мс: ${executed.map(describeAction).join(' → ') || '—'}.`);
-    } else {
-      lines.push(`ComputerUse · ${modeRu[mode]}: запланировано ${prepared.length} действий (мышь и клавиатура не задействованы): ${prepared.map(describeAction).join(' → ')}.`);
-    }
-    if (screenshot) lines.push(`Свежий скриншот ${screenshot.width}×${screenshot.height} (экран ${screenshot.screenWidth}×${screenshot.screenHeight}) приложен к следующему сообщению — рассмотри его и проверь результат. Координаты действий: X 0..1000 слева направо, Y 0..1000 сверху вниз.`);
-    else if (observe && captureError) lines.push(`Снимок экрана не получен: ${captureError}`);
-    else if (!observe) lines.push('Скриншот не запрошен (observe:false).');
-    if (invalid > 0) lines.push(`Пропущено нераспознанных действий: ${invalid}.`);
-    if (actionError) lines.push(`Ошибка действия: ${actionError}. Остальные действия после неё не выполнялись.`);
-    return {
-      ...(actionError ? fail(lines.join('\n')) : ok(lines.join('\n'))),
-      summary: actionError
-        ? `ComputerUse: ошибка — ${actionError.slice(0, 120)}`
-        : mode !== 'act'
-          ? `ComputerUse · ${modeRu[mode]} · ${prepared.length} шаг(ов)`
-          : prepared.length > 0
-            ? `ComputerUse · ${executed.map(describeAction).join(' · ').slice(0, 110)}${executed.length ? ` · ${(actionMs / 1000).toFixed(1)} с` : ''}`
-            : `ComputerUse · снимок экрана`,
-      ...(imagePart ? { media: [imagePart] } : {}),
-      metadata: { tool: 'ComputerUse', mode, screen, executed: executed.length, requested: prepared.length, actionMs, ...(screenshot ? { screenshotWidth: screenshot.width, screenshotHeight: screenshot.height } : {}), ...(actionError ? { error: actionError } : {}) },
-    };
+  async execute(args, ctx) {
+    try { return await onDesktop(ctx.signal, () => runComputerUse(args, ctx)); }
+    catch (error) { return fail(`ComputerUse: ${errorMessage(error)}`); }
   },
 };

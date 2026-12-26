@@ -1,18 +1,18 @@
 {
-  "version": "0.9.9",
+  "version": "0.9.10",
   "channel": "global",
-  "publishedAt": "2026-12-26T21:05:12.834Z",
+  "publishedAt": "2026-12-26T22:01:43.844Z",
   "notes": [
-    "Создание нового чата и переключение между сессиями больше не прерывают уже запущенные задачи.",
-    "Каждая сессия сохраняет очередь сообщений и запросы на подтверждение. Кнопка «Стоп» останавливает только открытый чат.",
-    "Боковая панель показывает, где агент работает или ждёт подтверждения. Одноимённые MCP-серверы разных проектов работают независимо."
+    "Апдейтер Windows проверяет установщик в кэше и восстанавливает блок-карту перед скачиванием.",
+    "План обновляется по шагам и исчезает над полем ввода после завершения.",
+    "ComputerUse выбирает окно, читает доступные элементы Windows и проверяет кадр перед вводом."
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.9/CodesSkal-Setup-0.9.9-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.9/CodesSkal-Portable-0.9.9-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.9/CodesSkal-0.9.9-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.9/CodesSkal-0.9.9-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.10/CodesSkal-Setup-0.9.10-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.10/CodesSkal-Portable-0.9.10-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.10/CodesSkal-0.9.10-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.10/CodesSkal-0.9.10-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.9",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.10",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

@@ -49,6 +49,29 @@ function rpcFailure(message: JsonRpcResponse): Error {
   return new Error(message.error?.message || `MCP error ${message.error?.code ?? 'unknown'}`);
 }
 
+type PendingRpc = Map<number, { resolve(value: unknown): void; reject(error: unknown): void }>;
+
+function enqueueRpc(pending: PendingRpc, id: number, timeoutMs: number, timeoutError: () => Error,
+  signal: AbortSignal | undefined, send: () => void, cancel: () => void): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    const cleanup = () => {
+      pending.delete(id);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const entry = {
+      resolve: (value: unknown) => { cleanup(); resolve(value); },
+      reject: (error: unknown) => { cleanup(); reject(error); },
+    };
+    const onAbort = () => { entry.reject(signal?.reason); cancel(); };
+    const timer = setTimeout(() => { entry.reject(timeoutError()); cancel(); }, timeoutMs);
+    pending.set(id, entry);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try { send(); } catch (error) { entry.reject(error); }
+  });
+}
+
 function setHeader(headers: Record<string, string>, name: string, value: string): void {
   for (const key of Object.keys(headers)) if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
   headers[name] = value;
@@ -122,9 +145,11 @@ abstract class McpClientBase {
 
   /** Called once before initialize; legacy SSE opens its long-lived event stream here. */
   protected async prepare(): Promise<void> { /* stdio and streamable HTTP need no preparation */ }
-  abstract request(method: string, params: Record<string, unknown> | undefined, timeoutMs?: number): Promise<unknown>;
+  abstract request(method: string, params: Record<string, unknown> | undefined, timeoutMs?: number, signal?: AbortSignal): Promise<unknown>;
   abstract notify(method: string, params?: Record<string, unknown>): Promise<void> | void;
   abstract close(): void;
+
+  get isClosed(): boolean { return this.closed; }
 
   async ensureInitialized(): Promise<void> {
     if (this.ready) return;
@@ -136,7 +161,7 @@ abstract class McpClientBase {
           {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: 'CodesSkal', version: '0.9.9' },
+            clientInfo: { name: 'CodesSkal', version: '0.9.10' },
           },
           15_000,
         );
@@ -148,6 +173,7 @@ abstract class McpClientBase {
         await this.initPromise;
       } catch (error) {
         this.initPromise = undefined;
+        this.close();
         throw error;
       }
     } else {
@@ -169,16 +195,17 @@ abstract class McpClientBase {
     return tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolCallResult> {
     await this.ensureInitialized();
-    return (await this.request('tools/call', { name, arguments: args }, 180_000)) as ToolCallResult;
+    signal?.throwIfAborted();
+    return (await this.request('tools/call', { name, arguments: args }, 180_000, signal)) as ToolCallResult;
   }
 }
 
 class StdioMcpClient extends McpClientBase {
   private proc: ChildProcessWithoutNullStreams;
   private nextId = 1;
-  private pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
+  private pending: PendingRpc = new Map();
   private buffer = '';
   private stderrTail = '';
 
@@ -199,7 +226,12 @@ class StdioMcpClient extends McpClientBase {
     this.proc.stderr.on('data', (chunk: string) => {
       this.stderrTail = (this.stderrTail + chunk).slice(-1500);
     });
-    this.proc.on('error', (error) => this.failAll(new Error(`MCP-сервер «${id}»: ${error.message}`)));
+    const processError = (error: Error) => {
+      this.failAll(new Error(`MCP-сервер «${id}»: ${error.message}`));
+      this.close();
+    };
+    this.proc.on('error', processError);
+    this.proc.stdin.on('error', processError);
     this.proc.on('exit', (code) => {
       this.closed = true;
       this.failAll(new Error(`MCP-сервер «${id}» завершился (код ${code ?? '—'}). ${this.stderrTail.trim().slice(-300)}`.trim()));
@@ -207,14 +239,11 @@ class StdioMcpClient extends McpClientBase {
   }
 
   private failAll(error: Error): void {
-    for (const [, entry] of this.pending) {
-      clearTimeout(entry.timer);
-      entry.reject(error);
-    }
-    this.pending.clear();
+    for (const entry of this.pending.values()) entry.reject(error);
   }
 
   private onData(chunk: string): void {
+    if (this.closed) return;
     this.buffer += chunk;
     let newline: number;
     while ((newline = this.buffer.indexOf('\n')) >= 0) {
@@ -231,8 +260,6 @@ class StdioMcpClient extends McpClientBase {
       }
       if (message.id !== undefined && this.pending.has(Number(message.id))) {
         const entry = this.pending.get(Number(message.id))!;
-        this.pending.delete(Number(message.id));
-        clearTimeout(entry.timer);
         if (message.error) entry.reject(rpcFailure(message));
         else entry.resolve(message.result);
       } else if (message.id !== undefined && message.method) {
@@ -249,23 +276,15 @@ class StdioMcpClient extends McpClientBase {
     this.proc.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
-  request(method: string, params: Record<string, unknown> | undefined, timeoutMs = 30_000): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      if (this.closed) return reject(new Error(`MCP-сервер «${this.id}» не запущен.`));
-      const id = this.nextId++;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`MCP-сервер «${this.id}» не ответил на ${method} за ${Math.round(timeoutMs / 1000)} с.${this.stderrTail.trim() ? ` ${this.stderrTail.trim().slice(-250)}` : ''}`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      try {
-        this.write({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
-      } catch (error) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(error as Error);
-      }
-    });
+  request(method: string, params: Record<string, unknown> | undefined, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error(`MCP-сервер «${this.id}» не запущен.`));
+    const id = this.nextId++;
+    return enqueueRpc(this.pending, id, timeoutMs,
+      () => new Error(`MCP-сервер «${this.id}» не ответил на ${method} за ${Math.round(timeoutMs / 1000)} с.${this.stderrTail.trim() ? ` ${this.stderrTail.trim().slice(-250)}` : ''}`),
+      signal, () => this.write({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }), () => {
+        if (method === 'initialize') return;
+        try { this.notify('notifications/cancelled', { requestId: id }); } catch { /* the transport already closed */ }
+      });
   }
 
   notify(method: string, params?: Record<string, unknown>): void {
@@ -273,6 +292,7 @@ class StdioMcpClient extends McpClientBase {
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
     this.failAll(new Error('MCP-клиент закрыт.'));
     try {
@@ -302,17 +322,21 @@ class HttpMcpClient extends McpClientBase {
     return headersWithAuth(this.config.headers ?? {}, authorization, conditional);
   }
 
-  private async post(payload: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+  private async post(payload: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal, onSent?: () => void): Promise<unknown> {
     const url = this.config.url ? expandRuntimeVars(this.config.url) : this.config.url;
     if (!url) throw new Error(`MCP «${this.id}»: не указан url.`);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+      const headers = await this.headers({ 'content-type': 'application/json', accept: 'application/json, text/event-stream' });
+      requestSignal.throwIfAborted();
+      onSent?.();
       const response = await fetch(url, {
         method: 'POST',
-        headers: await this.headers({ 'content-type': 'application/json', accept: 'application/json, text/event-stream' }),
+        headers,
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: requestSignal,
       });
       const sid = response.headers.get('mcp-session-id');
       if (sid) this.sessionId = sid;
@@ -350,6 +374,7 @@ class HttpMcpClient extends McpClientBase {
       if (match?.error) throw rpcFailure(match);
       return match?.result;
     } catch (error) {
+      if (signal?.aborted) throw signal.reason;
       if ((error as Error).name === 'AbortError') throw new Error(`MCP-сервер «${this.id}» не ответил на ${String(payload.method)} за ${Math.round(timeoutMs / 1000)} с.`);
       throw error;
     } finally {
@@ -357,9 +382,16 @@ class HttpMcpClient extends McpClientBase {
     }
   }
 
-  request(method: string, params: Record<string, unknown> | undefined, timeoutMs = 30_000): Promise<unknown> {
+  async request(method: string, params: Record<string, unknown> | undefined, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted();
     const id = this.nextId++;
-    return this.post({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }, timeoutMs);
+    let sent = false;
+    try {
+      return await this.post({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }, timeoutMs, signal, () => { sent = true; });
+    } catch (error) {
+      if (sent && signal?.aborted) void this.notify('notifications/cancelled', { requestId: id }).catch(() => undefined);
+      throw error;
+    }
   }
 
   async notify(method: string, params?: Record<string, unknown>): Promise<void> {
@@ -381,18 +413,14 @@ class SseMcpClient extends McpClientBase {
   private nextId = 1;
   private abort = new AbortController();
   private endpoint?: string;
-  private pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
+  private pending: PendingRpc = new Map();
   private started = false;
   private endpointReady?: Promise<void>;
   private resolveEndpoint?: () => void;
   private rejectEndpoint?: (error: Error) => void;
 
   private failAll(error: Error): void {
-    for (const [, entry] of this.pending) {
-      clearTimeout(entry.timer);
-      entry.reject(error);
-    }
-    this.pending.clear();
+    for (const entry of this.pending.values()) entry.reject(error);
   }
 
   private async headers(extra: Record<string, string>): Promise<Record<string, string>> {
@@ -407,14 +435,14 @@ class SseMcpClient extends McpClientBase {
     const url = this.config.url ? expandRuntimeVars(this.config.url) : this.config.url;
     if (!url) throw new Error(`MCP «${this.id}»: не указан url.`);
     this.endpointReady = new Promise<void>((resolve, reject) => { this.resolveEndpoint = resolve; this.rejectEndpoint = reject; });
-    const response = await fetch(url, { method: 'GET', headers: await this.headers({ accept: 'text/event-stream' }), signal: this.abort.signal });
-    if (!response.ok) throw new Error(`MCP SSE «${this.id}» ответил HTTP ${response.status}.`);
-    if (!response.body) throw new Error(`MCP SSE «${this.id}» не прислал поток событий.`);
-    void this.consume(response.body);
-    await Promise.race([
-      this.endpointReady,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`MCP SSE «${this.id}» не прислал endpoint за 15 с.`)), 15_000)),
-    ]);
+    const timer = setTimeout(() => this.rejectEndpoint?.(new Error(`MCP SSE «${this.id}» не прислал endpoint за 15 с.`)), 15_000);
+    const connect = async () => {
+      const response = await fetch(url, { method: 'GET', headers: await this.headers({ accept: 'text/event-stream' }), signal: this.abort.signal });
+      if (!response.ok) throw new Error(`MCP SSE «${this.id}» ответил HTTP ${response.status}.`);
+      if (!response.body) throw new Error(`MCP SSE «${this.id}» не прислал поток событий.`);
+      void this.consume(response.body);
+    };
+    try { await Promise.all([this.endpointReady, connect()]); } finally { clearTimeout(timer); }
   }
 
   private async consume(body: ReadableStream<Uint8Array>): Promise<void> {
@@ -435,8 +463,6 @@ class SseMcpClient extends McpClientBase {
         if (message.id === undefined) continue;
         if (this.pending.has(Number(message.id))) {
           const entry = this.pending.get(Number(message.id))!;
-          this.pending.delete(Number(message.id));
-          clearTimeout(entry.timer);
           if (message.error) entry.reject(rpcFailure(message));
           else entry.resolve(message.result);
         } else if (message.method) {
@@ -448,11 +474,13 @@ class SseMcpClient extends McpClientBase {
         const error = new Error(`MCP SSE-поток «${this.id}» закрыт сервером.`);
         this.rejectEndpoint?.(error);
         this.failAll(error);
+        this.close();
       }
     } catch (error) {
       if (!this.closed) {
         this.rejectEndpoint?.(error as Error);
         this.failAll(error as Error);
+        this.close();
       }
     }
   }
@@ -470,42 +498,24 @@ class SseMcpClient extends McpClientBase {
     }
     const text = await response.text();
     if (!text.trim()) return undefined;
-    try {
-      const data = JSON.parse(text) as JsonRpcResponse;
-      if (data.error) throw rpcFailure(data);
-      return data.result as ToolCallResult;
-    } catch {
-      return undefined;
-    }
+    const data = JSON.parse(text) as JsonRpcResponse;
+    if (data.error) throw rpcFailure(data);
+    return data.result as ToolCallResult | undefined;
   }
 
-  request(method: string, params: Record<string, unknown> | undefined, timeoutMs = 30_000): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      if (this.closed) return reject(new Error(`MCP-клиент «${this.id}» закрыт.`));
-      const id = this.nextId++;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`MCP SSE «${this.id}» не ответил на ${method} за ${Math.round(timeoutMs / 1000)} с.`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      const payload: Record<string, unknown> = { jsonrpc: '2.0', id, method, ...(params ? { params } : {}) };
-      void this.post(payload).then((direct) => {
-        // Some servers answer POST with a JSON-RPC body instead of pushing the response to the SSE stream.
-        if (direct !== undefined && this.pending.has(id)) {
-          const entry = this.pending.get(id)!;
-          this.pending.delete(id);
-          clearTimeout(entry.timer);
-          entry.resolve(direct);
-        }
-      }, (error) => {
-        const entry = this.pending.get(id);
-        if (entry) {
-          this.pending.delete(id);
-          clearTimeout(entry.timer);
-          entry.reject(error as Error);
-        }
+  request(method: string, params: Record<string, unknown> | undefined, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error(`MCP-клиент «${this.id}» закрыт.`));
+    const id = this.nextId++;
+    return enqueueRpc(this.pending, id, timeoutMs,
+      () => new Error(`MCP SSE «${this.id}» не ответил на ${method} за ${Math.round(timeoutMs / 1000)} с.`),
+      signal, () => {
+        const payload = { jsonrpc: '2.0', id, method, ...(params ? { params } : {}) };
+        void this.post(payload).then((direct) => {
+          if (direct !== undefined) this.pending.get(id)?.resolve(direct);
+        }, (error) => this.pending.get(id)?.reject(error));
+      }, () => {
+        if (method !== 'initialize') void this.notify('notifications/cancelled', { requestId: id }).catch(() => undefined);
       });
-    });
   }
 
   async notify(method: string, params?: Record<string, unknown>): Promise<void> {
@@ -533,7 +543,7 @@ export class McpManager {
 
   private client(key: string, serverId: string, config: McpServerConfig): McpClientBase {
     const existing = this.clients.get(key);
-    if (existing && existing.signature === JSON.stringify(config)) return existing;
+    if (existing && !existing.isClosed && existing.signature === JSON.stringify(config)) return existing;
     if (existing) existing.close();
     let client: McpClientBase;
     const transport = mcpTransport(config);
@@ -563,9 +573,9 @@ export class McpManager {
             parameters: tool.inputSchema ?? { type: 'object', properties: {} },
             category: readOnly ? 'read' : 'exec',
             title: tool.annotations?.title || tool.name,
-            execute: async (args) => {
+            execute: async (args, ctx) => {
               try {
-                return await this.callTool(serverId, tool.name, args, workspace);
+                return await this.callTool(serverId, tool.name, args, workspace, ctx?.signal);
               } catch (error) {
                 return { ok: false, output: `MCP ${serverId}/${tool.name}: ${(error as Error).message}` };
               }
@@ -580,10 +590,10 @@ export class McpManager {
     return { tools, errors, unavailable };
   }
 
-  async callTool(serverId: string, toolName: string, args: Record<string, unknown>, workspace = ''): Promise<ToolResult> {
+  async callTool(serverId: string, toolName: string, args: Record<string, unknown>, workspace = '', signal?: AbortSignal): Promise<ToolResult> {
     const client = this.clients.get(clientKey(serverId, workspace));
     if (!client) return { ok: false, output: `MCP-сервер «${serverId}» не подключён.` };
-    const result = await client.callTool(toolName, args);
+    const result = await client.callTool(toolName, args, signal);
     const texts: string[] = [];
     const media: Array<ImagePart | AudioPart> = [];
     for (const item of result.content ?? []) {

@@ -20,7 +20,7 @@ import { createExtensionTool, installExtensionTool, refreshExtensionsTool, searc
 
 export const updatePlanTool: ToolDefinition = {
   name: 'update_plan',
-  description: 'Maintain a short visible task plan for the current session. Send the full list each time. Keep 2–8 concrete steps, mark the current step in_progress, and update statuses as you complete work.',
+  description: 'Create or replace a plan with items. To change only the status of existing steps, send updates with their exact IDs. Mark each step done after verifying its result. A completed plan remains in session history and leaves the composer.',
   parameters: {
     type: 'object',
     properties: {
@@ -37,28 +37,47 @@ export const updatePlanTool: ToolDefinition = {
           required: ['title', 'status'],
         },
       },
+      updates: {
+        type: 'array',
+        description: 'Status changes for selected existing steps. Omitted steps stay as they are.',
+        items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done'] } }, required: ['id', 'status'], additionalProperties: false },
+      },
     },
-    required: ['items'],
     additionalProperties: false,
   },
   category: 'read',
   title: 'План работы',
   async execute(args, ctx) {
-    if (!Array.isArray(args.items)) return fail('items должен быть массивом шагов.');
-    const items: PlanItem[] = [];
-    for (const raw of args.items.slice(0, 16) as Array<Record<string, unknown>>) {
-      if (!raw || typeof raw !== 'object') continue;
-      const title = String(raw.title ?? '').trim().slice(0, 240);
-      if (!title) continue;
-      const status = ['pending', 'in_progress', 'done'].includes(String(raw.status)) ? (String(raw.status) as PlanItem['status']) : 'pending';
-      const id = String(raw.id ?? '').trim() || slugify(title).slice(0, 24) || uid('plan_').slice(0, 12);
-      items.push({ id, title, status });
+    const previous = ctx.sessionId ? ctx.store.getSession(ctx.sessionId)?.meta.plan ?? [] : [];
+    const patch = args.updates !== undefined;
+    const input = patch ? args.updates : args.items;
+    if (!Array.isArray(input) || !input.length || input.length > 16 || (patch && args.items !== undefined)) {
+      return fail('Передай либо items с полным планом, либо updates со статусами существующих шагов (от 1 до 16).');
     }
-    if (!items.length) return fail('План пуст: добавь хотя бы один шаг.');
+    const aliases: Record<string, PlanItem['status']> = {
+      pending: 'pending', todo: 'pending', in_progress: 'in_progress', running: 'in_progress', done: 'done', completed: 'done', complete: 'done',
+    };
+    const changes = new Map<string, PlanItem>();
+    for (const raw of input) {
+      if (!raw || typeof raw !== 'object') return fail('Каждый шаг плана должен быть объектом.');
+      const requestedId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 100) : '';
+      const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 240) : '';
+      const prior = previous.find((item) => requestedId ? item.id === requestedId : item.title === title);
+      const statusKey = String(raw.status ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const status = Object.hasOwn(aliases, statusKey) ? aliases[statusKey] : undefined;
+      if (!status || (patch ? !requestedId || !prior : !title)) {
+        return fail('Укажи статус pending, in_progress или done и ' + (patch ? 'существующий ID шага.' : 'название шага.'));
+      }
+      const generated = prior?.id || slugify(title).slice(0, 24);
+      const id = requestedId || (generated && !changes.has(generated) ? generated : uid('plan_'));
+      if (changes.has(id)) return fail(`ID шага «${id}» встречается дважды.`);
+      changes.set(id, { id, title: patch ? prior!.title : title, status });
+    }
+    const items = patch ? previous.map((item) => changes.get(item.id) ?? item) : [...changes.values()];
     if (ctx.sessionId) ctx.store.updateSession(ctx.sessionId, { meta: { plan: items } });
     ctx.emit?.({ type: 'plan', items });
     const mark = (s: PlanItem['status']) => (s === 'done' ? '✓' : s === 'in_progress' ? '◐' : '○');
-    return ok(items.map((i) => `${mark(i.status)} ${i.title}`).join('\n'), {
+    return ok(items.map((i) => `${mark(i.status)} ${i.title} [${i.id}]`).join('\n'), {
       summary: `${items.filter((i) => i.status === 'done').length} из ${items.length} шагов выполнено`,
       metadata: { plan: items },
     });
@@ -213,14 +232,12 @@ export const builtinTools: ToolDefinition[] = [
   refreshExtensionsTool,
 ];
 
-const extensionWrites = new Set([installExtensionTool.name, createExtensionTool.name, refreshExtensionsTool.name]);
-
 export const toolByName = new Map(builtinTools.map((t) => [t.name, t]));
 
 export function getAvailableTools(ctx: ToolContext): ToolDefinition[] {
   const mode = ctx.mode;
-  const all = [...builtinTools, ...(ctx.extraTools ?? [])]
-    .filter((tool) => mode.permission !== 'readonly' || !extensionWrites.has(tool.name));
+  const all = [...builtinTools, ...(ctx.extraTools ?? []).filter((tool) => !toolByName.has(tool.name))]
+    .filter((tool) => mode.permission !== 'readonly' || (tool.category !== 'write' && tool.category !== 'exec'));
   if (mode.allowedTools?.length) {
     const allowed = new Set(mode.allowedTools);
     return all.filter((tool) => {
@@ -252,8 +269,9 @@ export async function executeTool(
   args: Record<string, unknown>,
   ctx: ToolContext,
 ): Promise<ReturnType<ToolDefinition['execute']> extends Promise<infer R> ? R : never> {
-  const tool = [...builtinTools, ...(ctx.extraTools ?? [])].find((t) => t.name === name);
-  if (!tool) return fail(`Инструмент «${name}» не найден.`);
+  const tool = getAvailableTools(ctx).find((t) => t.name === name);
+  if (!tool) return fail(`Инструмент «${name}» недоступен в текущем режиме.`);
+  if (ctx.signal?.aborted) return fail('Выполнение отменено до запуска инструмента.', { summary: 'Отменено' });
   try {
     return await tool.execute(args ?? {}, ctx);
   } catch (error) {

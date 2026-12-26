@@ -18,6 +18,7 @@ import type {
 } from '../../core/types';
 import {
   api,
+  ApiError,
   deleteJson,
   getJson,
   mediaUrl,
@@ -182,6 +183,7 @@ interface AppState {
   sendMessage(prompt: string, attachments?: Attachment[]): Promise<void>;
   removeQueuedMessage(id: string): void;
   clearQueuedMessages(): void;
+  resumeQueuedMessages(): void;
   stopStreaming(): void;
   editUserMessage(messageId: string, content: string, attachments?: Attachment[]): Promise<boolean>;
   rollbackMessage(messageId: string): Promise<boolean>;
@@ -236,11 +238,14 @@ interface ChatRun {
   key: string | symbol;
   controller: AbortController;
   view: ChatRunView;
+  runId?: string;
+  stopRequested?: boolean;
 }
 
 export const useAppStore = create<AppState>((set, get) => {
   const runs = new Map<ChatRun['key'], ChatRun>();
   const issues = new Map<string, NonNullable<AppState['runIssue']>>();
+  const pausedQueues = new Map<ChatRun['key'], QueuedMessage[]>();
   let sessionsRefreshToken = 0;
   let draftKey = Symbol();
   const currentKey = () => get().activeSessionId ?? draftKey;
@@ -262,6 +267,17 @@ export const useAppStore = create<AppState>((set, get) => {
     if (run) updateRun(run, { session });
     else if (get().activeSessionId === session.id) set({ session });
   };
+  const setPausedQueue = (key: ChatRun['key'], queue: QueuedMessage[]) => {
+    if (queue.length) pausedQueues.set(key, queue);
+    else pausedQueues.delete(key);
+  };
+  const changeQueue = (queue: QueuedMessage[]) => {
+    const key = currentKey();
+    const run = runs.get(key);
+    if (!run?.view.streaming) setPausedQueue(key, queue);
+    if (run) updateRun(run, { queuedMessages: queue });
+    else set({ queuedMessages: queue });
+  };
 
   const startRun = (
     key: ChatRun['key'],
@@ -269,6 +285,7 @@ export const useAppStore = create<AppState>((set, get) => {
     history: Pick<ChatRunView, 'session' | 'messages' | 'queuedMessages' | 'plan' | 'liveUsage'>,
     prompt: string,
     attachments: Attachment[],
+    queuedInput?: QueuedMessage,
   ) => {
     const { session, messages, queuedMessages, plan, liveUsage } = history;
     const run: ChatRun = {
@@ -276,8 +293,9 @@ export const useAppStore = create<AppState>((set, get) => {
       view: { ...emptyStream(), session, messages, queuedMessages, plan, liveUsage },
     };
     runs.set(key, run);
+    pausedQueues.delete(key);
     if (typeof key === 'string') issues.delete(key);
-    return streamRun(run, input, prompt, attachments);
+    return streamRun(run, input, prompt, attachments, queuedInput);
   };
 
   async function streamRun(
@@ -285,6 +303,7 @@ export const useAppStore = create<AppState>((set, get) => {
     input: ChatRunInput,
     prompt: string,
     attachments: Attachment[],
+    queuedInput?: QueuedMessage,
   ) {
     const sessionId = run.view.session?.id;
     const signal = run.controller.signal;
@@ -297,7 +316,10 @@ export const useAppStore = create<AppState>((set, get) => {
       parts: attachments.length ? partsFromAttachments(attachments) : undefined,
       createdAt: nowIso(),
     };
-    updateRun(run, { ...emptyStream(), streaming: true, runIssue: undefined, messages: [...run.view.messages, optimistic] });
+    updateRun(run, {
+      ...emptyStream(), streaming: true, runIssue: undefined,
+      messages: [...run.view.messages, optimistic], queuedMessages: run.view.queuedMessages,
+    });
     let hadErrorMessage = false;
     let runErrorText = '';
     let lastFinalReply = '';
@@ -353,6 +375,7 @@ export const useAppStore = create<AppState>((set, get) => {
           break;
         }
         case 'run_start':
+          run.runId = event.runId;
           break;
         case 'extensions_changed':
           if (currentCwd(get()) === event.cwd) void get().loadContext(event.cwd);
@@ -504,7 +527,12 @@ export const useAppStore = create<AppState>((set, get) => {
     try {
       await streamChat({ ...input, sessionId, prompt, attachments: attachments.length ? attachments : undefined }, handleEvent, signal);
     } catch (error) {
-      if (ownsRun(run) && !signal.aborted) runErrorText = (error as Error).message;
+      if (ownsRun(run) && !signal.aborted) {
+        runErrorText = (error as Error).message;
+        if (queuedInput && error instanceof ApiError && error.status === 409) {
+          updateRun(run, { queuedMessages: [queuedInput, ...run.view.queuedMessages] });
+        }
+      }
     } finally {
       clearPending();
     }
@@ -522,7 +550,9 @@ export const useAppStore = create<AppState>((set, get) => {
       updateRun(run, { runIssue: issue });
     }
     if (!id) updateRun(run, { messages: run.view.messages.filter((message) => message.id !== tempId) });
-    updateRun(run, { ...emptyStream(), streaming: Boolean(id && run.view.queuedMessages.length) });
+    const holdQueue = Boolean(runErrorText || outcome === 'interrupted' || outcome === 'failed' || !id || get().desktopUpdate?.phase === 'installing');
+    if (holdQueue) setPausedQueue(run.key, run.view.queuedMessages);
+    updateRun(run, { ...emptyStream(), streaming: !holdQueue && Boolean(run.view.queuedMessages.length) });
 
     const settings = get().config;
     const en = settings?.ui.locale === 'en';
@@ -549,14 +579,15 @@ export const useAppStore = create<AppState>((set, get) => {
     if (!ownsRun(run)) return;
     const [next, ...rest] = run.view.queuedMessages;
     const session = run.view.session;
-    if (session && next && get().desktopUpdate?.phase !== 'installing') {
+    if (!holdQueue && session && next && get().desktopUpdate?.phase !== 'installing') {
       const request = currentKey() === run.key
         ? { cwd: input.cwd, mode: get().selectedMode, profileId: get().selectedProfile, model: get().selectedModel }
         : { cwd: input.cwd, mode: session.mode, profileId: session.provider, model: session.model };
-      void startRun(run.key, request, { ...run.view, queuedMessages: rest }, next.text, next.attachments);
+      void startRun(run.key, request, { ...run.view, queuedMessages: rest }, next.text, next.attachments, next);
       return;
     }
-    updateRun(run, { ...emptyStream(), queuedMessages: [] });
+    setPausedQueue(run.key, run.view.queuedMessages);
+    updateRun(run, { ...emptyStream(), queuedMessages: run.view.queuedMessages });
     runs.delete(run.key);
     if (currentKey() === run.key) void get().refreshGit(input.cwd);
   }
@@ -755,7 +786,7 @@ export const useAppStore = create<AppState>((set, get) => {
     set({
       ...emptyStream(),
       messages: res.messages,
-      queuedMessages: [],
+      queuedMessages: pausedQueues.get(id) ?? [],
       plan: session.meta.plan ?? [],
       liveUsage: session.meta.usage,
       runIssue: issues.get(id),
@@ -774,6 +805,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
   newSession(cwd) {
     sessionLoadToken++;
+    pausedQueues.delete(draftKey);
     draftKey = Symbol();
     const state = get();
     const targetCwd = cwd || state.workspaces?.current;
@@ -956,18 +988,33 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   removeQueuedMessage(id) {
-    const run = runs.get(currentKey());
-    if (run) updateRun(run, { queuedMessages: run.view.queuedMessages.filter((item) => item.id !== id) });
+    changeQueue(get().queuedMessages.filter((item) => item.id !== id));
   },
 
   clearQueuedMessages() {
-    const run = runs.get(currentKey());
-    if (run) updateRun(run, { queuedMessages: [] });
+    changeQueue([]);
+  },
+
+  resumeQueuedMessages() {
+    const state = get();
+    const [next, ...rest] = state.queuedMessages;
+    const cwd = currentCwd(state);
+    if (!next || !cwd || state.streaming || state.desktopUpdate?.phase === 'installing') return;
+    void startRun(currentKey(), { cwd, mode: state.selectedMode, profileId: state.selectedProfile, model: state.selectedModel },
+      { ...state, queuedMessages: rest }, next.text, next.attachments, next);
   },
 
   stopStreaming() {
     const run = runs.get(currentKey());
-    if (run?.view.streaming) run.controller.abort();
+    if (!run?.view.streaming || run.stopRequested) return;
+    run.stopRequested = true;
+    if (run.runId) {
+      void postJson(`/api/chat/runs/${encodeURIComponent(run.runId)}/stop`, {}).catch(() => {
+        if (ownsRun(run)) run.controller.abort();
+      });
+    } else {
+      run.controller.abort();
+    }
   },
 
   async editUserMessage(messageId, content, attachments = []) {
@@ -1091,6 +1138,7 @@ export const useAppStore = create<AppState>((set, get) => {
         runs.delete(id);
       }
       issues.delete(id);
+      pausedQueues.delete(id);
       set({ sessions: get().sessions.filter((s) => s.id !== id) });
       if (get().activeSessionId === id) get().newSession();
       await get().refreshSessions();

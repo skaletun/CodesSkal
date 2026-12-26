@@ -1,6 +1,9 @@
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import yaml from 'js-yaml';
 
 const storageKeys = ['codeskal.prefs.v2', 'codeskal.console.history.v1', 'codeskal.terminal.shell'];
 const sessionIdPattern = /^[a-zA-Z0-9_-]{1,120}$/;
@@ -8,8 +11,8 @@ const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const repo = 'skaletun/CodesSkal';
 
 export class UpdateError extends Error {
-  constructor(code) {
-    super(code);
+  constructor(code, cause) {
+    super(code, { cause });
     this.code = code;
   }
 }
@@ -36,6 +39,71 @@ export function validateUpdateInfo(info, target, platform) {
       (platform === 'linux' && (!Number.isSafeInteger(file.blockMapSize) || file.blockMapSize <= 0 || file.blockMapSize >= file.size))) {
     throw new UpdateError('metadata-unavailable');
   }
+}
+
+/** NSIS may replace installer.exe after a manual install while leaving the old block map behind. */
+export async function prepareWindowsDeltaBase(cacheDir, version, fetchAsset = fetch) {
+  if (!versionPattern.test(version)) throw new UpdateError('delta-base-unavailable');
+  const file = `CodesSkal-Setup-${version}-x64.exe`;
+  const base = `https://github.com/${repo}/releases/download/v${version}/`;
+  const installer = path.join(cacheDir, 'installer.exe');
+  let size;
+  try { size = (await fs.stat(installer)).size; } catch { throw new UpdateError('delta-base-unavailable'); }
+
+  const get = async (name, limit) => {
+    const response = await fetchAsset(base + name, { signal: AbortSignal.timeout(20_000) });
+    if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) {
+      await response.body?.cancel();
+      throw new UpdateError('delta-base-metadata');
+    }
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of response.body) {
+      total += chunk.byteLength;
+      if (total > limit) throw new UpdateError('delta-base-metadata');
+      chunks.push(chunk);
+    }
+    if (!total) throw new UpdateError('delta-base-metadata');
+    return Buffer.concat(chunks, total);
+  };
+  let metadata;
+  try {
+    metadata = yaml.load((await get('latest.yml', 64 * 1024)).toString('utf8'));
+    validateUpdateInfo(metadata, { version, file }, 'win32');
+  } catch (error) {
+    throw new UpdateError('delta-base-metadata', error);
+  }
+  const info = metadata.files.find((entry) => entry.url === file);
+  if (size !== info.size) throw new UpdateError('delta-base-unavailable');
+  const hash = createHash('sha512');
+  for await (const chunk of createReadStream(installer)) hash.update(chunk);
+  if (hash.digest('base64') !== info.sha512) throw new UpdateError('delta-base-unavailable');
+
+  const unpack = (data) => gunzipSync(data, { maxOutputLength: 16 * 1024 * 1024 });
+  let blockMap;
+  let expected;
+  try {
+    blockMap = await get(`${file}.blockmap`, 4 * 1024 * 1024);
+    expected = unpack(blockMap);
+    const map = JSON.parse(expected.toString('utf8'));
+    if (!Array.isArray(map?.files) || !map.files.length || map.files.some((entry) =>
+      !Array.isArray(entry?.sizes) || !Array.isArray(entry.checksums) || !entry.sizes.length ||
+      entry.sizes.length !== entry.checksums.length)) throw new UpdateError('delta-base-metadata');
+  } catch (error) {
+    throw new UpdateError('delta-base-metadata', error);
+  }
+  const target = path.join(cacheDir, 'current.blockmap');
+  try {
+    if ((await fs.stat(target)).size <= 4 * 1024 * 1024 && unpack(await fs.readFile(target)).equals(expected)) return false;
+  } catch { /* Missing or damaged cached map. Replace it only after verifying the installer. */ }
+  const temporary = path.join(cacheDir, `${randomUUID()}.blockmap.tmp`);
+  try {
+    await fs.writeFile(temporary, blockMap, { flag: 'wx' });
+    await fs.rename(temporary, target);
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+  }
+  return true;
 }
 
 export function matchesUpdateRange(range, statusCode, headers) {

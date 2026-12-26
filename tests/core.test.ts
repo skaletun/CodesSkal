@@ -192,6 +192,13 @@ describe('built-in tools', () => {
     expect(plan.ok).toBe(true);
     expect(events).toContain('plan');
     expect(env.store.getSession(session.id)?.meta.plan).toHaveLength(2);
+    const [first, second] = env.store.getSession(session.id)!.meta.plan!;
+    const invalid = await executeTool('update_plan', { updates: [{ id: second.id, status: 'failed' }] }, ctx);
+    expect(invalid.ok).toBe(false);
+    expect(env.store.getSession(session.id)?.meta.plan).toEqual([first, second]);
+    const changed = await executeTool('update_plan', { updates: [{ id: second.id, status: 'completed' }] }, ctx);
+    expect(changed.ok).toBe(true);
+    expect(env.store.getSession(session.id)?.meta.plan).toEqual([first, { ...second, status: 'done' }]);
     const skill = await executeTool('load_skill', { name: 'demo' }, ctx);
     expect(skill.ok).toBe(true);
     expect(skill.output).toContain('Step two.');

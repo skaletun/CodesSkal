@@ -78,6 +78,37 @@ interface MessageRow {
   created_at: string;
 }
 
+interface RunLease {
+  session_id: string;
+  owner_pid: number;
+}
+
+export class SessionBusyError extends Error {
+  constructor() {
+    super('В этой сессии уже выполняется задача. Дождитесь её завершения или остановите её.');
+  }
+}
+
+function processIsAlive(pid: number): boolean {
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+function cancelAbandonedSubagent(activity: NonNullable<ToolResult['subagent']>): NonNullable<ToolResult['subagent']> {
+  const reason = 'Выполнение прервалось при завершении процесса CodesSkal.';
+  if (activity.status !== 'running') return activity;
+  return {
+    ...activity, status: 'cancelled', report: reason,
+    steps: activity.steps?.map((step) => step.kind === 'tool' && step.status === 'running' ? { ...step, status: 'failed' } : step),
+    children: activity.children?.map(cancelAbandonedSubagent),
+  };
+}
+
 function rowToSession(row: SessionRow): Session {
   return {
     id: row.id,
@@ -99,13 +130,14 @@ function rowToSession(row: SessionRow): Session {
 function rowToMessage(row: MessageRow): ChatMessage {
   const meta = safeJsonParse<Record<string, unknown>>(row.meta || '{}', {});
   const toolResult = meta.result as ToolResult | undefined;
-  const { result: _result, ...restMeta } = meta;
+  const { result: _result, attachments, ...restMeta } = meta;
   return {
     id: row.id,
     sessionId: row.session_id,
     role: row.role as ChatMessage['role'],
     content: row.content,
     parts: row.parts ? safeJsonParse(row.parts, undefined) : undefined,
+    attachments: Array.isArray(attachments) ? attachments as ChatMessage['attachments'] : undefined,
     reasoning: row.reasoning ?? undefined,
     toolCalls: row.tool_calls ? safeJsonParse<ToolCall[]>(row.tool_calls, []) : undefined,
     toolCallId: row.tool_call_id ?? undefined,
@@ -127,6 +159,7 @@ export class CodesSkalStore {
     this.db = new DatabaseSync(this.file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 1000;');
     this.migrate();
+    this.recoverAbandonedRuns();
   }
 
   private migrate(): void {
@@ -160,7 +193,69 @@ export class CodesSkalStore {
       CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at);
       CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
+      CREATE TABLE IF NOT EXISTS session_runs (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        owner_pid INTEGER NOT NULL
+      );
     `);
+  }
+
+  private writeTransaction<T>(write: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = write();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private recoverRun({ session_id: sessionId }: RunLease): void {
+    const reason = 'Предыдущий запуск прервался при завершении процесса CodesSkal. Проверьте уже выполненные действия и отправьте «продолжай».';
+    const session = this.getSession(sessionId);
+    if (session?.meta.goal?.status === 'active') {
+      this.updateSession(sessionId, { meta: { goal: { ...session.meta.goal, status: 'paused', note: reason, updatedAt: nowIso() } } });
+    }
+    const runningChildren = this.db.prepare(`SELECT * FROM messages WHERE session_id = ? AND json_extract(meta, '$.result.subagent.status') = 'running'`)
+      .all(sessionId) as unknown as MessageRow[];
+    for (const row of runningChildren) {
+      const child = rowToMessage(row).toolResult?.subagent;
+      if (child) this.updateSubagentActivity(row.id, cancelAbandonedSubagent(child));
+    }
+    this.addMessage(sessionId, { role: 'assistant', content: reason, meta: { runInterrupted: true } });
+    this.db.prepare('DELETE FROM session_runs WHERE session_id = ?').run(sessionId);
+  }
+
+  private recoverAbandonedRuns(): void {
+    const leases = this.db.prepare('SELECT session_id, owner_pid FROM session_runs').all() as unknown as RunLease[];
+    if (!leases.some((lease) => !processIsAlive(lease.owner_pid))) return;
+    this.writeTransaction(() => {
+      const latest = this.db.prepare('SELECT session_id, owner_pid FROM session_runs').all() as unknown as RunLease[];
+      for (const lease of latest) if (!processIsAlive(lease.owner_pid)) this.recoverRun(lease);
+    });
+  }
+
+  hasActiveRun(sessionId: string): boolean {
+    const lease = this.db.prepare('SELECT owner_pid FROM session_runs WHERE session_id = ?').get(sessionId) as Pick<RunLease, 'owner_pid'> | undefined;
+    return !!lease && processIsAlive(lease.owner_pid);
+  }
+
+  beginRun(sessionId: string, runId: string): void {
+    this.writeTransaction(() => {
+      const lease = this.db.prepare('SELECT session_id, owner_pid FROM session_runs WHERE session_id = ?').get(sessionId) as RunLease | undefined;
+      if (lease) {
+        if (processIsAlive(lease.owner_pid)) throw new SessionBusyError();
+        this.recoverRun(lease);
+      }
+      this.db.prepare('INSERT INTO session_runs (session_id, run_id, owner_pid) VALUES (?, ?, ?)').run(sessionId, runId, process.pid);
+    });
+  }
+
+  endRun(sessionId: string, runId: string): void {
+    this.db.prepare('DELETE FROM session_runs WHERE session_id = ? AND run_id = ?').run(sessionId, runId);
   }
 
   close(): void {
@@ -299,11 +394,13 @@ export class CodesSkalStore {
   }
 
   deleteSession(id: string): boolean {
-    // Delete child sessions recursively (subagents and forks are not parent-linked by FK).
-    const children = this.db.prepare('SELECT id FROM sessions WHERE parent_id = ?').all(id) as Array<{ id: string }>;
-    for (const child of children) this.deleteSession(child.id);
-    const res = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
-    return Number(res.changes) > 0;
+    return this.writeTransaction(() => {
+      const subtree = `WITH RECURSIVE tree(id) AS (SELECT id FROM sessions WHERE id = ? UNION SELECT s.id FROM sessions s JOIN tree t ON s.parent_id = t.id)`;
+      const leases = this.db.prepare(`${subtree} SELECT r.owner_pid FROM session_runs r JOIN tree t ON r.session_id = t.id`).all(id) as Array<Pick<RunLease, 'owner_pid'>>;
+      if (leases.some((lease) => processIsAlive(lease.owner_pid))) throw new SessionBusyError();
+      const res = this.db.prepare(`${subtree} DELETE FROM sessions WHERE id IN (SELECT id FROM tree)`).run(id);
+      return Number(res.changes) > 0;
+    });
   }
 
   addMessage(
@@ -314,6 +411,7 @@ export class CodesSkalStore {
     const createdAt = input.createdAt || nowIso();
     const meta: Record<string, unknown> = { ...(input.meta ?? {}) };
     if (input.toolResult) meta.result = input.toolResult;
+    if (input.attachments?.length) meta.attachments = input.attachments;
     const message: ChatMessage = {
       id,
       sessionId,
@@ -375,15 +473,16 @@ export class CodesSkalStore {
 
   /** Remove all messages after (and optionally including) a message — used for regenerate/edit. */
   truncateAfterMessage(sessionId: string, messageId: string, include = false): number {
-    const row = this.db
-      .prepare('SELECT rowid, created_at FROM messages WHERE id = ? AND session_id = ?')
-      .get(messageId, sessionId) as { rowid: number; created_at: string } | undefined;
-    if (!row) return 0;
-    const res = include
-      ? this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ?').run(sessionId, row.rowid)
-      : this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid > ?').run(sessionId, row.rowid);
-    if (Number(res.changes) > 0) this.touchSession(sessionId);
-    return Number(res.changes);
+    return this.writeTransaction(() => {
+      if (this.hasActiveRun(sessionId)) throw new SessionBusyError();
+      const row = this.db.prepare('SELECT rowid FROM messages WHERE id = ? AND session_id = ?').get(messageId, sessionId) as { rowid: number } | undefined;
+      if (!row) return 0;
+      const res = include
+        ? this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ?').run(sessionId, row.rowid)
+        : this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid > ?').run(sessionId, row.rowid);
+      if (Number(res.changes) > 0) this.touchSession(sessionId);
+      return Number(res.changes);
+    });
   }
 
   /**
@@ -391,18 +490,19 @@ export class CodesSkalStore {
    * next user message. Other turns stay intact and the remaining history is still coherent.
    */
   deleteMessageTurn(sessionId: string, messageId: string): number {
-    const row = this.db
-      .prepare('SELECT rowid, role FROM messages WHERE id = ? AND session_id = ?')
-      .get(messageId, sessionId) as { rowid: number; role: string } | undefined;
-    if (!row) return 0;
-    const next = this.db
-      .prepare("SELECT MIN(rowid) AS nextRowid FROM messages WHERE session_id = ? AND rowid > ? AND role = 'user'")
-      .get(sessionId, row.rowid) as { nextRowid: number | null } | undefined;
-    const res = next?.nextRowid !== null && next?.nextRowid !== undefined
-      ? this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ? AND rowid < ?').run(sessionId, row.rowid, next.nextRowid)
-      : this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ?').run(sessionId, row.rowid);
-    if (Number(res.changes) > 0) this.touchSession(sessionId);
-    return Number(res.changes);
+    return this.writeTransaction(() => {
+      if (this.hasActiveRun(sessionId)) throw new SessionBusyError();
+      const row = this.db.prepare('SELECT rowid FROM messages WHERE id = ? AND session_id = ?').get(messageId, sessionId) as { rowid: number } | undefined;
+      if (!row) return 0;
+      const next = this.db
+        .prepare("SELECT MIN(rowid) AS nextRowid FROM messages WHERE session_id = ? AND rowid > ? AND role = 'user' AND COALESCE(json_extract(meta, '$.toolMedia'), 0) = 0")
+        .get(sessionId, row.rowid) as { nextRowid: number | null } | undefined;
+      const res = next?.nextRowid !== null && next?.nextRowid !== undefined
+        ? this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ? AND rowid < ?').run(sessionId, row.rowid, next.nextRowid)
+        : this.db.prepare('DELETE FROM messages WHERE session_id = ? AND rowid >= ?').run(sessionId, row.rowid);
+      if (Number(res.changes) > 0) this.touchSession(sessionId);
+      return Number(res.changes);
+    });
   }
 
   forkSession(sessionId: string, upToMessageId?: string): Session | undefined {

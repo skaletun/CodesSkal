@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { OpenAiCompatibleAdapter, loadRequestDialect, sanitizeOpenAiMessages } from '../src/core/providers/openai.js';
 import { collectCompletion } from '../src/core/providers/index.js';
 import { quickCompletion } from '../src/core/agent.js';
-import { ComputerController } from '../src/core/computer.js';
+import { ComputerController, type DesktopRect } from '../src/core/computer.js';
 import { computerUseTool, normalizeComputerToolAction, setComputerUseControllerFactory, type ComputerUseControllerLike } from '../src/core/tools/computer.js';
 import { builtinTools } from '../src/core/tools/index.js';
 import { defaultConfig } from '../src/core/config.js';
@@ -208,9 +208,9 @@ describe('ComputerUse tool for ordinary sessions', () => {
       return { dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`, base64: jpeg.toString('base64'), jpeg, screenWidth: 1920, screenHeight: 1080, width: 1368, height: 770, capturedAt: new Date().toISOString() };
     }
   }
-  function context(): ToolContext {
+  function context(sessionId?: string): ToolContext {
     const config = defaultConfig();
-    return { cwd: os.tmpdir(), config, mode: { id: 'agent', name: 'Agent', description: '', permission: 'ask', systemPrompt: '' }, profile: config.profiles.deepseek!, depth: 0 } as unknown as ToolContext;
+    return { cwd: os.tmpdir(), sessionId, config, mode: { id: 'agent', name: 'Agent', description: '', permission: 'ask', systemPrompt: '' }, profile: config.profiles.deepseek!, depth: 0 } as unknown as ToolContext;
   }
   it('normalises Claude/UI-TARS style action aliases into ComputerUse actions', () => {
     expect(builtinTools.some((tool) => tool.name === 'computer_use' && tool.title === 'ComputerUse')).toBe(true);
@@ -219,6 +219,7 @@ describe('ComputerUse tool for ordinary sessions', () => {
     expect(normalizeComputerToolAction({ type: 'shortcut', keys: 'CTRL + C' })).toMatchObject({ type: 'hotkey', keys: ['CTRL', 'C'] });
     expect(normalizeComputerToolAction({ type: 'press_key', key: 'ENTER' })).toMatchObject({ type: 'key', key: 'ENTER' });
     expect(normalizeComputerToolAction({ action: 'scroll_down', amount: '4', x: 500, y: 500 })).toMatchObject({ type: 'scroll', direction: 'down', amount: 4, x: 500, y: 500 });
+    expect(normalizeComputerToolAction({ type: 'click', x: 'unknown', y: null })).toBeUndefined();
     expect(normalizeComputerToolAction('unknown')).toBeUndefined();
   });
   it('executes a batch of real actions quickly and returns a fresh screenshot as attached media', async () => {
@@ -278,5 +279,64 @@ describe('ComputerUse tool for ordinary sessions', () => {
     expect(result.output).toContain('synthetic failure');
     expect(fake.executed.map((a) => a.type)).toEqual(['click']);
     expect(result.media).toHaveLength(1);
+  });
+
+  it('uses window-relative frames and rejects stale elements and cross-chat input', async () => {
+    tempHome();
+    class WindowDriver extends FakeToolComputer {
+      window = { id: '10', title: 'Test window', active: true, bounds: { left: 250, top: 100, width: 800, height: 600 } };
+      button = { name: 'Submit', role: 'Button', focused: false, bounds: { left: 350, top: 200, width: 40, height: 20 } };
+      capturedRegion?: DesktopRect;
+      async windowInfo() { return this.window; }
+      async listElements() { return [this.button]; }
+      async capture(options?: { region?: DesktopRect }) {
+        this.capturedRegion = options?.region;
+        return { ...(await super.capture()), width: 400, height: 300, screenWidth: 800, screenHeight: 600 };
+      }
+    }
+    const fake = new WindowDriver();
+    setComputerUseControllerFactory(() => fake);
+    cleanups.push(() => setComputerUseControllerFactory(() => new ComputerController()));
+    const owner = context('first');
+    const inspect = await computerUseTool.execute({ operation: 'inspect', window_id: '10' }, owner);
+    expect(inspect.ok).toBe(true);
+    expect(inspect.output).toContain('e1 [Button] Submit');
+    expect(fake.capturedRegion).toEqual(fake.window.bounds);
+    const frame_id = inspect.metadata?.frameId;
+    const pixelClick = { frame_id, coordinate_space: 'screenshot', action: { type: 'click', x: 200, y: 150 }, observe: false };
+    expect((await computerUseTool.execute(pixelClick, context('second'))).ok).toBe(false);
+    expect((await computerUseTool.execute(pixelClick, owner)).ok).toBe(true);
+    const elementClick = { frame_id, action: { type: 'click', element_id: 'e1' }, observe: false };
+    expect((await computerUseTool.execute(elementClick, owner)).ok).toBe(true);
+    fake.button = { ...fake.button, bounds: { ...fake.button.bounds, left: 500 } };
+    expect((await computerUseTool.execute(elementClick, owner)).ok).toBe(false);
+    fake.window = { ...fake.window, bounds: { ...fake.window.bounds, left: 300 } };
+    expect((await computerUseTool.execute(pixelClick, owner)).ok).toBe(false);
+    expect(fake.executed).toMatchObject([{ type: 'click', x: 500, y: 500 }, { type: 'click', x: 150 }]);
+  });
+
+  it('keeps desktop input ordered across chats and skips a cancelled request in the queue', async () => {
+    const fake = new FakeToolComputer();
+    const trace: string[] = [];
+    let release!: () => void;
+    const block = new Promise<void>((resolve) => { release = resolve; });
+    fake.execute = async (action) => {
+      trace.push(`start ${action.text}`);
+      if (action.text === 'one') await block;
+      trace.push(`end ${action.text}`);
+    };
+    setComputerUseControllerFactory(() => fake);
+    cleanups.push(() => setComputerUseControllerFactory(() => new ComputerController()));
+    const args = (text: string) => ({ action: { type: 'type', text }, observe: false });
+    const signal = new AbortController();
+    const first = computerUseTool.execute(args('one'), context('first'));
+    const cancelled = computerUseTool.execute(args('cancelled'), { ...context('second'), signal: signal.signal });
+    const third = computerUseTool.execute(args('three'), context('third'));
+    signal.abort();
+    expect((await cancelled).ok).toBe(false);
+    release();
+    expect((await first).ok).toBe(true);
+    expect((await third).ok).toBe(true);
+    expect(trace).toEqual(['start one', 'end one', 'start three', 'end three']);
   });
 });
