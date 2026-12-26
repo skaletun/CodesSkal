@@ -184,6 +184,7 @@ function buildOpenAiBody(profile: ProviderRequest['profile'], request: ProviderR
     messages,
     stream: true,
   };
+  if (request.serviceTier) body.service_tier = request.serviceTier;
   if (dialect.streamOptions !== false) body.stream_options = { include_usage: true };
   if (request.temperature !== null && request.temperature !== undefined && dialect.temperature !== false) body.temperature = request.temperature;
   if (request.maxTokens && request.maxTokens > 0 && dialect.tokenParam !== 'none') {
@@ -247,6 +248,7 @@ async function fetchWithRetries(request: ProviderRequest, body: Record<string, u
     const hay = `${code} ${param} ${details.message} ${details.title ?? ''} ${details.raw}`.toLowerCase();
     // "invalid_request" alone is a generic envelope code; only parameter-specific wording counts as unsupported.
     const descriptive = `${param} ${details.message} ${details.title ?? ''} ${/unsupported|not[_-]?supported/.test(code) ? 'unsupported' : ''}`.toLowerCase();
+    if ('service_tier' in current && /service[_ -]tier/.test(descriptive)) break;
     const unsupported = /(unsupported|not supported|invalid (param|parameter|value|field)|unknown (param|parameter|field)|unrecognized|unexpected (param|parameter|field)|not allowed|does not support|not permitted|only.{0,30}supported)/.test(descriptive);
     let changed = false;
     const removeField = (field: string, apply: () => void): void => {
@@ -359,6 +361,9 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
       // Provider ignored stream:true and returned a complete completion.
       const data = (await response.json()) as Record<string, unknown>;
       if (data.error) throw providerStreamError(profile.name, data.error);
+      if (request.serviceTier && data.service_tier !== undefined && (typeof data.service_tier === 'string' || data.service_tier === null)) {
+        yield { type: 'service_tier', tier: data.service_tier };
+      }
       yield* this.parseNonStream(data);
       return;
     }
@@ -366,6 +371,7 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
     let usage: Usage | undefined;
     let finishReason: string | undefined;
     let sawDone = false;
+    let reportedTier: string | null | undefined;
     for await (const sse of parseSse(response, request.signal)) {
       const data = sse.data.trim();
       if (!data) continue;
@@ -381,6 +387,10 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
       }
       if (chunk.error) {
         throw providerStreamError(profile.name, chunk.error);
+      }
+      if (request.serviceTier && chunk.service_tier !== reportedTier && (typeof chunk.service_tier === 'string' || chunk.service_tier === null)) {
+        reportedTier = chunk.service_tier;
+        yield { type: 'service_tier', tier: reportedTier };
       }
       const rawUsage = chunk.usage as Record<string, unknown> | undefined;
       if (rawUsage) {

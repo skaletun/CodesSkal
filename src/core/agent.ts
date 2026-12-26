@@ -34,6 +34,7 @@ import type { LoadedContext } from './types.js';
 import type { McpManager } from './mcp.js';
 import { MarketplaceService } from './marketplace.js';
 import { addUsage, collectCompletion, createAdapter, prepareProviderRequest, streamProvider } from './providers/index.js';
+import { fastServiceTier } from './providers/speed.js';
 import { incompleteProviderResponse, providerRetryDelay } from './providers/sse.js';
 import { describeApproval } from './approval.js';
 import {
@@ -93,6 +94,7 @@ export interface RunAgentInput {
   mode?: string;
   profileId?: string;
   model?: string;
+  fastMode?: boolean;
   signal?: AbortSignal;
   emit?: (event: AgentEvent) => void;
   approve?: ApproveAction;
@@ -874,6 +876,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
     let compactionsThisRun = 0;
     let incompleteReplies = 0;
     let planUpdated = continueTask && !!store.getSession(sessionId)?.meta.plan?.some((item) => item.status !== 'done');
+    let warnedAboutFastMode = false;
     let providerFailures = 0;
     let outputContinuations = 0;
     let continuationHint: string | undefined;
@@ -993,6 +996,17 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       }
       const allProviderMessages = trimProviderMessages(rawMessages, Math.max(14_000, Math.floor(budgetTokens * 3.6)));
       if (continuationHint) allProviderMessages.push({ role: 'user', content: continuationHint });
+      const fastTier = input.fastMode === undefined ? undefined : fastServiceTier(profile, stepModel);
+      const warnFastMode = (usedStandard = false) => {
+        if (warnedAboutFastMode) return;
+        warnedAboutFastMode = true;
+        const en = config.ui.locale === 'en';
+        const message = usedStandard
+          ? en ? 'The provider used the standard processing tier for this request.' : 'Провайдер обработал этот запрос в обычном режиме.'
+          : en ? 'Fast mode is unavailable for the model handling this step.' : 'Быстрый режим недоступен для модели на этом шаге.';
+        emit({ type: 'notice', level: 'warn', message });
+      };
+      if (input.fastMode && !fastTier) warnFastMode();
       const providerRequest = {
         profile,
         model: stepModel,
@@ -1001,6 +1015,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
         tools: toolSpecs,
         temperature: config.agent.temperature,
         maxTokens: config.agent.maxTokens,
+        ...(fastTier ? { serviceTier: input.fastMode ? fastTier : 'default' as const } : {}),
         signal: input.signal,
         purpose: 'chat' as const,
       };
@@ -1017,6 +1032,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       const toolCalls: ToolCall[] = [];
       let stepUsage: Usage | undefined;
       let finishReason: string | undefined;
+      let usedTier: string | null | undefined;
       const adapter = adapterFactory(profile);
       let streamError: unknown;
       try {
@@ -1032,6 +1048,8 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
             toolCalls.push(delta.call);
           } else if (delta.type === 'usage') {
             stepUsage = delta.usage;
+          } else if (delta.type === 'service_tier') {
+            usedTier = delta.tier;
           } else if (delta.type === 'done') {
             finishReason = delta.finishReason;
           }
@@ -1039,6 +1057,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       } catch (error) {
         streamError = error;
       }
+      if (input.fastMode && (usedTier === 'default' || usedTier === 'standard')) warnFastMode(true);
 
       if (input.signal?.aborted) {
         aborted = true;

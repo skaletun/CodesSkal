@@ -16,6 +16,7 @@ import type {
   ToolResult,
   Usage,
 } from '../../core/types';
+import { fastServiceTier } from '../../core/providers/speed';
 import {
   api,
   ApiError,
@@ -121,12 +122,15 @@ export interface QueuedMessage {
   attachments: Attachment[];
   createdAt: string;
   sessionId?: string;
+  fastMode?: boolean;
 }
 
 interface AppState {
   hydrated: boolean;
   bootError?: string;
   config: AppConfig | null;
+  fastModeSaving: boolean;
+  setFastMode(enabled: boolean): Promise<void>;
   capabilities: Capabilities | null;
   context: ContextResponse | null;
   workspaces: WorkspacesResponse | null;
@@ -232,7 +236,7 @@ const emptyStream = () => ({
 });
 
 type ChatRunView = Pick<AppState, keyof ReturnType<typeof emptyStream> | 'session' | 'messages' | 'queuedMessages' | 'plan' | 'liveUsage' | 'runIssue'>;
-type ChatRunInput = { cwd: string; mode: string; profileId: string; model: string };
+type ChatRunInput = { cwd: string; mode: string; profileId: string; model: string; fastMode?: boolean };
 
 interface ChatRun {
   key: string | symbol;
@@ -525,7 +529,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     };
     try {
-      await streamChat({ ...input, sessionId, prompt, attachments: attachments.length ? attachments : undefined }, handleEvent, signal);
+      await streamChat({ ...input, fastMode: queuedInput ? queuedInput.fastMode : input.fastMode, sessionId, prompt, attachments: attachments.length ? attachments : undefined }, handleEvent, signal);
     } catch (error) {
       if (ownsRun(run) && !signal.aborted) {
         runErrorText = (error as Error).message;
@@ -595,6 +599,7 @@ export const useAppStore = create<AppState>((set, get) => {
   return {
   hydrated: false,
   config: null,
+  fastModeSaving: false,
   capabilities: null,
   context: null,
   workspaces: null,
@@ -706,6 +711,21 @@ export const useAppStore = create<AppState>((set, get) => {
     } catch (error) {
       set({ config });
       get().toast((error as Error).message, 'error');
+    }
+  },
+
+  async setFastMode(enabled) {
+    const { config, fastModeSaving } = get();
+    if (!config || fastModeSaving) return;
+    set({ config: { ...config, ui: { ...config.ui, fastMode: enabled } }, fastModeSaving: true });
+    try {
+      const res = await putJson<ConfigResponse>('/api/config', { ui: { fastMode: enabled } });
+      set((state) => ({ config: state.config && { ...state.config, ui: { ...state.config.ui, fastMode: res.config.ui.fastMode } } }));
+    } catch (error) {
+      set((state) => ({ config: state.config && { ...state.config, ui: { ...state.config.ui, fastMode: config.ui.fastMode } } }));
+      get().toast((error as Error).message, 'error');
+    } finally {
+      set({ fastModeSaving: false });
     }
   },
 
@@ -968,6 +988,8 @@ export const useAppStore = create<AppState>((set, get) => {
     if (state.desktopUpdate?.phase === 'installing' || (!prompt.trim() && !attachments.length)) return;
     const key = currentKey();
     const run = runs.get(key);
+    const fastMode = fastServiceTier(state.config?.profiles[state.selectedProfile], state.selectedModel)
+      ? state.config?.ui.fastMode : undefined;
     if (run?.view.streaming) {
       const queued: QueuedMessage = {
         id: `queued_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -975,6 +997,7 @@ export const useAppStore = create<AppState>((set, get) => {
         attachments,
         createdAt: nowIso(),
         sessionId: state.activeSessionId,
+        fastMode,
       };
       updateRun(run, { queuedMessages: [...run.view.queuedMessages, queued] });
       return;
@@ -984,7 +1007,7 @@ export const useAppStore = create<AppState>((set, get) => {
       get().toast('Рабочая папка не выбрана.', 'warn');
       return;
     }
-    await startRun(key, { cwd, mode: state.selectedMode, profileId: state.selectedProfile, model: state.selectedModel }, state, prompt, attachments);
+    await startRun(key, { cwd, mode: state.selectedMode, profileId: state.selectedProfile, model: state.selectedModel, fastMode }, state, prompt, attachments);
   },
 
   removeQueuedMessage(id) {

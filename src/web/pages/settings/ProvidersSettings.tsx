@@ -16,6 +16,7 @@ interface FormState {
   visionModel: string;
   audioModel: string;
   reasoningEffort: ReasoningEffort;
+  fastServiceTier: '' | 'priority' | 'fast';
   notes: string;
 }
 
@@ -42,7 +43,7 @@ interface DiscoverModelsResponse {
 }
 
 function emptyForm(kind: 'openai-compatible' | 'anthropic' = 'openai-compatible'): FormState {
-  return { name: '', id: '', kind, baseUrl: '', apiKey: '', model: '', modelsText: '', visionModel: '', audioModel: '', reasoningEffort: '', notes: '' };
+  return { name: '', id: '', kind, baseUrl: '', apiKey: '', model: '', modelsText: '', visionModel: '', audioModel: '', reasoningEffort: '', fastServiceTier: '', notes: '' };
 }
 
 function formFromProfile(p: ProviderProfile): FormState {
@@ -57,6 +58,7 @@ function formFromProfile(p: ProviderProfile): FormState {
     visionModel: p.visionModel || '',
     audioModel: p.audioModel || '',
     reasoningEffort: p.reasoningEffort || '',
+    fastServiceTier: p.fastServiceTier || '',
     notes: p.notes || '',
   };
 }
@@ -181,6 +183,7 @@ export function ProvidersSettings() {
       visionModel: form.visionModel.trim(),
       audioModel: form.audioModel.trim(),
       reasoningEffort: form.reasoningEffort,
+      fastServiceTier: form.kind === 'openai-compatible' ? form.fastServiceTier : '',
       notes: form.notes,
     };
     if (!payload.name) { setError(locale === 'en' ? 'Enter a provider name.' : 'Укажите название провайдера.'); return; }
@@ -351,6 +354,19 @@ export function ProvidersSettings() {
           />
           <span className="field-help">{t('settings.providers.baseUrlHint')}</span>
         </div>
+
+        {form.kind === 'openai-compatible' && (
+          <div className="form-field">
+            <label className="field-label" htmlFor="profile-fast-tier">{locale === 'en' ? 'Fast tier for custom gateways' : 'Быстрый тариф для сторонних шлюзов'}</label>
+            <select id="profile-fast-tier" className="select select-full" value={form.fastServiceTier}
+              onChange={(e) => update('fastServiceTier', e.target.value as FormState['fastServiceTier'])}>
+              <option value="">{locale === 'en' ? 'Automatic' : 'Автоматически'}</option>
+              <option value="priority">service_tier: priority</option>
+              <option value="fast">service_tier: fast</option>
+            </select>
+            <span className="field-help">{locale === 'en' ? 'Choose a value if your gateway documents support for it.' : 'Укажите значение, если его поддержка описана в документации вашего шлюза.'}</span>
+          </div>
+        )}
 
         <div className="form-field">
           <label className="field-label" htmlFor="profile-apikey">{t('settings.providers.apiKey')}</label>

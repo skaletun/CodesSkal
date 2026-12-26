@@ -161,6 +161,7 @@ export async function streamChat(
     mode?: string;
     profileId?: string;
     model?: string;
+    fastMode?: boolean;
   },
   onEvent: (event: AgentEvent | { type: 'stream_end' }) => void,
   signal?: AbortSignal,

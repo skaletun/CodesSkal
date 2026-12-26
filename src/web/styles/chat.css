@@ -167,6 +167,33 @@ a.icon-btn { text-decoration: none; }
 .composer-input::placeholder { color: var(--text-4); }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.fast-mode-control { position: relative; display: inline-flex; flex: none; }
+.toolbar-btn.fast-mode-toggle { width: 30px; padding: 0; justify-content: center; }
+.fast-mode-toggle[aria-pressed="true"] { background: var(--surface-hover); color: var(--accent-text); }
+.fast-mode-toggle[aria-pressed="true"] svg { fill: currentColor; }
+.fast-mode-toggle[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.fast-mode-hint {
+  position: absolute;
+  z-index: 8;
+  right: 0;
+  bottom: calc(100% + 6px);
+  display: grid;
+  gap: 3px;
+  width: max-content;
+  max-width: 175px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 0.73rem;
+  line-height: 1.3;
+  visibility: hidden;
+  pointer-events: none;
+}
+.fast-mode-hint strong { color: var(--text); font-weight: 630; }
+.fast-mode-control:hover .fast-mode-hint,
+.fast-mode-control:focus-within .fast-mode-hint { visibility: visible; }
 .toolbar-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: 0.73rem; transition: background var(--dur-fast), color var(--dur-fast); }
 .toolbar-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
 .attach-btn { width: 31px; padding: 0; }

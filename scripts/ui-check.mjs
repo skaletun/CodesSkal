@@ -233,7 +233,7 @@ const api = async (pathname, method = 'GET', body) => {
   return data;
 };
 await api('/api/config', 'PUT', {
-  profiles: { deepseek: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'mock-key', model: 'mock-coder', models: ['mock-coder', 'mock-coder-pro'], builtin: true } },
+  profiles: { deepseek: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'mock-key', model: 'mock-coder', models: ['mock-coder', 'mock-coder-pro'], builtin: true, fastServiceTier: 'priority' } },
   agent: { defaultMode: 'agent', maxSteps: 24 },
   computer: { stepDelayMs: 40, mouseSpeed: 'normal' },
   ui: { locale: 'ru' },
@@ -273,8 +273,15 @@ try {
   check('no horizontal overflow on desktop', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 
   // Chat run with real tool calls and human approvals.
+  const speedToggle = page.getByRole('button', { name: 'Быстрый режим', exact: true });
+  const persistedFast = page.waitForResponse((response) => response.url().endsWith('/api/config') && response.request().method() === 'PUT');
+  await speedToggle.click();
+  await persistedFast;
+  const chatFastRequest = page.waitForRequest((request) => request.url().endsWith('/api/chat/stream') && request.method() === 'POST');
   await page.locator('.composer-input').fill('Проверь проект и подготовь заметки о релизе');
   await page.locator('.composer-input').press('Enter');
+  check('fast mode persists and applies to the submitted chat', (await speedToggle.getAttribute('aria-pressed')) === 'true'
+    && (await chatFastRequest).postDataJSON().fastMode === true && (await api('/api/config')).config.ui.fastMode === true);
   let approvalsClicked = 0;
   const deadline = Date.now() + 45000;
   let sawApproval = false;
@@ -314,6 +321,10 @@ try {
   const releasePlan = releaseChat.session.meta.plan;
   check('completed plan leaves the composer and stays in session history', (await page.locator('.composer-dock .pinned-plan').count()) === 0 && releasePlan?.length === 3 && releasePlan.every((item) => item.status === 'done'));
   await shot('03-chat');
+  await page.locator('.composer-input').fill('/fast');
+  await page.locator('.composer-input').press('Enter');
+  await page.waitForFunction(() => document.querySelector('.fast-mode-toggle')?.getAttribute('aria-pressed') === 'false');
+  check('/fast switches the composer back to standard speed', (await speedToggle.getAttribute('aria-pressed')) === 'false');
 
   // Automatic context compaction: lower the budget for this session and send one more message.
   await api('/api/config', 'PUT', { agent: { autoCompact: true, contextBudgetTokens: 900, compactThreshold: 0.4 } });

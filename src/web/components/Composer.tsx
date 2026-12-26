@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowUp,
@@ -21,10 +21,12 @@ import {
   Target,
   Video,
   X,
+  Zap,
   type LucideIcon,
 } from 'lucide-react';
 import type { Attachment, ReasoningEffort } from '../../core/types';
 import type { Session } from '../../core/types';
+import { fastServiceTier } from '../../core/providers/speed';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 import { getJson, postJson, uploadAttachment } from '../lib/api';
@@ -98,6 +100,8 @@ export function Composer() {
   const setProfile = useAppStore((s) => s.setProfile);
   const setModel = useAppStore((s) => s.setModel);
   const setReasoningEffort = useAppStore((s) => s.setReasoningEffort);
+  const setFastMode = useAppStore((s) => s.setFastMode);
+  const fastModeSaving = useAppStore((s) => s.fastModeSaving);
   const setGoal = useAppStore((s) => s.setGoal);
   const updateGoal = useAppStore((s) => s.updateGoal);
   const clearGoal = useAppStore((s) => s.clearGoal);
@@ -136,6 +140,19 @@ export function Composer() {
   const readiness = capabilities?.profiles.find((p) => p.id === selectedProfile);
   const ModeIcon = modeIcon(mode?.id || selectedMode, mode?.icon);
   const reasoningLevel = (profile?.reasoningEffort || '') as ReasoningEffort;
+  const fastAvailable = !!fastServiceTier(profile, selectedModel || profile?.model || '');
+  const fastMode = fastAvailable && config?.ui.fastMode === true;
+  const fastHintId = useId();
+  const fastLabel = locale === 'en' ? 'Fast mode' : 'Быстрый режим';
+  const fastHint = fastAvailable
+    ? locale === 'en' ? 'Higher token cost' : 'Выше стоимость токенов'
+    : locale === 'en' ? 'Unavailable for this provider or model' : 'Недоступен у выбранного провайдера или модели';
+  const fastEstimate = fastAvailable && /^(?:openai\/)?gpt-5\.(?:4|5)(?:-\d{4}-\d{2}-\d{2})?$/.test(selectedModel);
+  const toggleFastMode = useCallback(() => {
+    if (fastModeSaving) return;
+    if (fastAvailable) void setFastMode(!fastMode);
+    else toast(fastHint, 'warn');
+  }, [fastModeSaving, fastAvailable, setFastMode, fastMode, toast, fastHint]);
   const reasoningLabels: Record<string, { ru: string; en: string }> = {
     '': { ru: 'По умолчанию', en: 'Default' },
     low: { ru: 'Низкий', en: 'Low' },
@@ -268,8 +285,9 @@ export function Composer() {
     { name: 'plan', description: t('chat.cmdPlan'), icon: Command, builtin: true, run: () => void setMode('plan') },
     { name: 'settings', description: t('chat.cmdSettings'), icon: Settings2, builtin: true, run: () => navigate('/settings') },
     { name: 'clear', description: t('chat.cmdClear'), icon: Command, builtin: true, run: () => setText('') },
+    { name: 'fast', description: locale === 'en' ? 'Toggle Fast mode' : 'Переключить быстрый режим', icon: Zap, builtin: true, run: toggleFastMode },
     { name: 'goal', description: locale === 'en' ? 'Set a long-running goal: /goal <objective>. The agent works until update_goal marks it done.' : 'Поставить цель надолго: /goal <цель>. Агент работает, пока update_goal не отметит её выполненной.', hint: '<цель>', icon: Target, builtin: true, run: () => { setText('/goal '); window.setTimeout(() => { textareaRef.current?.focus(); const len = 6; textareaRef.current?.setSelectionRange(len, len); }, 20); } },
-  ], [t, locale, activeSessionId, newSession, navigate, setMode, updatePrefs]);
+  ], [t, locale, activeSessionId, newSession, navigate, setMode, updatePrefs, toggleFastMode]);
 
   const customItems: SlashItem[] = useMemo(() => (context?.commands ?? []).map((cmd) => ({
     name: cmd.name,
@@ -299,6 +317,11 @@ export function Composer() {
     if (uploadingCount > 0 || compacting) return;
     const raw = text.trim();
     if (!raw && attachments.length === 0) return;
+    if (raw.toLowerCase() === '/fast' && attachments.length === 0) {
+      setText('');
+      toggleFastMode();
+      return;
+    }
     if (/^\/goal(?:\s+[\s\S]*)?$/i.test(raw) && attachments.length === 0) {
       const arg = raw.replace(/^\/goal\b/i, '').trim();
       const action = arg.toLowerCase();
@@ -807,6 +830,23 @@ export function Composer() {
             </button>
           </div>
           <div className="toolbar-right">
+            <span className="fast-mode-control">
+              <button
+                type="button"
+                className="toolbar-btn fast-mode-toggle"
+                aria-label={fastLabel}
+                aria-pressed={fastMode}
+                aria-disabled={!fastAvailable || fastModeSaving}
+                aria-describedby={fastHintId}
+                onClick={toggleFastMode}
+              >
+                <Zap size={15} aria-hidden="true" />
+              </button>
+              <span className="fast-mode-hint" id={fastHintId} role="tooltip">
+                <strong>{fastEstimate ? locale === 'en' ? 'Speed ≈1.5×' : 'Скорость ≈1,5×' : fastLabel}</strong>
+                <span>{fastHint}</span>
+              </span>
+            </span>
             <button
               ref={reasoningTriggerRef}
               type="button"
