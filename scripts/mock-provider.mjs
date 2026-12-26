@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // OpenAI-compatible mock used by automated UI checks and tests. It streams realistic
-// reasoning, tool calls and answers, including SkalDeep JSON decisions.
+// reasoning, tool calls and answers.
 import http from 'node:http';
 
 const port = Number(process.argv[2] || 0);
@@ -112,45 +112,6 @@ function releaseFinalAnswer() {
   return { reasoning: '', text: RELEASE_ANSWER, done: true };
 }
 
-function computerDecision(messages) {
-  const firstUser = messages.find((m) => m.role === 'user');
-  const firstText = textOf(firstUser?.content);
-  const goal = /Цель пользователя: «([^»]+)»/.exec(firstText)?.[1] || firstText;
-  let decisions = 0;
-  for (const m of messages) {
-    if (m.role === 'assistant' && typeof m.content === 'string' && m.content.includes('"actions"')) decisions++;
-  }
-  if (decisions === 0) {
-    if (/отправ|send/i.test(goal)) {
-      return {
-        thought: 'Ввожу сообщение и нажимаю Enter — это отправка, скажу об этом перед действием.',
-        say: 'Ввожу сообщение и отправляю.',
-        actions: [{ type: 'type', text: 'Готово' }, { type: 'key', key: 'ENTER', risk: 'high', reason: 'Отправка сообщения' }],
-      };
-    }
-    return {
-      thought: 'Вижу рабочий стол и окно Aurora Notes. Наведу курсор на кнопку создания заметки, чтобы проверить управление.',
-      say: 'Вижу экран. Начинаю с кнопки «Новая заметка».',
-      actions: [{ type: 'move', x: 752, y: 252 }, { type: 'wait', amount: 180 }],
-    };
-  }
-  if (decisions === 1) {
-    if (/отправ|send/i.test(goal)) {
-      return { thought: 'Сообщение отправлено, вижу подтверждение.', say: 'Сообщение отправлено.', actions: [{ type: 'finish', summary: 'Сообщение отправлено.' }] };
-    }
-    return {
-      thought: 'Курсор на месте. Открою окно создания заметки одним кликом и дождусь появления формы.',
-      say: 'Открываю окно новой заметки.',
-      actions: [{ type: 'click', x: 752, y: 252 }, { type: 'wait', amount: 300 }],
-    };
-  }
-  return {
-    thought: 'Форма открылась, цель достигнута: приложение откликнулось на действия. Можно завершать.',
-    say: 'Готово: окно новой заметки открыто.',
-    actions: [{ type: 'finish', summary: 'Открыто окно создания заметки в Aurora Notes. Интерфейс отреагировал на перемещение курсора и клик.' }],
-  };
-}
-
 function fallbackAnswer(messages) {
   const info = toolCallsSinceLastUser(messages);
   const quoted = info.userText.replace(/\s+/g, ' ').trim().slice(0, 180);
@@ -167,13 +128,6 @@ function fallbackAnswer(messages) {
 function decide(body) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const system = textOf(messages.find((m) => m.role === 'system')?.content ?? '');
-  if (system.includes('SkalDeep Verifier')) {
-    return { kind: 'computer', text: JSON.stringify({ done: true, reason: 'Результат виден на свежем скриншоте.' }), reasoning: '', tools: [], done: true };
-  }
-  if (system.includes('SkalDeep')) {
-    const decision = computerDecision(messages);
-    return { kind: 'computer', text: JSON.stringify(decision), reasoning: '', tools: [], done: true };
-  }
   if (system.includes('механизм автоматического сжатия контекста')) {
     return {
       kind: 'compact',
@@ -272,7 +226,7 @@ const server = http.createServer((req, res) => {
         const parts = decision.text.match(/[\s\S]{1,22}/g) ?? [decision.text];
         for (const part of parts) {
           chunk({ content: part });
-          await pause(decision.kind === 'computer' ? 6 : 12);
+          await pause(12);
         }
       }
       if (decision.tools.length) {

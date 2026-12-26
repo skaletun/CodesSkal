@@ -29,15 +29,13 @@ import { loadContext } from '../core/context.js';
 import { beginMcpOAuth, completeMcpOAuth } from '../core/mcp-oauth.js';
 import { discoverProviderModels } from '../core/provider-models.js';
 import { checkForUpdates, type UpdateChannel } from '../core/updater.js';
-import { speechStatus, synthesizeSpeech } from '../core/media/tts.js';
 import { formatBytes, deepMerge, ensureDir, errorMessage, kindForMime, mimeForExtension, nowIso, readJsonFile, resolveWithin, safeJsonParse, slugify, toPosix, uid } from '../core/util.js';
 import { runShellCommand } from '../core/tools/shell.js';
 import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
-import { SkalDeepEngine } from '../core/skaldeep.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.1-latest.1';
+export const APP_VERSION = '0.9.2';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -198,23 +196,6 @@ export function createApp(options: CreateAppOptions = {}) {
     res.json({ ok: true, name: 'CodesSkal', version: APP_VERSION, pid: process.pid, startedAt: runtime.startedAt, platform: process.platform });
   });
 
-  // Offline system speech synthesis for SkalDeep narration and voice replies.
-  app.get('/api/tts/status', asyncRoute(async (_req, res) => {
-    res.json(await speechStatus());
-  }));
-
-  app.post('/api/tts', asyncRoute(async (req, res) => {
-    const body = (req.body ?? {}) as { text?: string; lang?: string };
-    const text = String(body.text ?? '').trim();
-    if (!text) throw new HttpError(400, 'Пустой текст для озвучивания.');
-    const result = await synthesizeSpeech(text, { lang: typeof body.lang === 'string' && body.lang.trim() ? body.lang.trim() : 'ru-RU' });
-    if (!result.ok || !result.buffer) throw new HttpError(503, result.error || 'Синтез речи недоступен.');
-    res.setHeader('Content-Type', result.mime || 'audio/wav');
-    res.setHeader('Content-Length', String(result.buffer.length));
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(result.buffer);
-  }));
-
   // GitHub release channels: Global = branch "global" (stable), Latest = branch "dev-latest" (preview).
   app.get('/api/updates/check', asyncRoute(async (req, res) => {
     const config = runtime.reloadConfig();
@@ -251,15 +232,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const value = Number(merged.agent.contextBudgetTokens);
       merged.agent.contextBudgetTokens = Number.isFinite(value) ? Math.min(1_000_000, Math.max(800, Math.trunc(value))) : 64_000;
     }
-    if (patch.computer?.maxSteps !== undefined) merged.computer.maxSteps = Math.min(80, Math.max(1, Math.trunc(Number(merged.computer.maxSteps) || 30)));
-    if (merged.computer.continuous !== undefined) merged.computer.continuous = merged.computer.continuous !== false && (merged.computer.continuous as unknown) !== 'false';
-    if (patch.computer?.continuousFps !== undefined) {
-      const value = Number(merged.computer.continuousFps);
-      merged.computer.continuousFps = Number.isFinite(value) ? Math.min(10, Math.max(1, Math.round(value))) : 4;
-    }
     if (patch.computer?.mode !== undefined) merged.computer.mode = ['act', 'dry-run', 'guide'].includes(String(patch.computer.mode)) ? patch.computer.mode : 'act';
-    if (patch.computer?.approvalMode !== undefined) merged.computer.approvalMode = ['risky', 'all', 'off'].includes(String(patch.computer.approvalMode)) ? patch.computer.approvalMode : 'risky';
-    if (patch.computer?.verifyFinish !== undefined) merged.computer.verifyFinish = merged.computer.verifyFinish !== false && (merged.computer.verifyFinish as unknown) !== 'false';
     if (patch.media?.videoFrames !== undefined) merged.media.videoFrames = Math.min(12, Math.max(1, Math.trunc(Number(merged.media.videoFrames) || 6)));
     if (merged.media?.stt) {
       merged.media.stt.engine = ['auto', 'local', 'remote'].includes(String(merged.media.stt.engine)) ? merged.media.stt.engine : 'auto';
@@ -320,7 +293,6 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     const saved = saveConfig(merged);
     runtime.config = loadConfig();
-    runtime.skaldeep.setContinuous(runtime.config.computer.continuous !== false);
     const caps = await capabilities(runtime);
     res.json({ config: runtime.config, capabilities: caps, saved: saved.provider });
   }));
@@ -1296,116 +1268,6 @@ export function createApp(options: CreateAppOptions = {}) {
     const results = await runtime.mcp.inspect(servers);
     res.json({ results, servers: Object.keys(servers) });
   }));
-
-  // -------------------------------------------------------------------------
-  // SkalDeep (real-time computer use)
-  // -------------------------------------------------------------------------
-  app.get('/api/skaldeep/state', (_req, res) => {
-    res.json({ state: runtime.skaldeep.snapshot(), config: { computer: runtime.config.computer, model: getActiveProfile(runtime.config).visionModel || getActiveProfile(runtime.config).model, profile: getActiveProfile(runtime.config).name } });
-  });
-
-  app.get('/api/skaldeep/events', (req, res) => {
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-    const send = (event: unknown) => {
-      if (res.writableEnded) return;
-      try {
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
-      } catch {
-        // ignore
-      }
-    };
-    const unsubscribe = runtime.skaldeep.subscribeEvents(send);
-    const heartbeat = setInterval(() => {
-      if (!res.writableEnded) {
-        try {
-          res.write(': keep-alive\n\n');
-        } catch {
-          // ignore
-        }
-      }
-    }, 15_000);
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-    });
-  });
-
-  app.post('/api/skaldeep/start', asyncRoute(async (req, res) => {
-    const body = (req.body ?? {}) as { goal?: string; voice?: boolean; continuous?: boolean };
-    const goal = String(body.goal ?? '').trim();
-    if (!goal) throw new HttpError(400, 'Опишите цель для SkalDeep.');
-    const state = await runtime.skaldeep.start(goal, { voice: body.voice !== false, continuous: typeof body.continuous === 'boolean' ? body.continuous : undefined });
-    res.status(201).json({ state });
-  }));
-
-  app.post('/api/skaldeep/continuous', (req, res) => {
-    const enabled = (req.body as { enabled?: boolean } | undefined)?.enabled === true;
-    const config = loadConfig();
-    config.computer.continuous = enabled;
-    saveConfig(config);
-    runtime.config = loadConfig();
-    runtime.skaldeep.setContinuous(enabled);
-    res.json({ ok: true, enabled, state: runtime.skaldeep.snapshot() });
-  });
-
-  app.post('/api/skaldeep/steer', (req, res) => {
-    const text = String((req.body as { text?: string } | undefined)?.text ?? '').trim();
-    if (!text) throw new HttpError(400, 'Пустое указание.');
-    const handled = runtime.skaldeep.steer(text);
-    res.json({ ok: handled, state: runtime.skaldeep.snapshot() });
-  });
-
-  // Human approval for consequential SkalDeep actions (send / pay / delete / explicit model risk).
-  app.post('/api/skaldeep/approve', (req, res) => {
-    const body = (req.body ?? {}) as { approved?: boolean; remember?: boolean };
-    const handled = runtime.skaldeep.resolveApproval(body.approved !== false, body.remember === true);
-    res.json({ ok: handled, state: runtime.skaldeep.snapshot() });
-  });
-
-  app.post('/api/skaldeep/mode', (req, res) => {
-    const mode = String((req.body as { mode?: string } | undefined)?.mode ?? '');
-    if (!['act', 'dry-run', 'guide'].includes(mode)) throw new HttpError(400, 'Неизвестный режим SkalDeep.');
-    const config = loadConfig();
-    config.computer.mode = mode as AppConfig['computer']['mode'];
-    saveConfig(config);
-    runtime.config = loadConfig();
-    runtime.skaldeep.setMode(config.computer.mode);
-    res.json({ ok: true, mode: config.computer.mode, state: runtime.skaldeep.snapshot() });
-  });
-
-  app.post('/api/skaldeep/pause', (_req, res) => {
-    runtime.skaldeep.pause();
-    res.json({ state: runtime.skaldeep.snapshot() });
-  });
-  app.post('/api/skaldeep/resume', (_req, res) => {
-    runtime.skaldeep.resume();
-    res.json({ state: runtime.skaldeep.snapshot() });
-  });
-  app.post('/api/skaldeep/stop', (_req, res) => {
-    runtime.skaldeep.stop();
-    res.json({ state: runtime.skaldeep.snapshot() });
-  });
-  // Called by the desktop overlay's voice layer while TTS is actually playing. Held only for
-  // the active run; the engine auto-expires the hold after 45 s if the renderer crashes.
-  app.post('/api/skaldeep/audio-hold', (req, res) => {
-    const speaking = (req.body as { speaking?: boolean } | undefined)?.speaking === true;
-    runtime.skaldeep.setInputPaused(speaking);
-    res.json({ ok: true, inputPaused: runtime.skaldeep.snapshot().inputPaused === true });
-  });
-  app.post('/api/skaldeep/reset', asyncRoute(async (_req, res) => {
-    await runtime.skaldeep.reset();
-    res.json({ state: runtime.skaldeep.snapshot() });
-  }));
-  // Read-only diagnostics: recent audit events of the current run (no screenshots or secrets).
-  app.get('/api/skaldeep/audit', (req, res) => {
-    const limit = Math.min(300, Math.max(1, Number(req.query.limit) || 100));
-    res.json({ runId: runtime.skaldeep.snapshot().id, entries: runtime.skaldeep.recentAudit(limit) });
-  });
 
   // -------------------------------------------------------------------------
   // Doctor

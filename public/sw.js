@@ -1,5 +1,5 @@
 /* CodesSkal offline app shell. API and streaming endpoints stay network-only. */
-const CACHE = 'codeskal-shell-v2';
+const CACHE = 'codeskal-shell-v3';
 const CORE = ['/index.html', '/favicon.svg', '/manifest.webmanifest', '/fonts/manrope-cyrillic-wght-normal.woff2', '/fonts/manrope-latin-wght-normal.woff2', '/fonts/jetbrains-mono-cyrillic-wght-normal.woff2', '/fonts/jetbrains-mono-latin-wght-normal.woff2'];
 
 self.addEventListener('install', (event) => {

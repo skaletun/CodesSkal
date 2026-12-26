@@ -80,7 +80,6 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     port: actualPort,
     host,
     async close() {
-      runtime.skaldeep.stop();
       detachPty();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());

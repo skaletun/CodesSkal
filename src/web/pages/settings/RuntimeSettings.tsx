@@ -5,28 +5,18 @@ import { useI18n } from '../../lib/i18n';
 import { getJson, putJson, type Capabilities, type ConfigResponse } from '../../lib/api';
 import { Segmented, SettingRow } from './controls';
 
-export function SkalDeepSettings() {
+export function ComputerUseSettings() {
   const { t, locale } = useI18n();
   const config = useAppStore((s) => s.config);
-  const capabilities = useAppStore((s) => s.capabilities);
   const session = useAppStore((s) => s.session);
   const workspaces = useAppStore((s) => s.workspaces);
   const applyConfig = useAppStore((s) => s.applyConfig);
   const toast = useAppStore((s) => s.toast);
   const cwd = session?.cwd || workspaces?.current || '';
-  const profile = config?.profiles[config?.provider || ''];
-  const state = capabilities?.profiles.find((p) => p.id === config?.provider);
   const [form, setForm] = useState({
-    maxSteps: config?.computer.maxSteps ?? 30,
     mouseSpeed: config?.computer.mouseSpeed ?? 'normal',
     stepDelayMs: config?.computer.stepDelayMs ?? 180,
-    instructions: config?.computer.instructions || '',
-    voiceAutoSpeak: config?.computer.voiceAutoSpeak ?? true,
-    continuous: config?.computer.continuous ?? false,
-    continuousFps: config?.computer.continuousFps ?? 4,
     mode: config?.computer.mode ?? 'act',
-    approvalMode: config?.computer.approvalMode ?? 'risky',
-    verifyFinish: config?.computer.verifyFinish !== false,
   });
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -36,16 +26,9 @@ export function SkalDeepSettings() {
   useEffect(() => {
     if (!config || dirty) return;
     setForm({
-      maxSteps: config.computer.maxSteps,
       mouseSpeed: config.computer.mouseSpeed,
       stepDelayMs: config.computer.stepDelayMs,
-      instructions: config.computer.instructions || '',
-      voiceAutoSpeak: config.computer.voiceAutoSpeak,
-      continuous: config.computer.continuous ?? false,
-      continuousFps: config.computer.continuousFps ?? 4,
       mode: config.computer.mode ?? 'act',
-      approvalMode: config.computer.approvalMode ?? 'risky',
-      verifyFinish: config.computer.verifyFinish !== false,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config]);
@@ -57,21 +40,14 @@ export function SkalDeepSettings() {
     try {
       const res = await putJson<ConfigResponse>('/api/config', {
         computer: {
-          maxSteps: Math.min(80, Math.max(1, Math.trunc(Number(form.maxSteps) || 30))),
           mouseSpeed: form.mouseSpeed,
           stepDelayMs: Math.min(5000, Math.max(0, Math.trunc(Number(form.stepDelayMs) || 0))),
-          instructions: form.instructions,
-          voiceAutoSpeak: form.voiceAutoSpeak,
-          continuous: form.continuous,
-          continuousFps: Math.min(10, Math.max(1, Math.round(Number(form.continuousFps) || 4))),
           mode: form.mode,
-          approvalMode: form.approvalMode,
-          verifyFinish: form.verifyFinish,
         },
       });
       applyConfig(res.config, res.capabilities);
       setDirty(false);
-      toast(t('settings.skaldeep.saved'), 'success');
+      toast(t('settings.computer.saved'), 'success');
     } catch (error) {
       toast((error as Error).message, 'error');
     } finally {
@@ -85,12 +61,12 @@ export function SkalDeepSettings() {
     try {
       const res = await getJson<{ computer: { ok: boolean; screen?: { width: number; height: number }; captureBytes?: number; error?: string } }>(`/api/doctor?cwd=${encodeURIComponent(cwd)}`);
       if (res.computer.ok) {
-        setTestResult({ ok: true, message: t('settings.skaldeep.testOk', { width: res.computer.screen?.width ?? '—', height: res.computer.screen?.height ?? '—', kb: Math.round((res.computer.captureBytes ?? 0) / 1024) }) });
+        setTestResult({ ok: true, message: t('settings.computer.testOk', { width: res.computer.screen?.width ?? '—', height: res.computer.screen?.height ?? '—', kb: Math.round((res.computer.captureBytes ?? 0) / 1024) }) });
       } else {
-        setTestResult({ ok: false, message: t('settings.skaldeep.testFail', { error: res.computer.error || 'unknown' }) });
+        setTestResult({ ok: false, message: t('settings.computer.testFail', { error: res.computer.error || 'unknown' }) });
       }
     } catch (error) {
-      setTestResult({ ok: false, message: t('settings.skaldeep.testFail', { error: (error as Error).message }) });
+      setTestResult({ ok: false, message: t('settings.computer.testFail', { error: (error as Error).message }) });
     } finally {
       setTesting(false);
     }
@@ -101,32 +77,28 @@ export function SkalDeepSettings() {
       <section className="settings-section">
         <div className="settings-section-head">
           <div>
-            <h2>{t('settings.skaldeep.title')}</h2>
-            <p>{t('settings.skaldeep.desc')}</p>
+            <h2>{t('settings.computer.title')}</h2>
+            <p>{t('settings.computer.desc')}</p>
           </div>
           <span className="settings-section-icon"><Monitor size={20} /></span>
         </div>
         <div className="settings-section-body">
-          <div className={`vision-note ${state?.ready === false ? 'is-warn' : ''}`}>
-            <Eye size={16} />
-            <span>{t('settings.skaldeep.visionNote', { model: profile?.visionModel || profile?.model || '—', profile: profile?.name || '—' })}</span>
-          </div>
-          <div className="form-section-title">{t('settings.skaldeep.screenTitle')}</div>
-          <SettingRow title={t('settings.skaldeep.mouseSpeed')} desc={t('settings.skaldeep.permissionsNote')}>
+          <div className="form-section-title">{t('settings.computer.screenTitle')}</div>
+          <SettingRow title={t('settings.computer.mouseSpeed')} desc={t('settings.computer.permissionsNote')}>
             <Segmented
               value={form.mouseSpeed}
               options={[
-                { value: 'slow', label: t('settings.skaldeep.mouseSlow') },
-                { value: 'normal', label: t('settings.skaldeep.mouseNormal') },
-                { value: 'fast', label: t('settings.skaldeep.mouseFast') },
+                { value: 'slow', label: t('settings.computer.mouseSlow') },
+                { value: 'normal', label: t('settings.computer.mouseNormal') },
+                { value: 'fast', label: t('settings.computer.mouseFast') },
               ]}
               onChange={(mouseSpeed) => update('mouseSpeed', mouseSpeed)}
-              ariaLabel={t('settings.skaldeep.mouseSpeed')}
+              ariaLabel={t('settings.computer.mouseSpeed')}
             />
           </SettingRow>
-          <SettingRow title={t('settings.skaldeep.test')} desc={testResult?.message || (locale === 'en' ? 'Captures a single screenshot and checks the automation backend. No mouse or keyboard input is sent.' : 'Делает один скриншот и проверяет драйвер управления. Мышь и клавиатура не затрагиваются.')}>
+          <SettingRow title={t('settings.computer.test')} desc={testResult?.message || (locale === 'en' ? 'Captures a single screenshot and checks the automation backend. No mouse or keyboard input is sent.' : 'Делает один скриншот и проверяет драйвер управления. Мышь и клавиатура не затрагиваются.')}>
             <button type="button" className="btn btn-secondary btn-sm" disabled={testing} onClick={() => void test()}>
-              {testing ? <Loader2 size={14} className="spin" /> : <Monitor size={14} />} {testing ? t('settings.skaldeep.testing') : t('settings.skaldeep.test')}
+              {testing ? <Loader2 size={14} className="spin" /> : <Monitor size={14} />} {testing ? t('settings.computer.testing') : t('settings.computer.test')}
             </button>
           </SettingRow>
           {testResult && (
@@ -135,8 +107,8 @@ export function SkalDeepSettings() {
             </div>
           )}
           <div className="form-section-rule" />
-          <div className="form-section-title">{t('settings.skaldeep.behaviorTitle')}</div>
-          <SettingRow title={t('settings.skaldeep.defaultMode')} desc={t('settings.skaldeep.defaultModeHint')}>
+          <div className="form-section-title">{t('settings.computer.behaviorTitle')}</div>
+          <SettingRow title={t('settings.computer.defaultMode')} desc={t('settings.computer.defaultModeHint')}>
             <Segmented
               value={form.mode}
               options={[
@@ -145,54 +117,16 @@ export function SkalDeepSettings() {
                 { value: 'guide', label: locale === 'en' ? 'Guide' : 'Подсказка' },
               ]}
               onChange={(mode) => update('mode', mode)}
-              ariaLabel={t('settings.skaldeep.defaultMode')}
+              ariaLabel={t('settings.computer.defaultMode')}
             />
           </SettingRow>
-          <SettingRow title={t('settings.skaldeep.approvalMode')} desc={t('settings.skaldeep.approvalModeHint')}>
-            <Segmented
-              value={form.approvalMode}
-              options={[
-                { value: 'risky', label: locale === 'en' ? 'Risky only' : 'Опасные' },
-                { value: 'all', label: locale === 'en' ? 'Every step' : 'Каждый шаг' },
-                { value: 'off', label: locale === 'en' ? 'Automatic' : 'Автоматически' },
-              ]}
-              onChange={(approvalMode) => update('approvalMode', approvalMode)}
-              ariaLabel={t('settings.skaldeep.approvalMode')}
-            />
+          <SettingRow title={t('settings.computer.stepDelay')} desc={t('settings.computer.stepDelayHint')}>
+            <input type="number" className="input input-number" min={0} max={5000} step={20} value={form.stepDelayMs} onChange={(e) => update('stepDelayMs', Number(e.target.value))} aria-label={t('settings.computer.stepDelay')} />
           </SettingRow>
-          <SettingRow title={t('settings.skaldeep.verifyFinish')} desc={t('settings.skaldeep.verifyFinishHint')}>
-            <button type="button" role="switch" aria-checked={form.verifyFinish} aria-label={t('settings.skaldeep.verifyFinish')} className={`toggle ${form.verifyFinish ? 'is-on' : ''}`} onClick={() => update('verifyFinish', !form.verifyFinish)}>
-              <span className="toggle-knob" />
-            </button>
-          </SettingRow>
-          <SettingRow title={t('settings.skaldeep.continuous')} desc={t('settings.skaldeep.continuousHint')}>
-            <button type="button" role="switch" aria-checked={form.continuous} aria-label={t('settings.skaldeep.continuous')} className={`toggle ${form.continuous ? 'is-on' : ''}`} onClick={() => update('continuous', !form.continuous)}>
-              <span className="toggle-knob" />
-            </button>
-          </SettingRow>
-          <SettingRow title={t('settings.skaldeep.continuousFps')} desc={t('settings.skaldeep.continuousFpsHint')}>
-            <input type="number" className="input input-number" min={1} max={10} step={1} value={form.continuousFps} disabled={!form.continuous} onChange={(e) => update('continuousFps', Number(e.target.value))} aria-label={t('settings.skaldeep.continuousFps')} />
-          </SettingRow>
-          <SettingRow title={t('settings.skaldeep.maxSteps')} desc={t('settings.skaldeep.maxStepsHint')}>
-            <input type="number" className="input input-number" min={1} max={80} value={form.maxSteps} onChange={(e) => update('maxSteps', Number(e.target.value))} aria-label={t('settings.skaldeep.maxSteps')} />
-          </SettingRow>
-          <SettingRow title={t('settings.skaldeep.stepDelay')} desc={t('settings.skaldeep.stepDelayHint')}>
-            <input type="number" className="input input-number" min={0} max={5000} step={20} value={form.stepDelayMs} onChange={(e) => update('stepDelayMs', Number(e.target.value))} aria-label={t('settings.skaldeep.stepDelay')} />
-          </SettingRow>
-          <SettingRow title={t('settings.skaldeep.autoSpeak')} desc={t('settings.skaldeep.autoSpeakHint')}>
-            <button type="button" role="switch" aria-checked={form.voiceAutoSpeak} aria-label={t('settings.skaldeep.autoSpeak')} className={`toggle ${form.voiceAutoSpeak ? 'is-on' : ''}`} onClick={() => update('voiceAutoSpeak', !form.voiceAutoSpeak)}>
-              <span className="toggle-knob" />
-            </button>
-          </SettingRow>
-          <div className="form-field settings-top-gap">
-            <label className="field-label" htmlFor="deep-instructions">{t('settings.skaldeep.instructions')}</label>
-            <textarea id="deep-instructions" className="input textarea-large" rows={4} value={form.instructions} onChange={(e) => update('instructions', e.target.value)} placeholder={t('settings.skaldeep.instructionsHint')} />
-            <span className="field-help">{t('settings.skaldeep.instructionsHint')}</span>
-          </div>
           <div className="settings-inline-save">
             <span className={`settings-dirty-hint ${dirty ? 'is-dirty' : ''}`}>{dirty ? (locale === 'en' ? 'Unsaved changes' : 'Есть несохранённые изменения') : t('common.saved')}</span>
             <button type="button" className="btn btn-primary" disabled={saving || !dirty} onClick={() => void save()}>
-              <Save size={15} /> {saving ? t('common.saving') : t('settings.skaldeep.save')}
+              <Save size={15} /> {saving ? t('common.saving') : t('settings.computer.save')}
             </button>
           </div>
         </div>

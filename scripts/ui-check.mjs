@@ -1,19 +1,18 @@
 #!/usr/bin/env node
 // End-to-end UI verification with a real CodesSkal server, built web app, mock LLM
-// (OpenAI-compatible HTTP) and a simulated desktop for SkalDeep. Saves screenshots to docs/screenshots.
+// (OpenAI-compatible HTTP). Saves screenshots to docs/screenshots.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
-import sharp from 'sharp';
 import * as tar from 'tar';
 import { MarketplaceService, startServer } from '../dist/server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
-const shotsDir = path.join(repoRoot, 'docs', 'screenshots');
+const shotsDir = process.env.CODESKAL_SCREENSHOTS_DIR || path.join(repoRoot, 'docs', 'screenshots');
 fs.mkdirSync(shotsDir, { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codeskal-ui-'));
 const home = path.join(tmp, 'home');
@@ -32,86 +31,7 @@ git(['init']);
 git(['config', 'user.email', 'demo@codeskal.local']);
 git(['config', 'user.name', 'CodesSkal Demo']);
 git(['add', '-A']);
-git(['commit', '-m', 'Aurora Notes 0.9.1-latest.1']);
-
-function mockDesktopSvg() {
-  const width = 1280;
-  const height = 720;
-  const notes = [
-    ['Сегодня', 'Собрать заметки по релизу 0.9.1-latest.1'],
-    ['Идеи', 'Добавить экспорт в Markdown'],
-    ['Покупки', 'Хлеб, кофе, зелёный чай'],
-    ['Встреча', 'Обсудить парсер аргументов'],
-  ];
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1c3b34"/><stop offset="0.55" stop-color="#305b4c"/><stop offset="1" stop-color="#15232b"/></linearGradient>
-    <linearGradient id="win" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b211b"/><stop offset="1" stop-color="#121712"/></linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity="0.38"/></filter>
-  </defs>
-  <rect width="${width}" height="${height}" fill="url(#sky)"/>
-  <circle cx="1080" cy="110" r="190" fill="#c8f060" opacity="0.08"/>
-  <circle cx="1080" cy="110" r="140" fill="#c8f060" opacity="0.09"/>
-  <rect x="0" y="0" width="${width}" height="36" fill="#0b0f0c" opacity="0.9"/>
-  <text x="20" y="24" fill="#d7ddcf" font-family="Segoe UI, sans-serif" font-size="13">Рабочий стол</text>
-  <text x="1070" y="24" fill="#c8f060" font-family="Consolas, monospace" font-size="12">SkalDeep demo · 14:32</text>
-  <g filter="url(#shadow)">
-    <rect x="168" y="76" width="944" height="560" rx="14" fill="url(#win)" stroke="#beccb3" stroke-opacity="0.16"/>
-    <rect x="168" y="76" width="944" height="42" rx="14" fill="#222a21"/>
-    <circle cx="192" cy="97" r="6" fill="#ff8263"/><circle cx="212" cy="97" r="6" fill="#f2b84b"/><circle cx="232" cy="97" r="6" fill="#79d99b"/>
-    <text x="256" y="102" fill="#bfc7b6" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Aurora Notes</text>
-    <rect x="190" y="118" width="212" height="498" rx="8" fill="#121711" stroke="#beccb3" stroke-opacity="0.08"/>
-    <text x="208" y="148" fill="#8b9784" font-family="Consolas, monospace" font-size="11" letter-spacing="1.4">ЗАМЕТКИ</text>
-    <rect x="200" y="160" width="192" height="36" rx="7" fill="#c8f060"/>
-    <text x="260" y="184" fill="#111609" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">+ Новая заметка</text>
-    ${notes.map(([title, body], i) => `<g><rect x="200" y="${222 + i * 82}" width="192" height="70" rx="7" fill="${i === 0 ? '#232d20' : '#181e17'}" stroke="${i === 0 ? '#c8f060' : '#b9c7ae'}" stroke-opacity="${i === 0 ? '0.35' : '0.08'}"/>
-      <text x="213" y="${246 + i * 82}" fill="#edf0e5" font-family="Segoe UI, sans-serif" font-size="14" font-weight="650">${title}</text>
-      <text x="213" y="${267 + i * 82}" fill="#9ba793" font-family="Segoe UI, sans-serif" font-size="12">${body}</text></g>`).join('')}
-    <rect x="426" y="118" width="662" height="498" rx="8" fill="#10150f" stroke="#beccb3" stroke-opacity="0.08"/>
-    <text x="458" y="164" fill="#f1f2e8" font-family="Georgia, serif" font-size="32" font-style="italic">Заметки дня</text>
-    <text x="458" y="190" fill="#899681" font-family="Consolas, monospace" font-size="11">4 заметки · обновлено только что</text>
-    <rect x="458" y="214" width="598" height="1" fill="#beccb3" opacity="0.11"/>
-    <rect x="458" y="238" width="598" height="106" rx="10" fill="#1a2219" stroke="#c8f060" stroke-opacity="0.22"/>
-    <text x="478" y="270" fill="#c8f060" font-family="Consolas, monospace" font-size="11" letter-spacing="1">СЕГОДНЯ</text>
-    <text x="478" y="300" fill="#f1f2e8" font-family="Segoe UI, sans-serif" font-size="20" font-weight="650">Собрать заметки по релизу 0.9.1-latest.1</text>
-    <text x="478" y="324" fill="#a8b3a0" font-family="Segoe UI, sans-serif" font-size="14">Проверить README, changelog и подготовить черновик.</text>
-    <rect x="458" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
-    <text x="476" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ИДЕИ</text>
-    <text x="476" y="418" fill="#e7ebe0" font-family="Segoe UI, sans-serif" font-size="16" font-weight="600">Добавить экспорт в Markdown</text>
-    <text x="476" y="441" fill="#8f9c87" font-family="Segoe UI, sans-serif" font-size="13">Позже: шаблоны и теги</text>
-    <rect x="766" y="360" width="290" height="100" rx="10" fill="#171d16" stroke="#beccb3" stroke-opacity="0.08"/>
-    <text x="784" y="390" fill="#8f9c87" font-family="Consolas, monospace" font-size="10" letter-spacing="1">ВСТРЕЧА</text>
-    <text x="784" y="418" fill="#e7ebe0" font-family="Segoe UI, sans-serif" font-size="16" font-weight="600">Обсудить парсер аргументов</text>
-    <text x="784" y="441" fill="#8f9c87" font-family="Segoe UI, sans-serif" font-size="13">Четверг, 11:00</text>
-    <rect x="458" y="480" width="598" height="110" rx="10" fill="#151b14" stroke="#beccb3" stroke-opacity="0.08"/>
-    <text x="478" y="506" fill="#c8f060" font-family="Consolas, monospace" font-size="11">SkalDeep</text>
-    <text x="478" y="532" fill="#d3dacb" font-family="Segoe UI, sans-serif" font-size="15">Вижу экран и готов помочь с заметками.</text>
-    <text x="478" y="556" fill="#899681" font-family="Consolas, monospace" font-size="11">курсор → кнопка «Новая заметка»</text>
-  </g>
-  <g>
-    <rect x="0" y="660" width="${width}" height="60" fill="#0a0e0b" opacity="0.94"/>
-    <rect x="470" y="676" width="340" height="32" rx="16" fill="#1a2119" stroke="#beccb3" stroke-opacity="0.13"/>
-    <circle cx="494" cy="692" r="6" fill="#c8f060"/><rect x="516" y="684" width="52" height="16" rx="4" fill="#2a3426"/>
-    <rect x="584" y="676" width="46" height="32" rx="4" fill="#c8f060" opacity="0.16"/>
-    <text x="604" y="698" fill="#c8f060" font-family="Consolas, monospace" font-size="13">Aurora</text>
-    <text x="1050" y="698" fill="#b7c1ae" font-family="Consolas, monospace" font-size="12">14:32</text>
-  </g>
-  </svg>`;
-}
-const desktopBase64 = (await sharp(Buffer.from(mockDesktopSvg())).jpeg({ quality: 82 }).toBuffer()).toString('base64');
-const desktopDataUrl = `data:image/jpeg;base64,${desktopBase64}`;
-const fakeComputer = {
-  configure() {},
-  async screenInfo() { return { width: 1280, height: 720 }; },
-  async capture() {
-    await new Promise((resolve) => setTimeout(resolve, 70));
-    const jpeg = Buffer.from(desktopBase64, 'base64');
-    return { dataUrl: desktopDataUrl, base64: desktopBase64, jpeg, screenWidth: 1280, screenHeight: 720, width: 1280, height: 720, capturedAt: new Date().toISOString() };
-  },
-  async execute(action) {
-    await new Promise((resolve) => setTimeout(resolve, action.type === 'wait' ? 160 : 360));
-  },
-};
+git(['commit', '-m', 'Aurora Notes 0.9.0']);
 
 // 1. Mock OpenAI-compatible provider over real HTTP.
 const mock = spawn(process.execPath, [path.join(repoRoot, 'scripts', 'mock-provider.mjs'), '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -193,7 +113,7 @@ async function createMarketplaceFixture() {
       _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true, updatedAt: '2026-01-03T10:00:00Z' } },
     },
     {
-      server: { name: 'io.demo/sqlite-mcp', title: 'Demo SQLite', description: 'Query local SQLite databases and inspect schemas safely.', version: '0.9.1-latest.1', packages: [{ registryType: 'pypi', identifier: 'demo-sqlite-mcp', version: '0.9.1-latest.1', runtimeHint: 'uvx', transport: { type: 'stdio' }, environmentVariables: [{ name: 'DB_PATH', description: 'Path to the database file', default: './data.db' }] }] },
+      server: { name: 'io.demo/sqlite-mcp', title: 'Demo SQLite', description: 'Query local SQLite databases and inspect schemas safely.', version: '0.9.0', packages: [{ registryType: 'pypi', identifier: 'demo-sqlite-mcp', version: '0.9.0', runtimeHint: 'uvx', transport: { type: 'stdio' }, environmentVariables: [{ name: 'DB_PATH', description: 'Path to the database file', default: './data.db' }] }] },
       _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
     },
     {
@@ -304,7 +224,7 @@ const updateFetchImpl = async (input) => {
   }
   return new Response(JSON.stringify({ error: `no update fixture for ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
 };
-const running = await startServer({ port: 0, host: '127.0.0.1', serveWeb: true, quiet: true, runtimeOptions: { computer: fakeComputer, marketplace, updateFetchImpl } });
+const running = await startServer({ port: 0, host: '127.0.0.1', serveWeb: true, quiet: true, runtimeOptions: { marketplace, updateFetchImpl } });
 const base = running.url;
 const api = async (pathname, method = 'GET', body) => {
   const res = await fetch(`${base}${pathname}`, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
@@ -315,7 +235,7 @@ const api = async (pathname, method = 'GET', body) => {
 await api('/api/config', 'PUT', {
   profiles: { deepseek: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'mock-key', model: 'mock-coder', models: ['mock-coder', 'mock-coder-pro'], builtin: true } },
   agent: { defaultMode: 'agent', maxSteps: 24 },
-  computer: { stepDelayMs: 40, voiceAutoSpeak: false, mouseSpeed: 'normal' },
+  computer: { stepDelayMs: 40, mouseSpeed: 'normal' },
   ui: { locale: 'ru' },
 });
 
@@ -447,12 +367,26 @@ try {
   // Command palette.
   await page.keyboard.press('Control+k');
   await page.waitForSelector('.palette-card');
-  await page.locator('.palette-input').fill('SkalDeep');
+  await page.locator('.palette-input').fill('Маркетплейс');
   await page.waitForTimeout(160);
   await shot('06-palette');
-  check('command palette finds SkalDeep', (await page.locator('.palette-list').innerText()).includes('SkalDeep'));
+  check('command palette finds Marketplace', (await page.locator('.palette-list').innerText()).includes('Маркетплейс'));
   await page.keyboard.press('Escape');
   await page.waitForSelector('.palette-card', { state: 'detached' });
+
+  check('removed studio is absent from the sidebar', (await page.getByRole('button', { name: 'SkalDeep', exact: true }).count()) === 0);
+  await page.goto(`${base}/skaldeep`);
+  await page.waitForURL(`${base}/`);
+  check('old studio link returns to chat', await page.locator('.composer').isVisible());
+
+  await page.goto(`${base}/settings/computer`);
+  await page.getByRole('heading', { name: /ComputerUse/ }).waitFor();
+  await page.getByRole('button', { name: 'Превью', exact: true }).click();
+  const computerConfigSaved = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/config' && response.request().method() === 'PUT');
+  await page.locator('.settings-inline-save button').click();
+  const computerConfig = await (await computerConfigSaved).json();
+  check('ComputerUse preferences save from settings', computerConfig.config?.computer?.mode === 'dry-run');
 
   // Settings: appearance, paper theme, providers, data.
   await page.goto(`${base}/settings`, { waitUntil: 'networkidle' });
@@ -570,7 +504,7 @@ try {
   await page.locator('.updates-channel', { hasText: 'Global' }).click();
   await page.waitForSelector('.updates-uptodate', { timeout: 10000 });
 
-  // English locale switch then back to Russian for SkalDeep.
+  // English locale switch then back to Russian.
   await page.locator('.settings-nav-item', { hasText: 'Система и данные' }).click();
   await page.waitForSelector('.data-language');
   await page.locator('.data-language .segment', { hasText: 'EN' }).click();
@@ -579,155 +513,11 @@ try {
   await shot('12-settings-english');
   await page.locator('.data-language .segment', { hasText: 'RU' }).click();
   await page.waitForTimeout(250);
-  // Return to the paper-first default so SkalDeep and Marketplace shots show the primary art direction.
+  // Return to the paper-first default so Marketplace screenshots show the primary art direction.
   await page.locator('.settings-nav-item', { hasText: 'Внешний вид' }).click();
   await page.waitForSelector('.theme-grid');
   await page.locator('.theme-card', { hasText: 'Бумага' }).click();
   await page.waitForTimeout(500);
-
-  // SkalDeep cockpit with simulated desktop.
-  await page.goto(base, { waitUntil: 'networkidle' });
-  await page.waitForSelector('.empty-hero');
-  await page.locator('.sidebar-link', { hasText: 'SkalDeep' }).click();
-  await page.waitForSelector('.deep-page');
-  await page.waitForTimeout(300);
-  await shot('13-skaldeep-idle');
-  check('SkalDeep exposes Act, Dry-run and Guide modes', (await page.locator('.deep-mode-btn').count()) === 3 && (await page.locator('.deep-mode-btn.is-active').innerText()).includes('Действие'));
-
-  // Dry run: plans the exact same steps but posts no mouse or keyboard input.
-  await page.locator('.deep-mode-btn', { hasText: 'Превью' }).click();
-  await page.waitForFunction(() => document.querySelector('.deep-mode-btn.is-active')?.textContent?.includes('Превью'), null, { timeout: 5000 });
-  await page.locator('#deep-goal').fill('Открой окно новой заметки в Aurora Notes');
-  await page.locator('.deep-start').click();
-  await page.waitForSelector('.deep-done-note', { timeout: 20000 });
-  await page.waitForTimeout(200);
-  const dryState = await api('/api/skaldeep/state');
-  check('dry-run mode completes a plan without real input', dryState.state.mode === 'dry-run' && dryState.state.status === 'done' && dryState.state.steps.length === 3 && (await page.locator('.deep-mode-chip').innerText()).includes('Только предпросмотр'), `mode=${dryState.state.mode} steps=${dryState.state.steps.length}`);
-  await shot('13b-skaldeep-dryrun');
-  await page.locator('.deep-reset-btn').click();
-  await page.waitForSelector('.deep-live-tag.status-idle', { timeout: 5000 });
-
-  // Safety gate: typing + Enter is classified as a potential send; approval is required before any input is posted.
-  await page.locator('.deep-mode-btn', { hasText: 'Действие' }).click();
-  await page.waitForFunction(() => document.querySelector('.deep-mode-btn.is-active')?.textContent?.includes('Действие'), null, { timeout: 5000 });
-  await page.locator('#deep-goal').fill('Отправь сообщение «Готово»');
-  await page.locator('.deep-start').click();
-  await page.waitForSelector('.deep-approval-card', { timeout: 10000 });
-  const approvalText = await page.locator('.deep-approval-card').innerText();
-  check('risky send asks for confirmation with a readable action preview', approvalText.includes('Нужно ваше подтверждение') && approvalText.includes('Важное действие') && approvalText.includes('Отправка сообщения') && approvalText.includes('ENTER') && approvalText.includes('Разрешить') && approvalText.includes('Отклонить'));
-  check('SkalDeep is visibly waiting for approval', (await page.locator('.deep-live-tag').innerText()).includes('Ждёт подтверждения'));
-  await page.waitForTimeout(180);
-  await shot('13c-skaldeep-approval');
-  await page.locator('.deep-approval-card .btn-primary').click();
-  await page.waitForSelector('.deep-done-note', { timeout: 15000 });
-  const approvedState = await api('/api/skaldeep/state');
-  check('approved action runs and verifier confirms completion', approvedState.state.status === 'done' && approvedState.state.pendingApproval === undefined && approvedState.state.verification?.status === 'verified' && (await page.locator('.deep-page').innerText()).includes('Сообщение отправлено.'), `verification=${approvedState.state.verification?.status}`);
-  await page.locator('.deep-reset-btn').click();
-  await page.waitForSelector('.deep-live-tag.status-idle', { timeout: 5000 });
-
-  const continuousToggle = page.locator('.deep-continuous-toggle');
-  if ((await continuousToggle.getAttribute('aria-pressed')) !== 'true') {
-    await continuousToggle.click();
-    await page.waitForFunction(() => document.querySelector('.deep-continuous-toggle')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
-  }
-  await page.locator('#deep-goal').fill('Открой окно новой заметки в Aurora Notes');
-  await page.locator('.deep-start').click();
-  await page.waitForSelector('.deep-action-chip', { timeout: 12000 });
-  await page.waitForTimeout(190);
-  await shot('14-skaldeep-running');
-  await page.waitForSelector('.deep-done-note', { timeout: 20000 });
-  await page.waitForTimeout(260);
-  await shot('15-skaldeep-done');
-  await page.waitForSelector('.deep-watch-banner', { timeout: 5000 });
-  const deepText = await page.locator('.deep-page').innerText();
-  check('SkalDeep finishes with a summary', deepText.includes('Открыто окно создания заметки'));
-  check('SkalDeep shows timeline steps', (await page.locator('.deep-step').count()) === 3, `steps=${await page.locator('.deep-step').count()}`);
-  check('continuous SkalDeep stays in watch mode after finish', deepText.toLowerCase().includes('наблюдает') && (await page.locator('.deep-watch-banner').count()) === 1 && (await page.locator('.deep-continuous-toggle').getAttribute('aria-pressed')) === 'true');
-  // New objective in watch mode starts a fresh phase in the same session.
-  await page.locator('.deep-steer-input').fill('Теперь открой настройки');
-  await page.locator('.deep-steer-input').press('Enter');
-  await page.waitForFunction(() => document.querySelectorAll('.deep-step').length >= 6 && !!document.querySelector('.deep-watch-banner'), null, { timeout: 20000 });
-  await page.waitForTimeout(250);
-  check('new objective continues the continuous session', (await page.locator('.deep-step').count()) === 6, `steps=${await page.locator('.deep-step').count()}`);
-  await shot('15b-skaldeep-watch');
-  await page.locator('.deep-reset-btn').click();
-  await page.waitForSelector('.deep-live-tag.status-stopped', { timeout: 5000 });
-  check('Stop ends continuous SkalDeep', (await page.locator('.deep-live-tag.status-stopped').count()) === 1);
-
-  // Interactive overlay served by the real backend: voice runtime, HUD controls, idle wake pill and voice-driven approval.
-  {
-    const overlay = await context.newPage();
-    const overlayErrors = [];
-    overlay.on('pageerror', (e) => overlayErrors.push(String(e)));
-    await overlay.goto(base + '/overlay.html', { waitUntil: 'domcontentloaded' });
-    await overlay.waitForFunction(() => typeof window.SkalDeepVoice === 'function' && typeof window.SkalDeepSpeech === 'function' && document.querySelectorAll('#hud button').length >= 7, null, { timeout: 8000 });
-    // The browser preview has no Electron preload; in the desktop app the same calls go through codeskalDesktop IPC.
-    await overlay.evaluate(() => { if (!window.codeskalDesktop) window.__overlayInteractivity = []; window.codeskalDesktop = { isDesktop: false, setOverlayInteractive: (v) => { (window.__overlayInteractivity = window.__overlayInteractivity || []).push(v); } }; });
-    check('overlay exposes voice runtime, HUD controls and interactive bridge', overlayErrors.length === 0 && (await overlay.locator('#hud .hud-controls button').count()) >= 4 && (await overlay.locator('#approvalRow button').count()) === 3);
-    const iconBox = await overlay.evaluate(() => {
-      document.body.classList.add('is-active');
-      const el = document.querySelector('#micBtn svg'); el.style.width = ''; el.style.height = '';
-      const r = el.getBoundingClientRect();
-      return { width: r.width, height: r.height };
-    });
-    check('HUD icons keep their 16px size (no global SVG stretching bug)', iconBox.width >= 14 && iconBox.width <= 20 && iconBox.height >= 14 && iconBox.height <= 20, JSON.stringify(iconBox));
-    await overlay.evaluate(() => { document.body.classList.remove('is-active'); document.body.classList.add('is-lit', 'is-wake'); document.getElementById('wake').style.display = 'inline-flex'; });
-    await overlay.evaluate(() => { document.body.classList.remove('is-active'); });
-    const wakeBox = await overlay.locator('#wake').boundingBox();
-    check('idle overlay pill is a real command bar with text input and mic toggle', !!wakeBox && wakeBox.width > 400 && wakeBox.height >= 40 && (await overlay.locator('#wakeInput').isVisible()) && (await overlay.locator('#wakeSend').isVisible()) && (await overlay.locator('#wakeMic').isVisible()), JSON.stringify(wakeBox));
-    // Background SSE state pushes the HUD when a task waits for confirmation.
-    await page.locator('.sidebar-link', { hasText: 'SkalDeep' }).click();
-    await page.waitForSelector('.deep-page');
-    await page.locator('.deep-mode-btn', { hasText: 'Действие' }).click();
-    await page.waitForFunction(() => document.querySelector('.deep-mode-btn.is-active')?.textContent?.includes('Действие'), null, { timeout: 5000 });
-    await overlay.evaluate(() => { document.body.classList.add('is-lit', 'is-wake'); document.getElementById('wake').style.display = 'inline-flex'; });
-    const strayAudit = await overlay.evaluate(() => {
-      const allowed = new Set(['svg', 'hud', 'wake']);
-      const extras = [...document.querySelectorAll('#stage > svg:not(#svg)')];
-      const wakeRect = document.getElementById('wake').getBoundingClientRect();
-      const big = [...document.querySelectorAll('#hud svg, #wake svg')].map((el) => ({ id: el.parentElement?.id, r: el.getBoundingClientRect() })).filter((x) => x.r.width > 0 && (x.r.width > 40 || x.r.height > 40 || x.r.left < wakeRect.left - 2 || x.r.right > wakeRect.right + 2 || x.r.top < wakeRect.top - 2 || x.r.bottom > wakeRect.bottom + 2));
-      const alpha = extras.length;
-      allowed.clear();
-      return { extras: alpha, big: big.length, wake: [wakeRect.x | 0, wakeRect.y | 0, wakeRect.width | 0, wakeRect.height | 0], icons: [...document.querySelectorAll('#wake svg')].map((el) => { const r = el.getBoundingClientRect(); return [r.width | 0, r.height | 0]; }) };
-    });
-    check('no stray or oversized SVG escapes the HUD/wake pill (giant white glyph regression)', strayAudit.extras === 0 && strayAudit.big === 0 && strayAudit.icons.every(([w, h]) => w >= 10 && w <= 20 && h >= 10 && h <= 20), JSON.stringify(strayAudit));
-    // The previous reset leaves a stopped state. Switch to a fresh non-continuous run from API for deterministic overlay check.
-    await api('/api/skaldeep/reset', 'POST', {});
-    await api('/api/skaldeep/start', 'POST', { goal: 'Отправь сообщение «Готово»', voice: false, continuous: false });
-    await overlay.waitForFunction(() => document.body.classList.contains('is-active') && document.getElementById('approvalRow')?.classList.contains('is-visible'), null, { timeout: 10000 });
-    check('overlay HUD shows live task, caption and approval buttons from SSE', (await overlay.locator('#hudStatus').innerText()).includes('Ждёт подтверждения') && (await overlay.locator('#hudGoal').innerText()).includes('Отправь сообщение') && (await overlay.locator('#captionText').innerText()).includes('ENTER') && (await overlay.locator('#approveBtn').isVisible()));
-    // Approve directly from the overlay.
-    await overlay.locator('#approveBtn').click();
-    let afterOverlayApprove = { state: { status: 'unknown', verification: undefined } };
-    for (let i = 0; i < 60; i++) {
-      afterOverlayApprove = await api('/api/skaldeep/state');
-      if (['done', 'error', 'stopped'].includes(afterOverlayApprove.state.status)) break;
-      await overlay.waitForTimeout(150);
-    }
-    await overlay.waitForFunction(() => !document.body.classList.contains('is-active'), null, { timeout: 5000 });
-    check('overlay HUD shows completion status after approval', (await overlay.locator('#hudStatus').innerText()).includes('Готово'));
-    check('approving in overlay drives the engine to completion', afterOverlayApprove.state.status === 'done' && afterOverlayApprove.state.verification?.status === 'verified', 'status=' + afterOverlayApprove.state.status);
-    // Pause/resume/stop buttons wired to real endpoints while active.
-    await api('/api/skaldeep/reset', 'POST', {});
-    await api('/api/skaldeep/start', 'POST', { goal: 'Открой окно новой заметки в Aurora Notes', voice: false, continuous: false });
-    await overlay.waitForFunction(() => document.getElementById('hudStatus')?.textContent?.includes('Действует'), null, { timeout: 10000 });
-    await overlay.locator('#pauseBtn').click();
-    await overlay.waitForFunction(() => document.getElementById('hudStatus')?.textContent?.includes('Пауза'), null, { timeout: 5000 });
-    check('overlay pause button pauses the real run', (await api('/api/skaldeep/state')).state.status === 'paused');
-    await overlay.locator('#pauseBtn').click();
-    await overlay.waitForFunction(() => !document.getElementById('hudStatus')?.textContent?.includes('Пауза'), null, { timeout: 5000 });
-    await overlay.locator('#stopBtn').click();
-    await overlay.waitForFunction(() => !document.body.classList.contains('is-active'), null, { timeout: 5000 });
-    check('overlay stop button ends the run', (await api('/api/skaldeep/state')).state.status === 'stopped');
-    // Idle wake pill command bar: typing a goal and pressing Enter starts SkalDeep.
-    await overlay.evaluate(() => { document.getElementById('wakeInput').value = 'Открой окно новой заметки в Aurora Notes'; });
-    await overlay.locator('#wakeInput').press('Enter');
-    await overlay.waitForFunction(() => document.querySelectorAll('.deep-step').length >= 1 || document.getElementById('hudStatus')?.textContent?.includes('Действует'), null, { timeout: 10000 });
-    const wakeStarted = await api('/api/skaldeep/state');
-    check('text command from idle overlay starts a real SkalDeep run', wakeStarted.state.status !== 'idle' && wakeStarted.state.goal.includes('Aurora Notes'), 'status=' + wakeStarted.state.status);
-    await api('/api/skaldeep/stop', 'POST', {});
-    await overlay.close();
-  }
 
   // Marketplace: browse, search, inspect, install and uninstall MCP servers, skills and plugins.
   await page.locator('.sidebar-link', { hasText: 'Маркетплейс' }).click();
@@ -826,6 +616,9 @@ try {
   const cfgAfterUninstall = await api('/api/config');
   check('marketplace uninstall removes MCP server from config', !cfgAfterUninstall.config.mcpServers?.['com-demo-github-mcp']);
   await page.locator('.mkt-drawer-close').click();
+
+  // The marketplace fixture declares dummy MCP servers. Keep later chat turns offline.
+  await api('/api/plugins/mk-official-demo-plugin/toggle', 'POST', { enabled: false, cwd: workspace });
 
   // "@" file mentions: search the real workspace index, attach via keyboard/click, inline into model context.
   await page.locator('.new-session-btn').click();

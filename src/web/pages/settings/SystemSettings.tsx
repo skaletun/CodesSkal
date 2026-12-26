@@ -8,7 +8,6 @@ const SHORTCUTS: Array<{ group: 'general' | 'chat' | 'navigation'; keys: string[
   { group: 'general', keys: ['Ctrl', 'K'], labelKey: 'settings.shortcuts.palette' },
   { group: 'general', keys: ['Ctrl', 'N'], labelKey: 'settings.shortcuts.newSession' },
   { group: 'general', keys: ['Ctrl', ','], labelKey: 'settings.shortcuts.settings' },
-  { group: 'general', keys: ['Ctrl', 'Shift', 'D'], labelKey: 'settings.shortcuts.skaldeep' },
   { group: 'general', keys: ['Ctrl', 'B'], labelKey: 'settings.shortcuts.toggleSidebar' },
   { group: 'general', keys: ['Ctrl', '.'], labelKey: 'settings.shortcuts.togglePanel' },
   { group: 'chat', keys: ['Enter'], labelKey: 'settings.shortcuts.send' },
@@ -16,7 +15,6 @@ const SHORTCUTS: Array<{ group: 'general' | 'chat' | 'navigation'; keys: string[
   { group: 'chat', keys: ['Esc'], labelKey: 'settings.shortcuts.stop' },
   { group: 'chat', keys: ['/', ''], labelKey: 'settings.shortcuts.sessions' },
   { group: 'chat', keys: ['/'], labelKey: 'settings.shortcuts.commandMenu' },
-  { group: 'chat', keys: ['Esc', 'Esc'], labelKey: 'settings.shortcuts.stopDeep' },
   { group: 'chat', keys: ['Ctrl', 'L'], labelKey: 'settings.shortcuts.consoleClear' },
   { group: 'chat', keys: ['↑', '↓'], labelKey: 'settings.shortcuts.consoleHistory' },
 ];
@@ -43,7 +41,7 @@ export function ShortcutsSettings() {
   const { t, locale } = useI18n();
   const groups: Array<{ id: 'general' | 'chat' | 'navigation'; title: string }> = [
     { id: 'general', title: locale === 'en' ? 'Global' : 'Общие' },
-    { id: 'chat', title: locale === 'en' ? 'Chat & SkalDeep' : 'Чат и SkalDeep' },
+    { id: 'chat', title: locale === 'en' ? 'Chat' : 'Чат' },
   ];
   return (
     <div className="settings-stack">
@@ -71,7 +69,7 @@ export function ShortcutsSettings() {
               </div>
             </div>
           ))}
-          <div className="inline-result is-info"><Info size={15} /><span>{locale === 'en' ? 'Some shortcuts can be changed for new sessions: Enter vs Ctrl+Enter to send is available in Appearance; console history and SkalDeep cursor speed live in their own sections.' : 'Часть поведения настраивается: отправка по Enter или Ctrl+Enter — в «Внешнем виде», скорость курсора SkalDeep — в его разделе, история консоли хранится локально.'}</span></div>
+          <div className="inline-result is-info"><Info size={15} /><span>{locale === 'en' ? 'Choose Enter or Ctrl+Enter to send messages in Appearance settings.' : 'Выберите Enter или Ctrl+Enter для отправки сообщений в разделе «Внешний вид».'}</span></div>
         </div>
       </section>
     </div>
@@ -176,7 +174,7 @@ export function DataSettings() {
             <div className="data-fact">
               <span className="data-fact-icon"><Cpu size={16} /></span>
               <div><dt>{t('settings.data.platform')}</dt><dd><code>{capabilities?.platform || '—'} / {capabilities?.arch || '—'} · Node {capabilities?.node || '—'}</code></dd></div>
-              <span className="version-badge">v{capabilities?.version || '0.9.1-latest.1'}</span>
+              <span className="version-badge">v{capabilities?.version || '0.9.2'}</span>
             </div>
           </div>
           <div className="settings-inline-save">
@@ -215,7 +213,7 @@ export function DataSettings() {
               </div>
               <div className={`doctor-row ${doctor.computer.ok ? 'is-ok' : 'is-fail'}`}>
                 {doctor.computer.ok ? <CheckCircle2 size={17} /> : <XCircle size={17} />}
-                <div><strong>{locale === 'en' ? 'SkalDeep screen & input' : 'SkalDeep: экран и ввод'}</strong><span>{doctor.computer.ok ? t('settings.data.computerOk', { width: doctor.computer.screen?.width ?? '—', height: doctor.computer.screen?.height ?? '—' }) : t('settings.data.computerFail', { error: doctor.computer.error || 'unknown' })}</span></div>
+                <div><strong>{locale === 'en' ? 'ComputerUse screen & input' : 'ComputerUse: экран и ввод'}</strong><span>{doctor.computer.ok ? t('settings.data.computerOk', { width: doctor.computer.screen?.width ?? '—', height: doctor.computer.screen?.height ?? '—' }) : t('settings.data.computerFail', { error: doctor.computer.error || 'unknown' })}</span></div>
               </div>
               <div className={`doctor-row ${doctor.git.isRepo ? 'is-ok' : 'is-neutral'}`}>
                 {doctor.git.isRepo ? <CheckCircle2 size={17} /> : <Info size={17} />}

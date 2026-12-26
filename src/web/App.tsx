@@ -9,7 +9,6 @@ import { Toasts } from './components/Toasts';
 import { LogoMark } from './components/Logo';
 import { ChatPage } from './pages/ChatPage';
 
-const SkalDeepPage = lazy(() => import('./pages/SkalDeepPage').then((m) => ({ default: m.SkalDeepPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const MarketplacePage = lazy(() => import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage })));
 
@@ -83,10 +82,6 @@ export default function App() {
       } else if (mod && event.key === '.') {
         event.preventDefault();
         state.updatePrefs({ rightPanelOpen: !state.prefs.rightPanelOpen });
-      } else if (mod && event.shiftKey && key === 'd') {
-        event.preventDefault();
-        state.openPalette(false);
-        navigate('/skaldeep');
       } else if (event.key === 'Escape' && state.commandPaletteOpen) {
         state.openPalette(false);
       }
@@ -96,7 +91,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [navigate]);
 
-  // Desktop shell: global shortcut / tray navigation requests.
+  // Desktop shell: navigation from native notifications.
   useEffect(() => {
     if (!window.codeskalDesktop?.onNavigate) return;
     const unsubscribe = window.codeskalDesktop.onNavigate((route) => {
@@ -140,7 +135,6 @@ export default function App() {
             <Routes>
               <Route path="/" element={<ChatPage />} />
               <Route path="/chat/:id" element={<ChatPage />} />
-              <Route path="/skaldeep" element={<SkalDeepPage />} />
               <Route path="/marketplace" element={<MarketplacePage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/settings/:section" element={<SettingsPage />} />

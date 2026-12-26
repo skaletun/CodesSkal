@@ -155,16 +155,9 @@ export function defaultConfig(): AppConfig {
     },
     },
     computer: {
-      maxSteps: 30,
       mouseSpeed: 'normal',
       stepDelayMs: 180,
-      instructions: '',
-      voiceAutoSpeak: true,
-      continuous: false,
-      continuousFps: 4,
       mode: 'act',
-      approvalMode: 'risky',
-      verifyFinish: true,
     },
     mcpServers: {},
     plugins: { enabled: {} },
@@ -191,6 +184,15 @@ function applyEnvToProfiles(config: AppConfig): AppConfig {
   return { ...config, profiles };
 }
 
+function mergeComputerConfig(defaults: AppConfig['computer'], config?: Partial<AppConfig['computer']>): AppConfig['computer'] {
+  // Older config files also have settings for the removed autonomous desktop mode.
+  return {
+    mouseSpeed: config?.mouseSpeed ?? defaults.mouseSpeed,
+    stepDelayMs: config?.stepDelayMs ?? defaults.stepDelayMs,
+    mode: config?.mode ?? defaults.mode,
+  };
+}
+
 export function loadConfig(): AppConfig {
   ensureHome();
   const defaults = defaultConfig();
@@ -205,7 +207,7 @@ export function loadConfig(): AppConfig {
   for (const [id, p] of Object.entries(stored.profiles ?? {})) {
     mergedProfiles[id] = { ...(defaults.profiles[id] ?? {}), ...p, id };
   }
-  const merged = deepMerge(defaults, { ...stored, profiles: mergedProfiles });
+  const merged = deepMerge(defaults, { ...stored, profiles: mergedProfiles, computer: mergeComputerConfig(defaults.computer, stored.computer) });
   merged.version = 1;
   if (!merged.profiles[merged.provider]) merged.provider = 'deepseek';
   return applyEnvToProfiles(merged);
@@ -214,7 +216,8 @@ export function loadConfig(): AppConfig {
 /** Persist only user-owned data and keep env-derived values if they differ? We store what was passed. */
 export function saveConfig(config: AppConfig): AppConfig {
   ensureHome();
-  const clean: AppConfig = deepMerge(defaultConfig(), config);
+  const defaults = defaultConfig();
+  const clean = deepMerge(defaults, { ...config, computer: mergeComputerConfig(defaults.computer, config.computer) });
   clean.version = 1;
   if (!clean.profiles[clean.provider]) clean.provider = 'deepseek';
   writeFileAtomic(configPath(), `${JSON.stringify(clean, null, 2)}\n`);
@@ -229,7 +232,7 @@ export function loadStoredConfig(): AppConfig {
   for (const [id, p] of Object.entries(stored.profiles ?? {})) {
     mergedProfiles[id] = { ...(defaults.profiles[id] ?? {}), ...p, id };
   }
-  return deepMerge(defaults, { ...stored, profiles: mergedProfiles });
+  return deepMerge(defaults, { ...stored, profiles: mergedProfiles, computer: mergeComputerConfig(defaults.computer, stored.computer) });
 }
 
 export function getActiveProfile(config: AppConfig, id?: string): ProviderProfile {

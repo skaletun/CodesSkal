@@ -91,8 +91,6 @@ html[data-wordmark='sans'] .brand-skal.is-serif { font-family: var(--font-ui); f
 .sidebar-link.is-active { background: var(--surface-2); color: var(--text); }
 .sidebar-link.is-active > svg { color: var(--accent-text); }
 .sidebar-link-text { flex: 1; }
-.sidebar-link-deep .deep-icon { width: 24px; height: 22px; display: grid; place-items: center; border-radius: 5px; background: var(--accent-soft); color: var(--accent-text); margin-left: -4px; }
-.sidebar-link-deep.is-active .deep-icon { background: var(--accent); color: var(--accent-ink); }
 .provider-card { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 9px 9px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); text-align: left; transition: border-color var(--dur-fast), background var(--dur-fast); }
 .provider-card:hover { border-color: var(--border-strong); background: var(--surface-2); }
 .provider-card.is-warning { border-color: color-mix(in srgb, var(--amber) 27%, transparent); }
@@ -163,12 +161,6 @@ html[data-wordmark='sans'] .brand-skal.is-serif { font-family: var(--font-ui); f
 .palette-trigger:hover { background: var(--surface-2); border-color: var(--border); color: var(--text); }
 .palette-trigger-label { display: none; }
 .palette-trigger kbd { font-size: 0.58rem; padding: 3px 5px; color: var(--text-4); background: var(--canvas-soft); border-color: var(--border); }
-.deep-trigger { display: inline-flex; align-items: center; gap: 6px; height: 31px; padding: 0 10px 0 7px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); font-size: 0.75rem; font-weight: 650; letter-spacing: -0.005em; transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast); }
-.deep-trigger .deep-trigger-wave { color: var(--accent-text); }
-.deep-trigger:hover { border-color: var(--border-bright); background: var(--surface-3); }
-.deep-trigger.is-active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.deep-trigger.is-active .deep-trigger-wave { color: var(--accent-ink); }
-.deep-trigger-wave { display: flex; align-items: center; justify-content: center; }
 .topbar-panel-toggle { color: var(--text-3); }
 
 /* ----------------------------- Command palette --------------------------- */

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  AudioWaveform,
   Download,
   GitFork,
   MoreHorizontal,
@@ -197,7 +196,7 @@ export function Sidebar() {
           <button type="button" className="brand-button" onClick={goNew} aria-label="CodesSkal — новая сессия">
             <Logo serif={prefs.wordmarkSerif} />
           </button>
-            <span className="version-chip" title="CodesSkal 0.9.1-latest.1">0.9.1-latest.1</span>
+            <span className="version-chip" title="CodesSkal 0.9.2">0.9.2</span>
         </div>
 
         <div className="sidebar-actions">
@@ -253,10 +252,6 @@ export function Sidebar() {
 
         <div className="sidebar-bottom">
           <nav className="sidebar-links" aria-label="Разделы">
-            <button type="button" className={`sidebar-link sidebar-link-deep ${location.pathname === '/skaldeep' ? 'is-active' : ''}`} onClick={() => go('/skaldeep')}>
-              <span className="deep-icon"><AudioWaveform size={17} /></span>
-              <span className="sidebar-link-text">{t('nav.skalDeep')}</span>
-            </button>
             <button type="button" className={`sidebar-link ${location.pathname === '/marketplace' ? 'is-active' : ''}`} onClick={() => go('/marketplace')}>
               <Store size={16} />
               <span className="sidebar-link-text">{t('nav.marketplace')}</span>

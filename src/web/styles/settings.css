@@ -173,11 +173,7 @@
 .mode-card-source { margin-left: auto; }
 .rules-list { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* SkalDeep & Media */
-.vision-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; margin-bottom: 6px; border-radius: 8px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 17%, transparent); font-size: 0.76rem; line-height: 1.55; color: var(--text-2); }
-.vision-note svg { color: var(--accent-text); flex: none; margin-top: 2px; }
-.vision-note.is-warn { background: var(--amber-bg); border-color: color-mix(in srgb, var(--amber) 22%, transparent); }
-.vision-note.is-warn svg { color: var(--amber); }
+/* Media and ComputerUse settings */
 .setting-row .segmented { flex-wrap: wrap; }
 .sense-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .sense-item { display: flex; align-items: flex-start; gap: 10px; padding: 12px 13px; border-radius: 9px; background: var(--canvas-soft); border: 1px solid var(--border); }

@@ -23,7 +23,7 @@ import { makePalette, TerminalRenderer, printApproval, toolHint, type Palette } 
 import { MarketplaceService } from '../core/marketplace.js';
 import type { MarketplaceItem } from '../core/marketplace-types.js';
 
-const VERSION = '0.9.1-latest.1';
+const VERSION = '0.9.2';
 
 function makeColors(argv: string[] = process.argv): Palette {
   const enabled = !!process.stdout.isTTY && !process.env.NO_COLOR && !argv.includes('--no-color');
@@ -40,8 +40,7 @@ ${b('ИСПОЛЬЗОВАНИЕ')}
   codeskal                         Интерактивный чат в терминале
   codeskal "задача"                Один запуск без вопросов (то же, что codeskal run)
   codeskal run [опции] "задача"    Выполнить задачу и выйти
-  codeskal serve [опции]           Открыть веб-студию (Чат · Файлы · Диффы · SkalDeep)
-  codeskal skaldeep [опции] "цель" Управление компьютером из терминала
+  codeskal serve [опции]           Открыть веб-студию (Чат · Файлы · Диффы)
   codeskal doctor [опции]          Проверить окружение, модель, ffmpeg, экран, MCP
   codeskal models                  Провайдеры, модели и готовность ключей
   codeskal config [get|set|path]   Настройки CodesSkal
@@ -736,7 +735,7 @@ async function runDoctorCommand(argv: string[], c: Palette): Promise<number> {
       output.write(`  ${c.green('✓')} Данные: ${getHomeDir()}\n`);
       output.write(`  ${mark(report.provider.ready)} Провайдер ${report.provider.name}/${report.provider.visionModel || report.provider.model}: ${report.provider.ready ? 'готов' : report.provider.reason}${profile.apiKey ? c.dim(` · ключ ${redactKey(profile.apiKey)}`) : ''}\n`);
       output.write(`  ${mark(media.available)} ffmpeg/ffprobe: ${media.available ? media.version ?? 'доступны' : media.error || 'не найдены (установите ffmpeg или задайте CODESKAL_FFMPEG_PATH)'}\n`);
-      output.write(`  ${mark(computer.ok)} Захват экрана (SkalDeep): ${computer.ok ? `${computer.screen?.width}×${computer.screen?.height}, кадр ${Math.round((computer.captureBytes ?? 0) / 1024)} КБ` : computer.error}\n`);
+      output.write(`  ${mark(computer.ok)} Захват экрана (ComputerUse): ${computer.ok ? `${computer.screen?.width}×${computer.screen?.height}, кадр ${Math.round((computer.captureBytes ?? 0) / 1024)} КБ` : computer.error}\n`);
       output.write(`  ${mark(git.isRepo)} Git: ${git.isRepo ? `репозиторий, ветка ${git.branch ?? '—'}` : 'папка не является репозиторием'}\n`);
       output.write(`  ${mark(report.stt.configured)} Распознавание речи (STT): ${report.stt.configured ? report.stt.model : 'не настроено — речь в аудио/видео не расшифровывается'}\n`);
       output.write(`  ${c.green('✓')} Навыков: ${ctx.skills.length} · команд: ${ctx.commands.length} · режимов: ${ctx.modes.length} · плагинов: ${ctx.plugins.length}\n`);
@@ -746,7 +745,7 @@ async function runDoctorCommand(argv: string[], c: Palette): Promise<number> {
         }
       } else output.write(`  ${c.dim('·')} MCP-серверы не настроены\n`);
       for (const hookError of ctx.hookErrors ?? []) output.write(`  ${c.yellow('!')} ${hookError}\n`);
-      output.write(`\n${c.dim('Совет: codeskal serve --open — визуальная студия, SkalDeep и настройки.')}\n\n`);
+      output.write(`\n${c.dim('Совет: codeskal serve --open — визуальная студия и настройки.')}\n\n`);
     }
     return 0;
   } finally {
@@ -933,72 +932,6 @@ function runPluginCommand(argv: string[], c: Palette): number {
   return 2;
 }
 
-async function runSkalDeepCli(argv: string[], c: Palette): Promise<number> {
-  let yes = false;
-  let help = false;
-  const goalParts: string[] = [];
-  for (const arg of argv) {
-    if (arg === '--yes' || arg === '-y') yes = true;
-    else if (arg === '--help' || arg === '-h') help = true;
-    else goalParts.push(arg);
-  }
-  if (help || !goalParts.length) {
-    output.write(`\n${c.bold('SkalDeep')} — управление компьютером по цели\n\n  codeskal skaldeep [--yes] "цель"\n\nSkalDeep видит экран, двигает мышь, печатает и нажимает клавиши на реальном рабочем столе.\nДля голоса, живого скриншота, паузы и подсказок по ходу используйте веб-студию: codeskal serve → SkalDeep.\n\nЦель нужно описывать конкретно. Без --yes спросит подтверждение перед управлением.\n`);
-    return help ? 0 : 2;
-  }
-  const goal = goalParts.join(' ').trim();
-  const runtime = createRuntime();
-  runtime.reloadConfig();
-  if (!yes) {
-    const rl = readline.createInterface({ input, output });
-    const answer = (await rl.question(c.yellow('SkalDeep начнёт управлять мышью и клавиатурой этого компьютера. Продолжить? [y/N] '))).trim().toLowerCase();
-    rl.close();
-    if (!['y', 'yes', 'д', 'да'].includes(answer)) {
-      runtime.close();
-      return 0;
-    }
-  }
-  const engine = runtime.skaldeep;
-  output.write(`${c.dim('SkalDeep запущен. Экран используется в реальном времени — не трогайте мышь без необходимости. Ctrl+C остановит.')}\n`);
-  let lastStep = 0;
-  try {
-    await engine.start(goal, { voice: false });
-    let lastStatus = '';
-    let ticks = 0;
-    while (true) {
-      const state = engine.snapshot();
-      if (state.status !== lastStatus) {
-        lastStatus = state.status;
-        if (state.status === 'done') output.write(`${c.green('✓')} ${state.summary || 'Готово.'}\n`);
-        if (state.status === 'error') output.write(`${c.red('✗')} ${state.error}\n`);
-        if (state.status === 'stopped') output.write(c.dim(`${state.summary || 'Остановлено.'}\n`));
-      }
-      for (const step of state.steps.slice(lastStep)) {
-        if (step.say) output.write(`${c.lime('◆')} ${step.say}\n`);
-        else if (step.thought) output.write(c.dim(`  ✧ ${step.thought}\n`));
-        for (const action of step.actions) {
-          output.write(c.dim(`    ${step.executed.length ? '✓' : '·'} ${action.type}${action.x !== undefined ? ` (${action.x}, ${action.y})` : ''}${action.text ? ` "${truncate(action.text, 50)}"` : ''}${action.key ? ` ${action.key}` : ''}${action.keys ? ` ${action.keys.join('+')}` : ''}${action.summary ? ` — ${action.summary}` : ''}\n`));
-        }
-        lastStep = step.index;
-      }
-      if (!engine.isActive() || ++ticks > 36000) break;
-      await new Promise((resolve) => setTimeout(resolve, 160));
-    }
-    const final = engine.snapshot();
-    if (final.latestScreenshot) {
-      const base64 = final.latestScreenshot.replace(/^data:image\/jpeg;base64,/, '');
-      const shot = path.join(getHomeDir(), 'artifacts', `skaldeep-${final.id.slice(-8)}.jpg`);
-      fs.mkdirSync(path.dirname(shot), { recursive: true });
-      fs.writeFileSync(shot, Buffer.from(base64, 'base64'));
-      output.write(c.dim(`Последний скриншот: ${shot}\n`));
-    }
-    return final.status === 'error' ? 1 : 0;
-  } finally {
-    if (engine.isActive()) engine.stop();
-    runtime.close();
-  }
-}
-
 async function runServe(argv: string[], c: Palette): Promise<number> {
   const { startServer } = await import('../server/index.js');
   let port: number | undefined;
@@ -1144,7 +1077,6 @@ async function main(): Promise<void> {
   else if (first === 'sessions') code = runSessionsCommand(argv.slice(1), c);
   else if (first === 'plugin' || first === 'plugins') code = runPluginCommand(argv.slice(1), c);
   else if (first === 'marketplace' || first === 'market' || first === 'mkt') code = await runMarketplaceCommand(argv.slice(1), c);
-  else if (first === 'skaldeep' || first === 'deep') code = await runSkalDeepCli(argv.slice(1), c);
   else if (first.startsWith('-')) code = await runChat(argv);
   else code = await runOneShot(argv); // shorthand: codeskal "задача"
   process.exitCode = code;

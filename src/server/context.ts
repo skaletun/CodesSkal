@@ -6,7 +6,6 @@ import type { ProviderAdapter, ProviderProfile } from '../core/types.js';
 import { ensureHome, getHomeDir, loadConfig } from '../core/config.js';
 import { CodesSkalStore } from '../core/store.js';
 import { McpManager } from '../core/mcp.js';
-import { SkalDeepEngine } from '../core/skaldeep.js';
 import { PtyManager } from '../core/pty.js';
 import { MarketplaceService } from '../core/marketplace.js';
 
@@ -24,7 +23,6 @@ export interface AppRuntime {
   mcp: McpManager;
   pty: PtyManager;
   marketplace: MarketplaceService;
-  skaldeep: SkalDeepEngine;
   pendingApprovals: Map<string, PendingApproval>;
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
   /** Injectable fetch used by the GitHub update checker (tests / custom mirrors). */
@@ -49,9 +47,8 @@ export function findAppRoot(): string {
 export interface CreateRuntimeOptions {
   storeFile?: string;
   appRoot?: string;
-  adapterFactory?: ConstructorParameters<typeof SkalDeepEngine>[0]['adapterFactory'];
+  adapterFactory?: AppRuntime['adapterFactory'];
   updateFetchImpl?: typeof fetch;
-  computer?: ConstructorParameters<typeof SkalDeepEngine>[0]['computer'];
   marketplace?: MarketplaceService;
   config?: AppConfig;
 }
@@ -62,7 +59,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
   const mcp = new McpManager();
   const pty = new PtyManager();
   const marketplace = options.marketplace ?? new MarketplaceService();
-  const runtime = {
+  const runtime: AppRuntime = {
     appRoot: options.appRoot ?? findAppRoot(),
     startedAt: new Date().toISOString(),
     config: options.config ?? loadConfig(),
@@ -83,18 +80,12 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
         entry.resolve({ approved: false });
       }
       runtime.pendingApprovals.clear();
-      runtime.skaldeep?.stop();
       mcp.closeAll();
       pty.closeAll();
       store.close();
     },
-  } as Omit<AppRuntime, 'skaldeep'> & { skaldeep?: SkalDeepEngine };
-  runtime.skaldeep = new SkalDeepEngine({
-    getConfig: () => runtime.config,
-    adapterFactory: options.adapterFactory,
-    computer: options.computer,
-  });
-  return runtime as AppRuntime;
+  };
+  return runtime;
 }
 
 export { getHomeDir };

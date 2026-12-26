@@ -13,7 +13,6 @@ import type {
   PluginManifest,
   ProviderProfile,
   Session,
-  SkalDeepState,
 } from '../../core/types';
 
 export class ApiError extends Error {
@@ -225,7 +224,7 @@ export async function streamChat(
   }
 }
 
-export type { GitStatus, GitFileChange, FileNode, MediaProbe, PlanItem, Session, ChatMessage, AppConfig, Attachment, ProviderProfile, SkalDeepState };
+export type { GitStatus, GitFileChange, FileNode, MediaProbe, PlanItem, Session, ChatMessage, AppConfig, Attachment, ProviderProfile };
 
 // Client-side shapes for /api/updates/check (mirrors the server response, without importing Node modules in the web bundle).
 export type UpdateChannel = 'global' | 'latest';

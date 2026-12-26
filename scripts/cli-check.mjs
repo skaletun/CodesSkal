@@ -46,7 +46,7 @@ const results = [];
 const check = (name, ok, detail = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`); };
 try {
   let res = await run(['--version']);
-  check('cli --version', res.code === 0 && res.stdout.includes('CodesSkal 0.9.1-latest.1'));
+  check('cli --version', res.code === 0 && res.stdout.includes('CodesSkal 0.9.2'));
   res = await run(['run', '--mode', 'auto', 'Привет'], { env: { CODESKAL_HOME: path.join(tmp, 'empty-home') } });
   check('cli run reports missing API key clearly', res.code === 2 && res.stdout.includes('не готов') && res.stdout.includes('codeskal config set'), `exit ${res.code}`);
 
@@ -64,7 +64,7 @@ try {
   res = await run(['models']);
   check('cli models shows ready DeepSeek', res.code === 0 && res.stdout.includes('DeepSeek') && res.stdout.includes('готов'));
   res = await run(['doctor', '--cwd', ws]);
-  check('cli doctor reports media + screen + provider', res.code === 0 && res.stdout.includes('Провайдер DeepSeek/mock-coder: готов') && res.stdout.includes('ffmpeg/ffprobe:') && res.stdout.includes('Захват экрана (SkalDeep):'));
+  check('cli doctor reports media + screen + provider', res.code === 0 && res.stdout.includes('Провайдер DeepSeek/mock-coder: готов') && res.stdout.includes('ffmpeg/ffprobe:') && res.stdout.includes('Захват экрана (ComputerUse):'));
 
   res = await run(['run', '--mode', 'auto', '--cwd', ws, 'Проверь проект и подготовь заметки о релизе']);
   fs.writeFileSync(path.join(tmp, 'run-auto.log'), res.stdout + '\n---STDERR---\n' + res.stderr);

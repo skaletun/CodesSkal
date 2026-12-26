@@ -1,6 +1,6 @@
 // CodesSkal desktop shell (Electron). Cross-platform: Windows, macOS, Linux.
 // The Node.js backend is started locally on an ephemeral port and the web studio is loaded in a native window.
-import { app, BrowserWindow, dialog, ipcMain, Menu, globalShortcut, Notification, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -16,7 +16,6 @@ if (process.platform === 'win32') app.setAppUserModelId('com.codeskal.desktop');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
-let overlayWindow = null;
 let serverProcess = null;
 let serverUrl = '';
 let quitting = false;
@@ -101,14 +100,6 @@ function stopBackend() {
   }
 }
 
-function navigateInApp(route) {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-  mainWindow.webContents.send('codeskal:navigate', route);
-}
-
 async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -153,52 +144,14 @@ async function createWindow() {
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
-    if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.close();
   });
   await mainWindow.loadURL(serverUrl);
-}
-
-/**
- * Click-through transparent always-on-top canvas above the whole desktop. It renders SkalDeep's
- * live pointer, click rings, drag lines, action labels and captions from the same SSE stream.
- * Mouse events pass through to the app being controlled.
- */
-function createOverlayWindow() {
-  if (overlayWindow || !serverUrl) return;
-  const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-  overlayWindow = new BrowserWindow({
-    x, y, width, height,
-    show: false,
-    frame: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    hasShadow: false,
-    focusable: true,
-    skipTaskbar: true,
-    resizable: false,
-    movable: false,
-    fullscreenable: false,
-    alwaysOnTop: true,
-    enableLargerThanScreen: false,
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false },
-  });
-  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
-  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  overlayWindow.once('ready-to-show', () => {
-    if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.showInactive();
-  });
-  overlayWindow.on('closed', () => { overlayWindow = null; });
-  void overlayWindow.loadURL(`${serverUrl}/overlay.html`).catch(() => undefined);
 }
 
 async function boot() {
   try {
     await startBackend();
     await createWindow();
-    createOverlayWindow();
-    const registered = globalShortcut.register('CommandOrControl+Shift+Space', () => navigateInApp('/skaldeep'));
-    if (!registered) console.warn('[CodesSkal] Не удалось зарегистрировать глобальную горячую клавишу CommandOrControl+Shift+Space.');
   } catch (error) {
     dialog.showErrorBox('Не удалось запустить CodesSkal', error instanceof Error ? error.message : String(error));
     quitting = true;
@@ -221,20 +174,9 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
-    const allowedPermissions = new Set(['media', 'audioCapture', 'microphone', 'notifications', 'clipboard-read', 'clipboard-sanitized-write']);
+    const allowedPermissions = new Set(['notifications', 'clipboard-read', 'clipboard-sanitized-write']);
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => callback(allowedPermissions.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_webContents, permission) => allowedPermissions.has(permission));
-    ipcMain.on('overlay:interactive', (event, interactive) => {
-      if (!overlayWindow || overlayWindow.isDestroyed() || event.sender !== overlayWindow.webContents) return;
-      overlayWindow.setIgnoreMouseEvents(!interactive, { forward: !interactive });
-    });
-    ipcMain.on('overlay:open-skaldeep', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-      mainWindow.webContents.send('codeskal:navigate', '/skaldeep');
-    });
     ipcMain.handle('dialog:openFolder', async () => {
       const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
         title: 'Выберите рабочую папку для CodesSkal',
@@ -270,14 +212,13 @@ if (!gotLock) {
     await boot();
     app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0 && serverProcess) {
-        try { await createWindow(); createOverlayWindow(); } catch (error) { console.error(error); }
+        try { await createWindow(); } catch (error) { console.error(error); }
       }
     });
   });
 
   app.on('before-quit', () => {
     quitting = true;
-    globalShortcut.unregisterAll();
     stopBackend();
   });
   app.on('window-all-closed', () => {

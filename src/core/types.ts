@@ -216,21 +216,9 @@ export interface AppConfig {
     stt: SttConfig;
   };
   computer: {
-    maxSteps: number;
     mouseSpeed: 'slow' | 'normal' | 'fast';
     stepDelayMs: number;
-    instructions: string;
-    voiceAutoSpeak: boolean;
-    /** Continuous capture: live frames keep streaming while actions run and the agent stays in watch mode after finish. */
-    continuous: boolean;
-    /** Target continuous capture rate in frames per second (1–10). */
-    continuousFps: number;
-    /** act = clicks and types; dry-run = plans every step without touching mouse/keyboard; guide = points at the first target only. */
-    mode: SkalDeepMode;
-    /** risky = confirm consequential actions (default); all = confirm every input batch; off = fully automatic. */
-    approvalMode: SkalDeepApprovalMode;
-    /** Ask the model to verify the final screen before accepting finish. */
-    verifyFinish: boolean;
+    mode: ComputerUseMode;
   };
   mcpServers: Record<string, McpServerConfig>;
   plugins: {
@@ -319,7 +307,7 @@ export interface ProviderRequest {
   temperature?: number | null;
   maxTokens?: number;
   signal?: AbortSignal;
-  purpose?: 'chat' | 'vision' | 'audio' | 'computer' | 'title' | 'compact';
+  purpose?: 'chat' | 'vision' | 'audio' | 'title' | 'compact';
 }
 
 export type ProviderDelta =
@@ -443,7 +431,7 @@ export interface LoadedContext {
 }
 
 // ---------------------------------------------------------------------------
-// Git / filesystem / media / SkalDeep
+// Git / filesystem / media
 // ---------------------------------------------------------------------------
 
 export interface GitFileChange {
@@ -522,25 +510,11 @@ export interface VideoFrame {
   mimeType: string;
 }
 
-export type SkalDeepStatus = 'idle' | 'running' | 'paused' | 'awaiting_approval' | 'watching' | 'done' | 'stopped' | 'error';
-export type SkalDeepMode = 'act' | 'dry-run' | 'guide';
-export type SkalDeepApprovalMode = 'risky' | 'all' | 'off';
+export type ComputerUseMode = 'act' | 'dry-run' | 'guide';
 
-export interface SkalDeepFrame {
-  dataUrl: string;
-  width: number;
-  height: number;
-  screenWidth: number;
-  screenHeight: number;
-  capturedAt: string;
-  changed: boolean;
-  seq: number;
-  intervalMs: number;
-}
-
-export interface SkalDeepAction {
+export interface ComputerAction {
   type: 'move' | 'click' | 'double_click' | 'right_click' | 'middle_click' | 'drag' | 'scroll'
-    | 'type' | 'key' | 'hotkey' | 'wait' | 'say' | 'finish' | 'inspect';
+    | 'type' | 'key' | 'hotkey' | 'wait';
   x?: number;
   y?: number;
   toX?: number;
@@ -552,133 +526,7 @@ export interface SkalDeepAction {
   direction?: 'up' | 'down' | 'left' | 'right';
   amount?: number;
   summary?: string;
-  /** The model can mark an action as consequential; the safety gate also classifies actions independently. */
+  /** Optional metadata supplied by the model. */
   risk?: 'low' | 'medium' | 'high';
   reason?: string;
-  /** Region of interest for `inspect` (normalized 0..1000 grid). */
-  w?: number;
-  h?: number;
-}
-
-export interface SkalDeepRiskDecision {
-  risky: boolean;
-  risk: 'medium' | 'high';
-  title: string;
-  reason: string;
-  detail: string;
-}
-
-export interface SkalDeepPendingApproval {
-  id: string;
-  title: string;
-  detail: string;
-  reason: string;
-  risk: 'medium' | 'high';
-  actions: SkalDeepAction[];
-  requestedAt: string;
-}
-
-export interface SkalDeepStep {
-  index: number;
-  at: string;
-  thought?: string;
-  say?: string;
-  actions: SkalDeepAction[];
-  executed: SkalDeepAction[];
-  screenshot?: string;
-  screenSize?: { width: number; height: number };
-  pointer?: { x: number; y: number };
-  error?: string;
-  durationMs?: number;
-  /** Evidence: what changed on screen after this step, and whether the step was verified. */
-  screenChanged?: boolean;
-  /** Independent policy verdict computed before any input. */
-  policy?: { risky: boolean; title?: string; reason?: string };
-  /** Monotonic id used by the overlay to draw annotations. */
-  seq?: number;
-}
-
-export interface SkalDeepState {
-  id: string;
-  status: SkalDeepStatus;
-  goal: string;
-  steps: SkalDeepStep[];
-  transcript: Array<{ role: 'user' | 'assistant'; text: string; at: string }>;
-  latestScreenshot?: string;
-  screen?: { width: number; height: number };
-  pointer?: { x: number; y: number };
-  startedAt?: string;
-  finishedAt?: string;
-  error?: string;
-  summary?: string;
-  voice: boolean;
-  paused: boolean;
-  continuous?: boolean;
-  watchingSince?: string;
-  frameSeq?: number;
-  frameRate?: number;
-  mode?: SkalDeepMode;
-  approvalMode?: SkalDeepApprovalMode;
-  pendingApproval?: SkalDeepPendingApproval;
-  /** Harness-level safeguards: progress telemetry and anti-loop counters. */
-  guards?: {
-    unchangedStreak: number;
-    skippedRepeats: number;
-    lastScreenChanged?: boolean;
-    repeatedActions?: number;
-  };
-  verification?: {
-    status: 'verified' | 'rejected' | 'inconclusive';
-    note?: string;
-    checkedAt?: string;
-  };
-  /** Live activity phase of the current step (observation memory, planning, acting, waiting etc.). */
-  activity?: 'idle' | 'observing' | 'planning' | 'acting' | 'waiting' | 'verifying' | 'recovering' | 'speaking' | 'guiding';
-  /** Native desktop input is momentarily suspended so narration isn't typed into the target app. */
-  inputPaused?: boolean;
-  /** Short human-readable description of the current internal phase, if any. */
-  notice?: string;
-  /** Cumulative runtime statistics for the current run. */
-  stats?: {
-    steps: number;
-    modelCalls: number;
-    recoveries: number;
-    skippedRepeats: number;
-    verificationRejects: number;
-    startedAt: string;
-    tokensIn?: number;
-    tokensOut?: number;
-  };
-  /** Rolling working memory (observations + completed actions) for long tasks. */
-  memory?: SkalDeepMemoryEntry[];
-  /** Active application/window at the latest observation. */
-  activeWindow?: string;
-  /** Annotations shown on the overlay (current guidance or latest click target). */
-  annotations?: SkalDeepAnnotation[];
-  /** Last independent policy verdicts for the current step. */
-  lastRisk?: SkalDeepRiskDecision;
-  /** Streamed planner progress text. */
-  streamingText?: string;
-}
-
-export interface SkalDeepMemoryEntry {
-  at: string;
-  kind: 'observation' | 'action' | 'outcome' | 'steer' | 'note';
-  text: string;
-  ok?: boolean;
-  step?: number;
-}
-
-export interface SkalDeepAnnotation {
-  id: string;
-  kind: 'point' | 'circle' | 'arrow' | 'rect' | 'text';
-  x?: number;
-  y?: number;
-  toX?: number;
-  toY?: number;
-  w?: number;
-  h?: number;
-  text?: string;
-  color?: string;
-  expiresAt?: string;
 }

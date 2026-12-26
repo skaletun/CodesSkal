@@ -9,7 +9,7 @@ import path from 'node:path';
 const root = process.cwd();
 const mode = process.argv.includes('--packaged') ? 'packaged' : 'dev';
 const minimalPath = process.argv.includes('--minimal-path');
-const shotsDir = path.join(root, 'docs', 'screenshots');
+const shotsDir = process.env.CODESKAL_SCREENSHOTS_DIR || path.join(root, 'docs', 'screenshots');
 fs.mkdirSync(shotsDir, { recursive: true });
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'codeskal-desktop-'));
 const home = path.join(temp, 'home');
@@ -56,23 +56,8 @@ try {
   console.log('PASS self-contained runtime:', JSON.stringify({ ...versions, appVersion: info.version, backendNode: doctor.node, platform: doctor.platform, minimalPath }));
   console.log('PASS native screen capture works:', JSON.stringify(doctor.computer));
   await page.waitForTimeout(700);
-  const windows = app.windows();
-  const overlay = windows.find((window) => window.url().includes('/overlay.html'));
-  if (!overlay) throw new Error('SkalDeep transparent overlay window did not load');
-  await overlay.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
-  await overlay.waitForFunction(() => typeof window.SkalDeepVoice === 'function' && typeof window.SkalDeepSpeech === 'function' && !!window.codeskalDesktop?.setOverlayInteractive && !!document.getElementById('hud')?.querySelector('#micBtn'), null, { timeout: 10_000 });
-  const overlayErrors = [];
-  overlay.on('pageerror', (error) => overlayErrors.push(String(error?.message || error)));
-  await overlay.reload({ waitUntil: 'domcontentloaded' });
-  await overlay.waitForFunction(() => typeof window.SkalDeepVoice === 'function' && typeof window.SkalDeepSpeech === 'function' && !!window.codeskalDesktop?.setOverlayInteractive, null, { timeout: 10_000 });
-  await overlay.waitForTimeout(350);
-  if (overlayErrors.length) throw new Error(`SkalDeep overlay runtime error: ${overlayErrors.join(' | ')}`);
-  const overlayVoice = await overlay.evaluate(async () => {
-    const response = await fetch('/api/tts/status');
-    return { tts: await response.json(), hud: !!document.querySelector('#hud .hud-controls'), mic: !!document.getElementById('micBtn') };
-  });
-  if (!overlayVoice.hud || !overlayVoice.mic || !overlayVoice.tts?.available) throw new Error(`SkalDeep overlay voice setup incomplete: ${JSON.stringify(overlayVoice)}`);
-  console.log(`PASS SkalDeep overlay window loaded with interactive HUD + voice runtime (${windows.length} Electron windows)`, JSON.stringify(overlayVoice));
+  if (app.windows().length !== 1) throw new Error('Expected a single CodesSkal desktop window');
+  console.log('PASS desktop opens a single window');
 
   // Optional end-to-end built-in STT check inside the real Electron runtime (WASM/ONNX native modules).
   const sttSample = process.env.CODESKAL_STT_SAMPLE;
@@ -108,7 +93,7 @@ await page.locator('.right-tab', { hasText: /Терминал|Terminal/ }).click
   console.log('PASS real PTY terminal connected and executed a command');
   const shotName = mode === 'packaged' ? '19-desktop-packaged.png' : '18-desktop-electron.png';
   await page.screenshot({ path: path.join(shotsDir, shotName) });
-  console.log(`Screenshot: ${path.join('docs', 'screenshots', shotName)}`);
+  console.log(`Screenshot: ${path.join(shotsDir, shotName)}`);
 } catch (error) {
   failed = true;
   console.error('Desktop check failed:', error);
