@@ -45,6 +45,7 @@ export function UpdatesSettings() {
   const L = (ru: string, eng: string) => (en ? eng : ru);
   const config = useAppStore((s) => s.config);
   const updateStatus = useAppStore((s) => s.updateStatus);
+  const desktopUpdate = useAppStore((s) => s.desktopUpdate);
   const applyConfig = useAppStore((s) => s.applyConfig);
   const checkUpdates = useAppStore((s) => s.checkUpdates);
   const toast = useAppStore((s) => s.toast);
@@ -52,6 +53,18 @@ export function UpdatesSettings() {
   const active = CHANNELS.find((entry) => entry.id === channel) ?? CHANNELS[0];
   const result = updateStatus.result && updateStatus.result.channel === channel ? updateStatus.result : undefined;
   const autoCheck = config?.updates?.autoCheck !== false;
+  const nativeAvailable = !!desktopUpdate && desktopUpdate.phase !== 'unavailable';
+  const installing = !!desktopUpdate && ['checking', 'downloading', 'ready', 'installing'].includes(desktopUpdate.phase);
+  const native = desktopUpdate?.channel === channel ? desktopUpdate : undefined;
+  const nativeError = native?.phase === 'error'
+    ? native.reason === 'delta-unavailable'
+      ? L('Не удалось собрать обновление из изменившихся блоков. Повторите попытку или скачайте установщик вручную.', 'Could not assemble the update from changed blocks. Try again or download the installer manually.')
+      : native.reason === 'candidate-changed'
+        ? L('Версия или канал изменились. Проверьте обновления ещё раз.', 'The version or channel changed. Check for updates again.')
+        : native.reason === 'install-failed'
+          ? L('Не удалось запустить установку. Сессии и настройки сохранены.', 'Installation could not start. Your sessions and settings are saved.')
+          : L('Для этой версии не удалось получить данные для встроенного обновления.', 'Could not get the information required to install this update in the app.')
+    : undefined;
 
   // Opening the section always checks once (even when auto-check is disabled) so the user sees fresh state.
   useEffect(() => {
@@ -60,12 +73,21 @@ export function UpdatesSettings() {
   }, []);
 
   const selectChannel = async (next: UpdateChannel) => {
-    if (next === channel) return;
+    if (next === channel || installing) return;
     try {
       await putJson('/api/config', { updates: { channel: next } });
       const res = await getJson<{ config: NonNullable<typeof config>; capabilities: NonNullable<ReturnType<typeof useAppStore.getState>['capabilities']> }>('/api/config');
       applyConfig(res.config, res.capabilities);
       await checkUpdates(next, true);
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+
+  const startUpdate = async () => {
+    if (!result?.version) return;
+    try {
+      await window.codeskalDesktop?.updates?.start({ channel, version: result.version });
     } catch (error) {
       toast((error as Error).message, 'error');
     }
@@ -84,6 +106,8 @@ export function UpdatesSettings() {
 
   const primaryDownload = (() => {
     const downloads = result?.downloads ?? {};
+    if (desktopUpdate?.reason === 'portable' && downloads.windowsPortable) return downloads.windowsPortable;
+    if (desktopUpdate?.reason === 'linux-package' && downloads.linuxDeb) return downloads.linuxDeb;
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
     const platform = /Windows/i.test(ua) ? 'windows' : /Linux/i.test(ua) ? 'linux' : /Mac/i.test(ua) ? 'mac' : '';
     return (platform && downloads[platform]) || downloads.windows || downloads.linux || downloads.mac || Object.values(downloads)[0] || result?.releaseUrl || result?.repoUrl;
@@ -111,6 +135,7 @@ export function UpdatesSettings() {
                   type="button"
                   role="radio"
                   aria-checked={selected}
+                  disabled={installing}
                   key={entry.id}
                   className={`updates-channel ${selected ? 'is-active' : ''}`}
                   onClick={() => void selectChannel(entry.id)}
@@ -137,7 +162,7 @@ export function UpdatesSettings() {
               <code>github.com/{result?.repo || 'skaletun/CodesSkal'}</code>
               <span className="updates-source-branch">@{active.branch}</span>
             </div>
-            <button type="button" className="btn btn-primary updates-check-btn" onClick={() => void checkUpdates(channel, false)} disabled={updateStatus.loading}>
+            <button type="button" className="btn btn-primary updates-check-btn" onClick={() => void checkUpdates(channel, false)} disabled={updateStatus.loading || installing}>
               {updateStatus.loading ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
               {updateStatus.loading ? L('Проверяем…', 'Checking…') : L('Проверить обновления', 'Check for updates')}
             </button>
@@ -186,13 +211,34 @@ export function UpdatesSettings() {
                   <ul>{result.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>
                 </div>
               )}
+              {nativeError && <p className="updates-native-error" role="alert">{nativeError}</p>}
+              {native && installing && (
+                <div className="updates-native-progress" role="status" aria-live="polite">
+                  <span>{native.phase === 'checking' ? L('Проверяем файлы обновления…', 'Checking update files…')
+                    : native.phase === 'downloading' ? L('Скачиваем изменившиеся блоки…', 'Downloading changed blocks…')
+                      : native.phase === 'ready' ? L('Обновление готово. Перезапустимся после завершения запросов.', 'Update ready. The app will restart after active requests finish.')
+                        : L('Устанавливаем обновление и перезапускаем CodesSkal…', 'Installing the update and restarting CodesSkal…')}</span>
+                  {native.phase === 'downloading' && (
+                    <progress aria-label={L('Загрузка обновления', 'Update download')} max={100}
+                      value={typeof native.percent === 'number' ? Math.min(100, Math.max(0, native.percent)) : undefined} />
+                  )}
+                </div>
+              )}
               <div className="updates-available-foot">
                 <div className="updates-meta">
                   {result.publishedAt && <span><Clock3 size={13} /> {formatDate(result.publishedAt, locale)}</span>}
                   {result.commit && <span><GitBranch size={13} /> <code>{result.commit.slice(0, 10)}</code></span>}
                 </div>
                 <div className="updates-download-actions">
-                  <a className="btn btn-primary" href={primaryDownload || result.htmlUrl} target="_blank" rel="noreferrer noopener"><Download size={15} /> {L('Скачать', 'Download')} v{result.version}</a>
+                  {nativeAvailable && (
+                    <button className="btn btn-primary" type="button" disabled={installing} onClick={() => void startUpdate()}>
+                      {installing ? <Loader2 className="spin" size={15} /> : <Download size={15} />}
+                      {nativeError ? L('Повторить обновление', 'Retry update') : L('Обновить и перезапустить', 'Update and restart')}
+                    </button>
+                  )}
+                  {(!nativeAvailable || nativeError) && (
+                    <a className={nativeAvailable ? 'btn btn-secondary' : 'btn btn-primary'} href={primaryDownload || result.htmlUrl} target="_blank" rel="noreferrer noopener"><Download size={15} /> {L('Скачать вручную', 'Download manually')} v{result.version}</a>
+                  )}
                   <a className="btn btn-secondary" href={result.htmlUrl} target="_blank" rel="noreferrer noopener"><GitBranch size={15} /> {L('Ветка', 'Branch')} {result.branch} <ArrowUpRight size={13} /></a>
                 </div>
               </div>

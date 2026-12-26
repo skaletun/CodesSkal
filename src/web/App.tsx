@@ -8,6 +8,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { Toasts } from './components/Toasts';
 import { LogoMark } from './components/Logo';
 import { ChatPage } from './pages/ChatPage';
+import { useDesktopUpdates } from './lib/useDesktopUpdates';
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const MarketplacePage = lazy(() => import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage })));
@@ -26,6 +27,7 @@ export default function App() {
   const prefs = useAppStore((s) => s.prefs);
   const init = useAppStore((s) => s.init);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
+  useDesktopUpdates();
 
   useEffect(() => {
     void init();

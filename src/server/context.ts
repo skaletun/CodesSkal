@@ -24,6 +24,7 @@ export interface AppRuntime {
   pty: PtyManager;
   marketplace: MarketplaceService;
   pendingApprovals: Map<string, PendingApproval>;
+  desktopUpdate: { stopping: boolean; pendingWrites: number; activeChats: number };
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
   /** Injectable fetch used by the GitHub update checker (tests / custom mirrors). */
   updateFetchImpl?: typeof fetch;
@@ -68,6 +69,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
     pty,
     marketplace,
     pendingApprovals: new Map<string, PendingApproval>(),
+    desktopUpdate: { stopping: false, pendingWrites: 0, activeChats: 0 },
     adapterFactory: options.adapterFactory,
     updateFetchImpl: options.updateFetchImpl,
     reloadConfig() {

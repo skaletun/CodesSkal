@@ -35,7 +35,7 @@ import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.2';
+export const APP_VERSION = '0.9.3';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -186,6 +186,24 @@ export function createApp(options: CreateAppOptions = {}) {
   const runtime = options.runtime ?? createRuntime();
   const app = express();
   app.disable('x-powered-by');
+  app.use('/api', (req, res, next) => {
+    const update = runtime.desktopUpdate;
+    if (update.stopping) {
+      res.status(503).json({ error: 'CodesSkal перезапускается для обновления.' });
+      return;
+    }
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      update.pendingWrites += 1;
+      const done = () => {
+        res.off('finish', done);
+        res.off('close', done);
+        update.pendingWrites -= 1;
+      };
+      res.once('finish', done);
+      res.once('close', done);
+    }
+    next();
+  });
   const jsonParser = express.json({ limit: '12mb' });
   app.use((req, res, next) => (req.path === '/api/upload' ? next() : jsonParser(req, res, next)));
 
@@ -726,6 +744,7 @@ export function createApp(options: CreateAppOptions = {}) {
         streamPending.clear();
       }
     });
+    runtime.desktopUpdate.activeChats += 1;
     try {
       const result = await runAgent(runtime, {
         sessionId: body.sessionId,
@@ -743,6 +762,7 @@ export function createApp(options: CreateAppOptions = {}) {
     } catch (error) {
       send({ type: 'error', message: errorMessage(error), sessionId: body.sessionId });
     } finally {
+      runtime.desktopUpdate.activeChats -= 1;
       clearInterval(heartbeat);
       for (const id of streamPending) {
         const entry = runtime.pendingApprovals.get(id);

@@ -2,10 +2,13 @@
 // The Node.js backend is started locally on an ephemeral port and the web studio is loaded in a native window.
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createDesktopUpdates } from './updates.mjs';
+import { UpdateError, updateResumeStore } from './update-state.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const devRoot = path.resolve(__dirname, '..');
@@ -19,6 +22,8 @@ let mainWindow = null;
 let serverProcess = null;
 let serverUrl = '';
 let quitting = false;
+let updateShutdown = false;
+const resumeStore = updateResumeStore(app.getPath('userData'));
 
 function findFreePort() {
   return new Promise((resolve, reject) => {
@@ -48,14 +53,14 @@ async function waitForServer(url, timeoutMs = 30000) {
   throw new Error(`Сервер CodesSkal не ответил за ${Math.round(timeoutMs / 1000)} с.`);
 }
 
-async function startBackend() {
+async function startBackend(port) {
   if (!fs.existsSync(serverScript)) {
     throw new Error(`Не найдена сборка интерфейса: ${serverScript}\nВыполните: npm install && npm run build`);
   }
   if (!fs.existsSync(path.join(appRoot, 'dist', 'web', 'index.html'))) {
     throw new Error('Не найдена веб-сборка dist/web. Выполните: npm run build');
   }
-  const port = await findFreePort();
+  port ??= await findFreePort();
   serverUrl = `http://127.0.0.1:${port}`;
   // Self-contained by default: the Electron binary re-runs as Node (ELECTRON_RUN_AS_NODE), so native
   // modules (sharp, nut-js, node-pty) match the bundled runtime and no system Node.js is required.
@@ -66,7 +71,7 @@ async function startBackend() {
   else childEnv.ELECTRON_RUN_AS_NODE = '1';
   serverProcess = spawn(nodeBinary, [serverScript, '--port', String(port), '--no-open'], {
     cwd: appRoot,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     windowsHide: true,
     env: childEnv,
   });
@@ -74,7 +79,7 @@ async function startBackend() {
   serverProcess.stdout?.on('data', (chunk) => { logs = (logs + chunk.toString()).slice(-4000); });
   serverProcess.stderr?.on('data', (chunk) => { logs = (logs + chunk.toString()).slice(-4000); });
   serverProcess.on('exit', (code) => {
-    if (!quitting && mainWindow) {
+    if (!quitting && !updateShutdown && mainWindow) {
       dialog.showErrorBox('CodesSkal', `Локальный сервер остановился (код ${code ?? '—'}).\n\n${logs.slice(-1000)}`);
     }
   });
@@ -98,6 +103,90 @@ function stopBackend() {
   } catch {
     // ignore
   }
+}
+
+async function stopBackendForUpdate(channel) {
+  const child = serverProcess;
+  if (!child?.connected) throw new UpdateError('install-failed');
+  const id = randomUUID();
+  updateShutdown = true;
+  try {
+    return await new Promise((resolve, reject) => {
+      let accepted = false;
+      const finish = (error, stopped) => {
+        clearTimeout(timer);
+        child.off('message', onMessage);
+        child.off('exit', onExit);
+        if (error) reject(error);
+        else resolve(stopped);
+      };
+      const onMessage = (message) => {
+        if (message?.type !== 'install-desktop-update-result' || message.id !== id) return;
+        if (message.status === 'accepted') accepted = true;
+        else if (message.status === 'busy') finish(undefined, false);
+        else finish(new UpdateError('candidate-changed'));
+      };
+      const onExit = (code) => {
+        if (serverProcess === child) serverProcess = null;
+        if (accepted && code === 0) finish(undefined, true);
+        else finish(new UpdateError('install-failed'));
+      };
+      const timer = setTimeout(() => finish(new UpdateError('install-failed')), 12_000);
+      child.on('message', onMessage);
+      child.on('exit', onExit);
+      child.send({ type: 'install-desktop-update', id, channel }, (error) => {
+        if (error) finish(error);
+      });
+    });
+  } finally {
+    updateShutdown = false;
+  }
+}
+
+function registerUpdates() {
+  const trusted = (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        !event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
+        new URL(event.senderFrame.url).origin !== new URL(serverUrl).origin) {
+      throw new Error('Untrusted desktop update request');
+    }
+  };
+  const updates = createDesktopUpdates({
+    app,
+    loadManifest: async () => {
+      const response = await fetch(serverUrl + '/api/updates/check', { signal: AbortSignal.timeout(17_000) });
+      if (!response.ok) throw new UpdateError('metadata-unavailable');
+      return response.json();
+    },
+    stopBackend: stopBackendForUpdate,
+    recoverBackend: async () => {
+      if (!serverProcess || serverProcess.exitCode !== null) await startBackend(Number(new URL(serverUrl).port));
+    },
+    resume: resumeStore,
+    emit: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('updates:state', state);
+    },
+  });
+  ipcMain.handle('updates:get', (event) => {
+    trusted(event);
+    return updates.getState();
+  });
+  ipcMain.handle('updates:start', (event, request) => {
+    trusted(event);
+    return updates.start({ channel: request?.channel, version: request?.version });
+  });
+  ipcMain.handle('updates:install', (event, snapshot) => {
+    trusted(event);
+    return updates.install(snapshot);
+  });
+  ipcMain.handle('updates:resume', (event) => {
+    trusted(event);
+    return resumeStore.read(app.getVersion());
+  });
+  ipcMain.handle('updates:resume-clear', (event, id) => {
+    trusted(event);
+    return resumeStore.clear(app.getVersion(), id);
+  });
 }
 
 async function createWindow() {
@@ -145,7 +234,9 @@ async function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
-  await mainWindow.loadURL(serverUrl);
+  const resume = await resumeStore.read(app.getVersion());
+  const route = resume?.sessionId ? '/chat/' + encodeURIComponent(resume.sessionId) : '/';
+  await mainWindow.loadURL(serverUrl + route);
 }
 
 async function boot() {
@@ -174,6 +265,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
+    registerUpdates();
     const allowedPermissions = new Set(['notifications', 'clipboard-read', 'clipboard-sanitized-write']);
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => callback(allowedPermissions.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_webContents, permission) => allowedPermissions.has(permission));
