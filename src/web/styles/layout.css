@@ -71,6 +71,7 @@ html[data-wordmark='sans'] .brand-skal.is-serif { font-family: var(--font-ui); f
 .session-row.is-active .session-meta { color: var(--text-3); }
 .session-meta-dot { opacity: 0.6; }
 .session-pin-icon { color: var(--text-4); flex: none; transform: rotate(25deg); }
+.session-run-status { display: flex; color: var(--accent); flex: none; }
 .session-more { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); width: 26px; height: 28px; display: grid; place-items: center; background: transparent; border: 0; border-radius: 5px; color: var(--text-3); opacity: 0; transition: opacity var(--dur-fast), background var(--dur-fast), color var(--dur-fast); }
 .session-row-wrap:hover .session-more, .session-row-wrap:focus-within .session-more, .session-row-wrap.menu-open .session-more { opacity: 1; }
 .session-more:hover { background: var(--surface-3); color: var(--text); }

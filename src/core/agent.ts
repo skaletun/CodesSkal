@@ -556,7 +556,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
     const tools = [...((context.pluginTools ?? []) as ToolDefinition[])];
     if (runtime.mcp) {
       try {
-        const mcpResult = await runtime.mcp.getToolDefinitions(context.mcpServers);
+        const mcpResult = await runtime.mcp.getToolDefinitions(context.mcpServers, cwd);
         tools.push(...mcpResult.tools);
         unavailableMcp = mcpResult.unavailable;
         for (const err of mcpResult.errors.slice(0, 3)) emit({ type: 'notice', message: err, level: 'warn' });
@@ -1071,7 +1071,7 @@ export async function runAgent(runtime: AgentRuntime, input: RunAgentInput): Pro
         waitForAgents,
         marketplace,
         extensionsChanged: (restartServer) => {
-          if (restartServer) runtime.mcp?.closeServer(restartServer);
+          if (restartServer) runtime.mcp?.closeServer(restartServer, cwd);
           extensionRevision.value++;
         },
       };

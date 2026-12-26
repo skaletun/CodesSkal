@@ -95,6 +95,35 @@ describe('MCP stdio client', () => {
       env.cleanup();
     }
   });
+
+  it('keeps same-named MCP servers isolated while agents use different workspaces', async () => {
+    const env = setupTestEnv();
+    const manager = new McpManager();
+    try {
+      const first = path.join(env.root, 'first');
+      const second = path.join(env.root, 'second');
+      const servers = [first, second].map((workspace, index) => {
+        fs.mkdirSync(workspace);
+        const script = path.join(workspace, 'mcp.mjs');
+        fs.writeFileSync(script, mockServerSource.replace('echo: ', `workspace ${index}: `), 'utf8');
+        return { shared: { command: process.execPath, args: [script] } };
+      });
+      const a = await manager.getToolDefinitions(servers[0], first);
+      const b = await manager.getToolDefinitions(servers[1], second);
+      expect(a.errors).toEqual([]);
+      expect(b.errors).toEqual([]);
+      const echoA = a.tools.find((tool) => tool.name === 'mcp__shared__echo')!;
+      const echoB = b.tools.find((tool) => tool.name === 'mcp__shared__echo')!;
+      const resultA = await echoA.execute({ text: 'а' }, {} as never);
+      expect(resultA.output).toContain('workspace 0: а');
+      manager.closeServer('shared', first);
+      const resultB = await echoB.execute({ text: 'б' }, {} as never);
+      expect(resultB.output).toContain('workspace 1: б');
+    } finally {
+      manager.closeAll();
+      env.cleanup();
+    }
+  });
 });
 
 describe('MCP HTTP transports and OAuth', () => {

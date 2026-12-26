@@ -35,7 +35,7 @@ import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
 
-export const APP_VERSION = '0.9.8';
+export const APP_VERSION = '0.9.9';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -1287,7 +1287,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const cwd = assertDirectory(typeof (req.body as { cwd?: string } | undefined)?.cwd === 'string' ? (req.body as { cwd: string }).cwd : process.cwd());
     const ctx = loadContext(cwd, runtime.config);
     const servers = ctx.mcpServers;
-    const results = await runtime.mcp.inspect(servers);
+    const results = await runtime.mcp.inspect(servers, cwd);
     res.json({ results, servers: Object.keys(servers) });
   }));
 
@@ -1301,7 +1301,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const [media, computer, mcpResults] = await Promise.all([
       checkMediaTools(config),
       probeComputer(config),
-      runtime.mcp.inspect(Object.fromEntries(Object.entries(ctx.mcpServers).filter(([, s]) => s.enabled !== false))).catch((error) => [{ id: '*', ok: false, error: errorMessage(error) }]),
+      runtime.mcp.inspect(Object.fromEntries(Object.entries(ctx.mcpServers).filter(([, s]) => s.enabled !== false)), cwd).catch((error) => [{ id: '*', ok: false, error: errorMessage(error) }]),
     ]);
     const git = getGitStatus(cwd);
     const profile = getActiveProfile(config);
