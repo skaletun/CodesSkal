@@ -78,6 +78,55 @@ afterEach(async () => {
 });
 
 describe('HTTP server', () => {
+  it('delivers an explicit queued follow-up within the active run after its pending tool', async () => {
+    const server = await createServer((req, index) => {
+      if (index === 0) return [{ type: 'tool_call', call: {
+        id: 'ongoing-action', name: 'write_file', arguments: { path: 'during-steer.txt', content: 'completed' },
+      } }];
+      expect(req.messages.find((message) => message.toolCallId === 'ongoing-action')?.content).toContain('during-steer.txt');
+      expect(req.messages.at(-1)?.content).toBe('Уточнение из очереди');
+      return [{ type: 'text', delta: 'Учёл уточнение и сохранил результат.' }];
+    });
+    cleanups.push(server.close);
+    const session = server.running.runtime.store.createSession({ cwd: server.env.workspace, provider: 'deepseek', model: 'deepseek-chat', mode: 'agent' });
+    const response = await fetch(`${server.baseUrl}/api/chat/stream`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: session.id, prompt: 'Запусти действие' }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const events: Array<AgentEvent | { type: 'stream_end' }> = [];
+    let runId = '';
+    let approvalId = '';
+    const approvalReady = Promise.withResolvers<void>();
+    const reading = readSse(response, (event) => {
+      events.push(event);
+      if (event.type === 'run_start') runId = event.runId;
+      if (event.type === 'approval_required') {
+        approvalId = event.request.id;
+        approvalReady.resolve();
+      }
+    });
+    await approvalReady.promise;
+    const steer = (sessionId: string) => request(server, `/api/chat/runs/${runId}/steer`, {
+      method: 'POST', body: JSON.stringify({ id: 'queued-test', sessionId, prompt: 'Уточнение из очереди' }),
+    });
+    expect((await steer('another-session')).status).toBe(409);
+    expect((await steer(session.id)).status).toBe(202);
+    expect((await steer(session.id)).status).toBe(202);
+    expect(server.running.runtime.pendingApprovals.has(approvalId)).toBe(true);
+    expect((await request(server, `/api/approvals/${approvalId}`, {
+      method: 'POST', body: JSON.stringify({ approved: true }),
+    })).status).toBe(200);
+    await reading;
+    expect(events.filter((event) => event.type === 'run_start')).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'user_steered')).toHaveLength(1);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'done', outcome: 'completed' }));
+    expect(fs.readFileSync(path.join(server.env.workspace, 'during-steer.txt'), 'utf8')).toBe('completed');
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests.every((provider) => provider.maxTokens === 16_384)).toBe(true);
+    expect((await steer(session.id)).status).toBe(409);
+  });
+
   it('rejects concurrent edits or turns in one session while allowing independent sessions and a clean stop', async () => {
     const server = await createServer((req) => req.messages.findLast((message) => message.role === 'user')?.content === 'Ожидай подтверждения'
       ? [{ type: 'tool_call', call: { id: 'confirm-write', name: 'write_file', arguments: { path: 'cancelled.txt', content: 'must not run' } } }]
@@ -120,7 +169,7 @@ describe('HTTP server', () => {
     cleanups.push(server.close);
     const health = await request<{ ok: boolean; name: string; version: string }>(server, '/api/health');
     expect(health.status).toBe(200);
-    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.9.12' });
+    expect(health.data).toMatchObject({ ok: true, name: 'CodesSkal', version: '0.9.13' });
 
     const config = await request<{ config: { provider: string; agent: { maxSteps: number } }; capabilities: { media: { available: boolean }; profiles: Array<{ id: string; ready: boolean }> } }>(server, '/api/config');
     expect(config.status).toBe(200);

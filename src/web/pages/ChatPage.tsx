@@ -43,7 +43,6 @@ export function ChatPage() {
   const selectedProfile = useAppStore((s) => s.selectedProfile);
   const capabilities = useAppStore((s) => s.capabilities);
   const loadSession = useAppStore((s) => s.loadSession);
-  const stopStreaming = useAppStore((s) => s.stopStreaming);
   const forkSession = useAppStore((s) => s.forkSession);
   const editUserMessage = useAppStore((s) => s.editUserMessage);
   const rollbackMessage = useAppStore((s) => s.rollbackMessage);
@@ -88,19 +87,6 @@ export function ChatPage() {
     }).finally(() => { if (!controller.signal.aborted) setLoadingSession(false); });
     return () => controller.abort();
   }, [id, hydrated, loadSession, navigate, newSession, toast]);
-
-  useEffect(() => {
-    if (streaming && !loadingSession && (!id || id === activeSessionId)) {
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          stopStreaming();
-        }
-      };
-      document.addEventListener('keydown', onKey);
-      return () => document.removeEventListener('keydown', onKey);
-    }
-  }, [streaming, stopStreaming, loadingSession, id, activeSessionId]);
 
   useEffect(() => {
     setShowCompactionSummary(false);

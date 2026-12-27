@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AppConfig, ProviderProfile } from './types.js';
 import { deepMerge, ensureDir, readJsonFile, writeFileAtomic } from './util.js';
+import { DEFAULT_AGENT_OUTPUT_TOKENS } from './settings-defaults.js';
 
 export function getHomeDir(): string {
   const dir = process.env.CODESKAL_HOME?.trim() || path.join(os.homedir(), '.codeskal');
@@ -65,7 +65,7 @@ function profile(input: Partial<ProviderProfile> & Pick<ProviderProfile, 'id' | 
 
 export function defaultConfig(): AppConfig {
   return {
-    version: 1,
+    version: 2,
     provider: 'deepseek',
     profiles: {
       deepseek: profile({
@@ -134,7 +134,7 @@ export function defaultConfig(): AppConfig {
     agent: {
       defaultMode: 'agent',
       maxSteps: 24,
-      maxTokens: 4096,
+      maxTokens: DEFAULT_AGENT_OUTPUT_TOKENS,
       temperature: null,
       customInstructions: '',
       autoCompact: true,
@@ -195,20 +195,7 @@ function mergeComputerConfig(defaults: AppConfig['computer'], config?: Partial<A
 
 export function loadConfig(): AppConfig {
   ensureHome();
-  const defaults = defaultConfig();
-  let stored: Partial<AppConfig> = {};
-  try {
-    stored = JSON.parse(fs.readFileSync(configPath(), 'utf8')) as Partial<AppConfig>;
-  } catch {
-    stored = {};
-  }
-  // Profiles are merged individually so new built-in providers appear after upgrades while user edits survive.
-  const mergedProfiles: Record<string, ProviderProfile> = { ...defaults.profiles };
-  for (const [id, p] of Object.entries(stored.profiles ?? {})) {
-    mergedProfiles[id] = { ...(defaults.profiles[id] ?? {}), ...p, id };
-  }
-  const merged = deepMerge(defaults, { ...stored, profiles: mergedProfiles, computer: mergeComputerConfig(defaults.computer, stored.computer) });
-  merged.version = 1;
+  const merged = loadStoredConfig();
   if (!merged.profiles[merged.provider]) merged.provider = 'deepseek';
   return applyEnvToProfiles(merged);
 }
@@ -218,7 +205,7 @@ export function saveConfig(config: AppConfig): AppConfig {
   ensureHome();
   const defaults = defaultConfig();
   const clean = deepMerge(defaults, { ...config, computer: mergeComputerConfig(defaults.computer, config.computer) });
-  clean.version = 1;
+  clean.version = defaults.version;
   if (!clean.profiles[clean.provider]) clean.provider = 'deepseek';
   writeFileAtomic(configPath(), `${JSON.stringify(clean, null, 2)}\n`);
   return applyEnvToProfiles(clean);
@@ -232,7 +219,12 @@ export function loadStoredConfig(): AppConfig {
   for (const [id, p] of Object.entries(stored.profiles ?? {})) {
     mergedProfiles[id] = { ...(defaults.profiles[id] ?? {}), ...p, id };
   }
-  return deepMerge(defaults, { ...stored, profiles: mergedProfiles, computer: mergeComputerConfig(defaults.computer, stored.computer) });
+  const merged = deepMerge(defaults, { ...stored, profiles: mergedProfiles, computer: mergeComputerConfig(defaults.computer, stored.computer) });
+  if ((stored.version ?? 1) === 1 && stored.agent?.maxTokens === 4096) {
+    merged.agent.maxTokens = DEFAULT_AGENT_OUTPUT_TOKENS;
+  }
+  merged.version = defaults.version;
+  return merged;
 }
 
 export function getActiveProfile(config: AppConfig, id?: string): ProviderProfile {

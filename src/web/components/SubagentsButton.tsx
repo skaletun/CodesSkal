@@ -5,11 +5,10 @@ import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
 import { toolTitle } from './ToolCard';
 
-function flattenAgents(agent: SubagentActivity, live: boolean): SubagentActivity[] {
-  const status = !live && agent.status === 'running' ? 'cancelled' : agent.status;
+function flattenAgents(agent: SubagentActivity): SubagentActivity[] {
   return [
-    { ...agent, status },
-    ...(agent.children ?? []).flatMap((child) => flattenAgents(child, live)),
+    agent,
+    ...(agent.children ?? []).flatMap(flattenAgents),
   ];
 }
 
@@ -24,17 +23,15 @@ const statusIcons = {
 export function SubagentsButton() {
   const { t, locale } = useI18n();
   const messages = useAppStore((s) => s.messages);
-  const activeToolCalls = useAppStore((s) => s.activeToolCalls);
   const approvals = useAppStore((s) => s.pendingApprovals);
+  const streaming = useAppStore((s) => s.streaming);
+  const resumeSubagent = useAppStore((s) => s.resumeSubagent);
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const agents = useMemo(() => {
-    const liveIds = new Set(Object.values(activeToolCalls).map((call) => call.result?.subagent?.id));
-    return messages.flatMap(({ toolResult }) => toolResult?.subagent ? flattenAgents(toolResult.subagent, liveIds.has(toolResult.subagent.id)) : []).reverse();
-  }, [messages, activeToolCalls]);
+  const agents = useMemo(() => messages.flatMap(({ toolResult }) => toolResult?.subagent ? flattenAgents(toolResult.subagent) : []).reverse(), [messages]);
   const running = agents.filter((agent) => agent.status === 'running');
   const finished = agents.filter((agent) => agent.status !== 'running');
   const selected = agents.find((agent) => agent.id === selectedId);
@@ -140,6 +137,12 @@ export function SubagentsButton() {
                   <span data-status={statusOf(selected)} role="status">{t(`subagents.${statusOf(selected)}`)}</span>
                   <span>{selected.profile} / {selected.model}</span>
                 </div>
+                {selected.resumable && messages.some(({ toolResult }) => toolResult?.subagent?.id === selected.id) && (
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={streaming}
+                    onClick={() => resumeSubagent(selected.id, selected.title)}>
+                    {locale === 'en' ? 'Resume subagent' : 'Возобновить субагента'}
+                  </button>
+                )}
                 {selected.task && <section><h3>{t('subagents.task')}</h3><p>{selected.task}</p></section>}
                 {!!selected.steps?.length && (
                   <section>

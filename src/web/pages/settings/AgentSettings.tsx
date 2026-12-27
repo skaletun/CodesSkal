@@ -4,6 +4,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../lib/i18n';
 import { postJson, putJson, type Capabilities } from '../../lib/api';
 import type { ModeDefinition } from '../../../core/types';
+import { DEFAULT_AGENT_OUTPUT_TOKENS, MAX_AGENT_OUTPUT_TOKENS } from '../../../core/settings-defaults';
 import { Modal } from '../../components/Modal';
 import { modeIcon } from '../../components/ModeControl';
 import { SettingRow, Toggle } from './controls';
@@ -23,7 +24,7 @@ function formFromConfig(config: import('../../../core/types').AppConfig): AgentF
   return {
     defaultMode: config.agent.defaultMode || 'agent',
     maxSteps: config.agent.maxSteps ?? 24,
-    maxTokens: config.agent.maxTokens ?? 4096,
+    maxTokens: config.agent.maxTokens ?? DEFAULT_AGENT_OUTPUT_TOKENS,
     temperature: config.agent.temperature === null || config.agent.temperature === undefined ? '' : String(config.agent.temperature),
     customInstructions: config.agent.customInstructions || '',
     autoCompact: config.agent.autoCompact !== false,
@@ -44,7 +45,7 @@ export function AgentSettings() {
   const toast = useAppStore((s) => s.toast);
   const cwd = session?.cwd || workspaces?.current || '';
   const [form, setForm] = useState<AgentForm>(() => (config ? formFromConfig(config) : {
-    defaultMode: 'agent', maxSteps: 24, maxTokens: 4096, temperature: '', customInstructions: '', autoCompact: true, contextBudgetTokens: 64000, compactThresholdPercent: 72,
+    defaultMode: 'agent', maxSteps: 24, maxTokens: DEFAULT_AGENT_OUTPUT_TOKENS, temperature: '', customInstructions: '', autoCompact: true, contextBudgetTokens: 64000, compactThresholdPercent: 72,
   }));
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -73,7 +74,7 @@ export function AgentSettings() {
         agent: {
           defaultMode: form.defaultMode,
           maxSteps: Math.min(64, Math.max(1, Math.trunc(Number(form.maxSteps) || 24))),
-          maxTokens: Math.min(32_000, Math.max(256, Math.trunc(Number(form.maxTokens) || 4096))),
+          maxTokens: Math.min(MAX_AGENT_OUTPUT_TOKENS, Math.max(256, Math.trunc(Number(form.maxTokens) || DEFAULT_AGENT_OUTPUT_TOKENS))),
           temperature: temperature === null || !Number.isFinite(temperature) ? null : temperature,
           customInstructions: form.customInstructions,
           autoCompact: form.autoCompact,
@@ -140,7 +141,7 @@ export function AgentSettings() {
             <input type="number" className="input input-number" min={1} max={64} value={form.maxSteps} onChange={(e) => update('maxSteps', Number(e.target.value))} aria-label={t('settings.agent.maxSteps')} />
           </SettingRow>
           <SettingRow title={t('settings.agent.maxTokens')} desc={t('settings.agent.maxTokensHint')}>
-            <input type="number" className="input input-number" min={256} max={32000} step={256} value={form.maxTokens} onChange={(e) => update('maxTokens', Number(e.target.value))} aria-label={t('settings.agent.maxTokens')} />
+            <input type="number" className="input input-number" min={256} max={MAX_AGENT_OUTPUT_TOKENS} step={256} value={form.maxTokens} onChange={(e) => update('maxTokens', Number(e.target.value))} aria-label={t('settings.agent.maxTokens')} />
           </SettingRow>
           <SettingRow title={t('settings.agent.temperature')} desc={t('settings.agent.temperatureHint')}>
             <input type="number" className="input input-number" min={0} max={2} step={0.1} placeholder="auto" value={form.temperature} onChange={(e) => update('temperature', e.target.value)} aria-label={t('settings.agent.temperature')} />

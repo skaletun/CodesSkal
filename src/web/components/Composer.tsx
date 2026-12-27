@@ -98,6 +98,7 @@ export function Composer() {
   const clearQueuedMessages = useAppStore((s) => s.clearQueuedMessages);
   const resumeQueuedMessages = useAppStore((s) => s.resumeQueuedMessages);
   const stopStreaming = useAppStore((s) => s.stopStreaming);
+  const steerQueuedMessage = useAppStore((s) => s.steerQueuedMessage);
   const setProfile = useAppStore((s) => s.setProfile);
   const setModel = useAppStore((s) => s.setModel);
   const setReasoningEffort = useAppStore((s) => s.setReasoningEffort);
@@ -548,7 +549,14 @@ export function Composer() {
                   <span className="queue-index">{index + 1}</span>
                   <span className="queue-item-text" title={item.text}>{item.text.replace(/\s+/g, ' ').trim() || (locale === 'en' ? '(attachments)' : '(вложения)')}</span>
                   {item.attachments.length > 0 && <span className="queue-attach-count" title={item.attachments.map((a) => a.name).join(', ')}>{item.attachments.length} {locale === 'en' ? 'att.' : 'влож.'}</span>}
-                  <button type="button" className="queue-remove" onClick={() => removeQueuedMessage(item.id)} title={locale === 'en' ? 'Remove from queue' : 'Убрать из очереди'} aria-label={locale === 'en' ? 'Remove from queue' : 'Убрать из очереди'}><X size={12} /></button>
+                  {streaming && (
+                    <button type="button" className="queue-steer" disabled={item.steering}
+                      onClick={() => void steerQueuedMessage(item.id)}
+                      title={locale === 'en' ? 'Deliver to the current run at the next step' : 'Передать в текущий ход на следующем шаге'}>
+                      {item.steering ? (locale === 'en' ? 'Sending…' : 'Передаётся…') : (locale === 'en' ? 'Send now' : 'Отправить сейчас')}
+                    </button>
+                  )}
+                  <button type="button" className="queue-remove" disabled={item.steering} onClick={() => removeQueuedMessage(item.id)} title={locale === 'en' ? 'Remove from queue' : 'Убрать из очереди'} aria-label={locale === 'en' ? 'Remove from queue' : 'Убрать из очереди'}><X size={12} /></button>
                 </div>
               ))}
             </div>
@@ -904,7 +912,7 @@ export function Composer() {
               {streaming ? <ListOrdered size={16} strokeWidth={2.2} /> : <ArrowUp size={18} strokeWidth={2.4} />}
             </button>
             {streaming && (
-              <button type="button" className="send-btn stop-btn" onClick={stopStreaming} aria-label={t('chat.stop')} title={`${t('chat.stop')} (Esc)`}>
+              <button type="button" className="send-btn stop-btn" onClick={stopStreaming} aria-label={t('chat.stop')} title={t('chat.stop')}>
                 <Square size={13} fill="currentColor" />
               </button>
             )}

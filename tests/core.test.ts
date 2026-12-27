@@ -6,7 +6,7 @@ import { CodesSkalStore } from '../src/core/store.js';
 import { getGitDiff, getGitLog, getGitStatus, gitCommit, gitInit } from '../src/core/git.js';
 import { executeTool } from '../src/core/tools/index.js';
 import type { ToolContext } from '../src/core/tools/types.js';
-import { loadConfig, saveConfig, getActiveProfile, providerReadiness } from '../src/core/config.js';
+import { configPath, loadConfig, loadStoredConfig, saveConfig, getActiveProfile, providerReadiness } from '../src/core/config.js';
 import { checkMediaTools, analyzeAudio } from '../src/core/media/audio.js';
 import { extractVideoFrames } from '../src/core/media/video.js';
 import { setupTestEnv, writeTree, type TestEnv } from './helpers.js';
@@ -126,6 +126,20 @@ describe('context loading', () => {
     expect(disabled.plugins.find((p) => p.id === 'sample-plugin')?.enabled).toBe(false);
     expect(disabled.commands.find((c) => c.name === 'hello')).toBeUndefined();
   });
+});
+
+it('upgrades the old output default while preserving explicit token limits', () => {
+  const env = setupTestEnv();
+  try {
+    expect(loadConfig().agent.maxTokens).toBe(16_384);
+    for (const [version, tokens, expected] of [[1, 4096, 16_384], [1, 8192, 8192], [2, 4096, 4096]]) {
+      fs.writeFileSync(configPath(), JSON.stringify({ version, agent: { maxTokens: tokens } }));
+      expect(loadConfig().agent.maxTokens).toBe(expected);
+      expect(loadStoredConfig().agent.maxTokens).toBe(expected);
+    }
+  } finally {
+    env.cleanup();
+  }
 });
 
 describe('built-in tools', () => {

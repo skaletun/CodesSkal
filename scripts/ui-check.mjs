@@ -882,6 +882,24 @@ try {
   };
   await newChat.click();
   await page.waitForSelector('.empty-hero');
+  await sendPrompt('Открытый ход для очереди');
+  const steerApproval = page.locator('.approval-card', { hasText: 'steer-check.txt' });
+  await steerApproval.waitFor();
+  await sendPrompt('Вставить в этот ход');
+  await page.locator('.queue-steer').click();
+  await page.getByRole('button', { name: 'Передаётся…' }).waitFor();
+  await page.keyboard.press('Escape');
+  check('sending a selected queued message and pressing Escape leave the active tool running', await steerApproval.isVisible());
+  await steerApproval.locator('.btn-secondary').click();
+  await page.locator('.assistant-markdown', { hasText: 'Уточнение получено в текущем ходе.' }).waitFor();
+  await page.locator('.composer .stop-btn').waitFor({ state: 'hidden' });
+  const steeredHistory = await api(`/api/sessions/${new URL(page.url()).pathname.split('/').pop()}`);
+  check('a selected queued message is delivered once in the current turn',
+    steeredHistory.messages.filter((m) => m.content === 'Вставить в этот ход' && m.meta?.steerId).length === 1
+      && !steeredHistory.messages.some((m) => m.meta?.runInterrupted)
+      && !(await page.locator('.queue-panel').count()));
+  await newChat.click();
+  await page.waitForSelector('.empty-hero');
   await sendPrompt('Параллельная сессия A');
   const approvalA = page.locator('.approval-card', { hasText: 'parallel-A.txt' });
   await approvalA.waitFor();
@@ -1006,6 +1024,24 @@ try {
   }));
   await subagentsPanel.getByRole('button', { name: 'К списку субагентов' }).click();
   check('returning from a worker shows the completed list', await subagentsPanel.getByRole('region', { name: 'Завершённые' }).isVisible());
+
+  const resumeChat = (await api('/api/sessions', 'POST', { cwd: workspace, title: 'Проверка возобновления субагента' })).session;
+  await page.goto(`${base}/chat/${resumeChat.id}`, { waitUntil: 'networkidle' });
+  await sendPrompt('Проверка фоновой работы субагента');
+  await spawnApproval.locator('.btn-secondary').click();
+  await childApproval.waitFor();
+  await page.locator('.composer .stop-btn').click();
+  await page.locator('.composer .stop-btn').waitFor({ state: 'hidden' });
+  const interruptedWorker = (await api('/api/sessions/' + resumeChat.id)).messages.find((m) => m.toolResult?.subagent).toolResult.subagent;
+  await page.reload({ waitUntil: 'networkidle' });
+  await subagentsButton.click();
+  await subagentsPanel.getByRole('button', { name: /Дочерняя проверка/ }).click();
+  await subagentsPanel.getByRole('button', { name: 'Возобновить субагента' }).click();
+  await page.locator('.assistant-markdown', { hasText: 'Дочерняя проверка возобновлена.' }).waitFor();
+  const resumedWorker = (await api('/api/sessions/' + resumeChat.id)).messages.find((m) => m.toolResult?.subagent).toolResult.subagent;
+  check('a stopped worker resumes with the same identity and model after reopening the chat',
+    interruptedWorker.resumable && resumedWorker.id === interruptedWorker.id
+      && resumedWorker.model === interruptedWorker.model && resumedWorker.status === 'done');
 
   // Author and call a new tool through the ordinary chat approval flow.
   await page.goto(base, { waitUntil: 'networkidle' });
