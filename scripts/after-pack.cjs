@@ -16,6 +16,12 @@ exports.default = async function afterPack(context) {
   const resources = platform === 'darwin'
     ? path.join(context.appOutDir, `${productFilename}.app`, 'Contents', 'Resources')
     : path.join(context.appOutDir, 'resources');
+  if (platform === 'win32' && !fs.existsSync(path.join(resources, 'app', 'dist', 'native', 'codeskal-computer-use.exe'))) {
+    throw new Error('В сборке отсутствует служба ComputerUse. Выполните npm run build:computer.');
+  }
+  if (platform === 'win32' && !fs.existsSync(path.join(resources, 'app', 'dist', 'native', 'codeskal-run-command.exe'))) {
+    throw new Error('В сборке отсутствует служба запуска команд. Выполните npm run build:run-command.');
+  }
   const nodeModules = path.join(resources, 'app', 'node_modules');
   if (!fs.existsSync(nodeModules)) return;
 

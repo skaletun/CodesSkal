@@ -91,6 +91,20 @@ function describeAction(action: ComputerAction): string {
   return action.type;
 }
 
+const ACTION_ACTIVITY: Record<ComputerAction['type'], [string, string]> = {
+  move: ['Перемещает курсор', 'Moving pointer'],
+  click: ['Нажимает', 'Clicking'],
+  double_click: ['Нажимает дважды', 'Double-clicking'],
+  right_click: ['Нажимает правой кнопкой', 'Right-clicking'],
+  middle_click: ['Нажимает средней кнопкой', 'Middle-clicking'],
+  drag: ['Перетаскивает', 'Dragging'],
+  scroll: ['Прокручивает', 'Scrolling'],
+  type: ['Вводит текст', 'Typing'],
+  key: ['Нажимает клавишу', 'Pressing a key'],
+  hotkey: ['Нажимает сочетание клавиш', 'Pressing a shortcut'],
+  wait: ['Ждёт', 'Waiting'],
+};
+
 function actionsFromArgs(args: Record<string, unknown>): TargetedAction[] {
   if (args.actions !== undefined && !Array.isArray(args.actions)) throw new Error('actions должен быть массивом.');
   if (args.actions !== undefined && args.action !== undefined) throw new Error('Укажите action или actions.');
@@ -227,14 +241,21 @@ async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
   const mode = configuredMode === 'act' && MODES.includes(args.mode as ComputerUseMode) ? args.mode as ComputerUseMode : configuredMode;
   const controller = controllerFactory();
   controller.configure(ctx.config.computer);
+  const progress = (ru: string, en: string, window?: DesktopWindow) => {
+    const step = ctx.config.ui.locale === 'en' ? en : ru;
+    ctx.progress?.(window?.title ? `${step} · ${window.title}` : step);
+  };
   if (operation === 'windows') {
     if (!controller.listWindows) return fail('Драйвер не поддерживает список окон.');
+    progress('Ищет открытые окна', 'Finding open windows');
     const windows = await controller.listWindows();
-    return ok(windows.length ? windows.map((item) => `${item.id} ${item.active ? '[активное] ' : ''}${item.title}`).join('\n') : 'В области захвата нет открытых окон.', { summary: `Окна · ${windows.length}`, metadata: { windows } });
+    ctx.signal?.throwIfAborted();
+    return ok(windows.length ? windows.map((item) => `${item.id} ${item.active ? '[активное] ' : ''}${item.title}`).join('\n') : 'В области захвата нет открытых окон.', { summary: `Окна · ${windows.length}`, metadata: { operation, windows } });
   }
 
   const targetId = args.window_id !== undefined ? String(args.window_id) : frame?.window?.id ?? (operation === 'inspect' ? 'active' : undefined);
   if ((targetId || args.focus_window === true) && (!targetId || !controller.windowInfo)) return fail('Для этой операции нужен поддерживаемый идентификатор окна.');
+  if (targetId) progress('Определяет окно', 'Locating window');
   let window = targetId ? await controller.windowInfo!(targetId) : undefined;
   const screen = window ? { width: window.bounds.width, height: window.bounds.height } : await controller.screenInfo();
   const bounds = window?.bounds ?? { left: 0, top: 0, ...screen };
@@ -244,6 +265,8 @@ async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
   let elements: DesktopElement[] = [];
   let actionError = '';
   let captureError = '';
+  let inspectionError = '';
+  let focusedWindow = false;
   let screenshot: ScreenCapture | undefined;
   const executed: ComputerAction[] = [];
   const delay = Math.min(5000, Math.max(0, Math.round(ctx.config.computer.stepDelayMs ?? 130)));
@@ -262,12 +285,17 @@ async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
       }
       if (window && args.focus_window === true && !window.active) {
         ctx.signal?.throwIfAborted();
+        progress('Переключается на окно', 'Switching to window', window);
         window = await controller.windowInfo!(window.id, true);
+        focusedWindow = true;
         if (prepared.length && !sameBounds(window.bounds, bounds)) throw new Error('При переключении окно переместилось. Запросите новый кадр.');
       }
       if (window && !window.active) throw new Error('Окно не находится на переднем плане. Передайте focus_window или выберите другое окно.');
       for (const [index, action] of prepared.entries()) {
         ctx.signal?.throwIfAborted();
+        const [ru, en] = ACTION_ACTIVITY[action.type];
+        const step = prepared.length > 1 ? ` (${index + 1}/${prepared.length})` : '';
+        progress(ru + step, en + step, window);
         if (window && index > 0) {
           const current = await controller.windowInfo!(window.id);
           if (!current.active || !sameBounds(current.bounds, bounds)) throw new Error('Окно сменилось или переместилось между действиями. Остаток пакета остановлен.');
@@ -304,16 +332,21 @@ async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
 
   let observedWindow = window;
   if (!ctx.signal?.aborted) {
-    if (observe && prepared.length && mode === 'act' && settle) await sleep(settle, ctx.signal);
-    if (window) {
+    if (observe && prepared.length && mode === 'act' && settle) {
+      progress('Ждёт обновления экрана', 'Waiting for the screen to update', window);
+      await sleep(settle, ctx.signal).catch((error) => { if (!ctx.signal?.aborted) throw error; });
+    }
+    if (window && !ctx.signal?.aborted) {
       try { observedWindow = await controller.windowInfo!(window.id); }
       catch (error) { observedWindow = undefined; captureError = errorMessage(error); }
     }
-    if (operation === 'inspect' && observedWindow) {
+    if (operation === 'inspect' && observedWindow && !ctx.signal?.aborted) {
+      progress('Изучает элементы окна', 'Inspecting window elements', observedWindow);
       try { elements = await controller.listElements?.(observedWindow) ?? []; }
-      catch (error) { lines.push(`Дерево элементов недоступно: ${errorMessage(error)}.`); }
+      catch (error) { inspectionError = errorMessage(error); lines.push(`Дерево элементов недоступно: ${inspectionError}.`); }
     }
-    if (observe && !captureError) {
+    if (observe && !captureError && !ctx.signal?.aborted) {
+      progress('Снимает экран', 'Capturing screen', observedWindow);
       try {
         if (observedWindow && !observedWindow.active) throw new Error('Выбранное окно ушло с переднего плана. Получите снимок активного окна или верните нужное окно на передний план.');
         screenshot = await controller.capture({
@@ -324,7 +357,20 @@ async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
       } catch (error) { captureError = errorMessage(error); }
     }
   }
-  ctx.signal?.throwIfAborted();
+  const foreground = !ctx.signal?.aborted && (screenshot || elements.length) && !observedWindow && controller.windowInfo
+    ? await controller.windowInfo('active').then((current) => current.id, () => undefined)
+    : undefined;
+  const displayWindow = observedWindow ?? window;
+  const activity = {
+    tool: 'ComputerUse', operation, mode, screen, executed: executed.length, requested: prepared.length, actionMs,
+    ...(displayWindow ? { window: displayWindow } : {}),
+    ...(focusedWindow ? { focusedWindow: true } : {}),
+  };
+  if (ctx.signal?.aborted) {
+    return fail(`${lines.join('\n')}\nВыполнение остановлено пользователем.`, {
+      summary: 'Отменено', metadata: { ...activity, cancelled: true },
+    });
+  }
   let imagePart: ImagePart | undefined;
   if (screenshot) {
     const dir = path.join(artifactsDir(), 'computer');
@@ -336,7 +382,6 @@ async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
   let frameId: string | undefined;
   if (screenshot || elements.length) {
     const afterBounds = observedWindow?.bounds ?? { left: 0, top: 0, width: screenshot?.screenWidth ?? bounds.width, height: screenshot?.screenHeight ?? bounds.height };
-    const foreground = !observedWindow && controller.windowInfo ? await controller.windowInfo('active').then((current) => current.id, () => undefined) : undefined;
     frameId = attachFrame(owner, screenshot, afterBounds, elements, observedWindow, foreground);
     if (screenshot) lines.push(`Снимок ${screenshot.width}×${screenshot.height}, frame_id ${frameId}. Для координат на этом снимке используйте coordinate_space=screenshot.`);
     else lines.push(`Осмотр окна, frame_id ${frameId}.`);
@@ -349,9 +394,11 @@ async function runComputerUse(args: Record<string, unknown>, ctx: ToolContext) {
     ...(failure ? fail(lines.join('\n')) : ok(lines.join('\n'))),
     summary: failure ? 'ComputerUse · действие или наблюдение прервано' : `ComputerUse · ${executed.length ? describeActions(executed).slice(0, 100) : window?.title || 'снимок экрана'}`,
     ...(imagePart ? { media: [imagePart] } : {}),
-    metadata: { tool: 'ComputerUse', mode, screen, executed: executed.length, requested: prepared.length, actionMs,
+    metadata: { ...activity,
       ...(frameId ? { frameId } : {}), ...(screenshot ? { screenshotWidth: screenshot.width, screenshotHeight: screenshot.height } : {}),
-      ...(observedWindow ? { window: observedWindow } : {}), ...(actionError ? { error: actionError } : {}) },
+      ...(operation === 'inspect' ? { elements: elements.map(({ name, role }) => ({ name, role })) } : {}),
+      ...(actionError ? { error: actionError } : {}), ...(captureError ? { captureError } : {}),
+      ...(inspectionError ? { inspectionError } : {}) },
   };
 }
 
@@ -380,6 +427,9 @@ export const computerUseTool: ToolDefinition = {
   category: 'exec',
   async execute(args, ctx) {
     try { return await onDesktop(ctx.signal, () => runComputerUse(args, ctx)); }
-    catch (error) { return fail(`ComputerUse: ${errorMessage(error)}`); }
+    catch (error) {
+      if (ctx.signal?.aborted) return fail('Выполнение остановлено пользователем.', { summary: 'Отменено', metadata: { cancelled: true } });
+      return fail(`ComputerUse: ${errorMessage(error)}`);
+    }
   },
 };

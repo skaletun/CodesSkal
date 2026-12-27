@@ -266,6 +266,7 @@ describe('ComputerUse tool for ordinary sessions', () => {
     const fake = new FakeToolComputer();
     setComputerUseControllerFactory(() => fake);
     cleanups.push(() => setComputerUseControllerFactory(() => new ComputerController()));
+    const progress: string[] = [];
     const result: ToolResult = await computerUseTool.execute({
       actions: [
         { type: 'click', x: 500, y: 500 },
@@ -273,9 +274,12 @@ describe('ComputerUse tool for ordinary sessions', () => {
         { type: 'key', key: 'ENTER' },
       ],
       settle_ms: 0,
-    }, context());
+    }, { ...context(), progress: (message) => progress.push(message) });
     expect(result.ok).toBe(true);
     expect(fake.executed.map((a) => a.type)).toEqual(['click', 'type', 'key']);
+    expect(progress).toContain('Вводит текст (2/3)');
+    expect(progress.at(-1)).toBe('Снимает экран');
+    expect(progress.join('\n')).not.toContain('Привет');
     expect(result.output).toContain('ComputerUse выполнил 3 из 3');
     expect(result.summary).toContain('ComputerUse');
     expect(result.media).toHaveLength(1);
@@ -283,6 +287,24 @@ describe('ComputerUse tool for ordinary sessions', () => {
     expect(part.type).toBe('image');
     if (part.type === 'image') expect(fs.existsSync(part.path!)).toBe(true);
     expect(result.metadata).toMatchObject({ tool: 'ComputerUse', mode: 'act', executed: 3, requested: 3, screen: { width: 1920, height: 1080 } });
+  });
+
+  it('reports the completed actions when the user stops the batch', async () => {
+    const stop = new AbortController();
+    const fake = new class extends FakeToolComputer {
+      async execute(action: ComputerAction) {
+        await super.execute(action);
+        stop.abort();
+      }
+    }();
+    setComputerUseControllerFactory(() => fake);
+    cleanups.push(() => setComputerUseControllerFactory(() => new ComputerController()));
+    const result = await computerUseTool.execute({ actions: [{ type: 'click' }, { type: 'click' }] },
+      { ...context(), signal: stop.signal });
+    expect(fake.executed).toHaveLength(1);
+    expect(result.ok).toBe(false);
+    expect(result.metadata).toMatchObject({ cancelled: true, executed: 1, requested: 2 });
+    expect(result.media).toBeUndefined();
   });
   it('uses pixel coordinates when requested and supports dry-run, guide and observe-only modes', async () => {
     tempHome();

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import * as tar from 'tar';
+import sharp from 'sharp';
 import { MarketplaceService, startServer } from '../dist/server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -1103,6 +1104,75 @@ try {
   } finally {
     await page.unroute('**/api/chat/stream', researchRoute);
   }
+
+  const computerSession = (await api('/api/sessions', 'POST', { cwd: workspace, title: 'Проверка ComputerUse' })).session;
+  const computerCall = { id: 'check-computer', name: 'computer_use', arguments: { operation: 'inspect' } };
+  const framePng = await sharp({ create: { width: 320, height: 180, channels: 3, background: '#293d5c' } }).png().toBuffer();
+  const frame = {
+    type: 'image', mimeType: 'image/png', alt: 'Проверочный снимок',
+    dataUrl: `data:image/png;base64,${framePng.toString('base64')}`,
+  };
+  const computerResult = { ok: true, output: 'Технический frame_id', media: [frame],
+    metadata: { operation: 'inspect', window: { title: 'Проверочное окно' } } };
+  running.runtime.store.addMessage(computerSession.id, {
+    role: 'tool', content: computerResult.output, toolName: computerCall.name, toolCallId: computerCall.id, toolResult: computerResult,
+  });
+  running.runtime.store.addMessage(computerSession.id, {
+    role: 'user', content: 'Медиа из результата инструмента', parts: [frame],
+    meta: { toolMedia: true, toolCallId: computerCall.id, toolName: computerCall.name },
+  });
+  await page.goto(base + '/chat/' + computerSession.id, { waitUntil: 'networkidle' });
+  const computerRow = page.locator('.computer-activity');
+  await computerRow.locator('summary').waitFor();
+  const computerLabel = await computerRow.locator('summary').innerText();
+  check('ComputerUse history has one compact activity with no separate controls or media card',
+    await computerRow.count() === 1 && await computerRow.locator('button').count() === 0
+    && await page.locator('.msg-row-media').count() === 0
+    && computerLabel.includes('Осмотрено окно') && computerLabel.includes('Проверочное окно'),
+    computerLabel);
+  await computerRow.locator('summary').press('Enter');
+  const computerImage = computerRow.getByRole('img', { name: 'Проверочное окно' });
+  await computerImage.waitFor();
+  await computerImage.evaluate((image) => image.decode());
+  check('ComputerUse shows the uncut frame in the same row', await computerImage.isVisible());
+
+  const liveCall = { ...computerCall, id: 'check-computer-live', arguments: { action: { type: 'wait', amount: 900 } } };
+  const liveResult = { ok: false, output: 'Не удалось получить кадр.',
+    metadata: { operation: 'act', mode: 'act', executed: 1, requested: 2, captureError: 'Не удалось получить кадр.' } };
+  await page.evaluate(({ sessionId, call }) => {
+    const fetchDefault = window.fetch;
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith('/api/chat/stream')) return fetchDefault(input, init);
+      const encode = (event) => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encode({ type: 'run_start', sessionId, runId: 'computer-ui-test' }));
+          controller.enqueue(encode({ type: 'tool_start', call, approvalRequired: false }));
+          controller.enqueue(encode({ type: 'tool_progress', callId: call.id, message: 'Ждёт (2/2)' }));
+          window.finishComputerTest = (events) => {
+            for (const event of events) controller.enqueue(encode(event));
+            controller.close();
+            window.fetch = fetchDefault;
+          };
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } }));
+    };
+  }, { sessionId: computerSession.id, call: liveCall });
+  await sendPrompt('Проверь ход ComputerUse');
+  const runningComputer = computerRow.filter({ hasText: 'Ждёт (2/2)' });
+  await runningComputer.waitFor();
+  check('ComputerUse reports live actions without an extra button', await runningComputer.locator('button').count() === 0);
+  const liveMessage = running.runtime.store.addMessage(computerSession.id, {
+    role: 'tool', content: liveResult.output, toolName: liveCall.name, toolCallId: liveCall.id, toolResult: liveResult,
+  });
+  await page.evaluate(({ sessionId, call, result, message }) => window.finishComputerTest([
+    { type: 'tool_end', call, result, message }, { type: 'done', sessionId, outcome: 'completed' }, { type: 'stream_end' },
+  ]), { sessionId: computerSession.id, call: liveCall, result: liveResult, message: liveMessage });
+  const failedComputer = page.locator('.computer-activity[data-status="failed"]');
+  await failedComputer.waitFor();
+  check('ComputerUse shows the error and partial action count directly in the chat',
+    (await failedComputer.innerText()).includes('Выполнено 1 из 2') && (await failedComputer.innerText()).includes(liveResult.output)
+    && await runningComputer.count() === 0);
 
   // Mobile layout sanity.
   await page.setViewportSize({ width: 390, height: 844 });

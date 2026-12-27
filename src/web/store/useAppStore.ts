@@ -473,7 +473,7 @@ export const useAppStore = create<AppState>((set, get) => {
           const nextMessages = run.view.messages.some((m) => m.id === event.message.id)
             ? [...run.view.messages]
             : [...run.view.messages, event.message];
-          if (event.result.media?.length) {
+          if (event.result.media?.length && event.call.name !== 'computer_use') {
             const mediaId = `live_media_${event.call.id}`;
             if (!nextMessages.some((m) => m.id === mediaId)) {
               nextMessages.push({

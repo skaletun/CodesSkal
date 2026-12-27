@@ -14,6 +14,7 @@ import { PinnedPlan } from '../components/PinnedPlan';
 import { PinnedGoal } from '../components/PinnedGoal';
 import { LogoMark } from '../components/Logo';
 import { ToolCard } from '../components/ToolCard';
+import { computerUseImage } from '../components/ComputerUseActivity';
 import { Markdown as LazyMarkdown } from '../components/LazyMarkdown';
 
 const SUGGESTION_ICONS = [FolderTree, Bug, FileText, ListChecks];
@@ -103,6 +104,14 @@ export function ChatPage() {
       for (const call of message.toolCalls ?? []) map.set(call.id, call);
     }
     return map;
+  }, [messages]);
+
+  const visibleMessages = useMemo(() => {
+    const computerFrames = new Set(messages.filter((message) =>
+      message.role === 'tool' && message.toolName === 'computer_use' && computerUseImage(message.toolResult))
+      .map((message) => message.toolCallId));
+    return messages.filter((message) => !message.meta?.toolMedia || typeof message.meta.toolCallId !== 'string'
+      || !computerFrames.has(message.meta.toolCallId));
   }, [messages]);
 
   const runningCards = useMemo(() => {
@@ -302,8 +311,8 @@ export function ChatPage() {
                   </button>
                 </div>
               )}
-              {messages.map((message, index) => {
-                const prev = messages[index - 1];
+              {visibleMessages.map((message, index) => {
+                const prev = visibleMessages[index - 1];
                 const showDay = index === 0 || new Date(prev.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
                 const dayLabel = new Date(message.createdAt).toDateString() === new Date().toDateString() ? t('common.today') : formatDateTime(message.createdAt, locale).replace(/\d{1,2}:\d{2}/, '').trim();
                 const isAssistant = message.role === 'assistant' && !message.meta?.error && !!message.content;
@@ -328,7 +337,7 @@ export function ChatPage() {
               })}
               {runningCards.map((item) => (
                 <div className="msg-row msg-row-tool" key={`live_${item.call.id}`}>
-                  <ToolCard toolName={item.call.name} args={item.call.arguments} status="running" progress={item.progress} live />
+                  <ToolCard toolName={item.call.name} args={item.call.arguments} status="running" progress={item.progress} approvalRequired={item.approvalRequired} live />
                 </div>
               ))}
               {isStreamingVisible && <StreamingMessage text={streamText} reasoning={streamReasoning} />}

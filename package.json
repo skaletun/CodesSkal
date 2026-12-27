@@ -1,6 +1,6 @@
 {
   "name": "codeskal",
-  "version": "0.9.13",
+  "version": "0.9.14",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -14,16 +14,21 @@
     "skal": "dist/cli.js"
   },
   "scripts": {
+    "predev": "npm run build:computer && npm run build:run-command",
     "dev": "concurrently -k -n API,WEB -c green,cyan \"tsx watch src/server/index.ts\" \"vite\"",
+    "predev:server": "npm run build:computer && npm run build:run-command",
     "dev:server": "tsx watch src/server/index.ts",
     "dev:web": "vite",
-    "build": "npm run build:web && npm run build:node",
+    "build": "npm run build:web && npm run build:node && npm run build:computer && npm run build:run-command",
+    "build:computer": "node scripts/build-computer.mjs",
+    "build:run-command": "node scripts/build-run-command.mjs",
     "build:web": "vite build",
     "build:node": "tsup",
     "start": "node dist/server.js",
     "cli": "node dist/cli.js",
     "desktop": "electron desktop/main.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json",
+    "pretest": "npm run build:run-command",
     "test": "vitest run",
     "test:watch": "vitest",
     "cli:check": "node scripts/cli-check.mjs",
@@ -32,7 +37,10 @@
     "dist:win": "npm run build && electron-builder --win nsis portable --x64",
     "dist:mac": "npm run build && electron-builder --mac dmg zip",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64",
-    "package:win": "npm run dist:win"
+    "package:win": "npm run dist:win",
+    "site:dev": "vite site --host 127.0.0.1 --port 4320 --strictPort",
+    "site:build": "vite build site --outDir ../dist/site --emptyOutDir",
+    "site:preview": "vite preview site --outDir ../dist/site --host 127.0.0.1 --port 4321 --strictPort"
   },
   "build": {
     "appId": "dev.codeskal.app",
