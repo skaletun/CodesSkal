@@ -3,26 +3,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import electronUpdater from 'electron-updater';
-import { UpdateError, matchesUpdateRange, prepareWindowsDeltaBase, updateAvailability, updateTarget, validateUpdateInfo } from './update-state.mjs';
+import { enableRangeDownloads } from './update-ranges.mjs';
+import { UpdateError, prepareWindowsDeltaBase, updateAvailability, updateTarget, validateUpdateInfo } from './update-state.mjs';
 
 const { NsisUpdater, AppImageUpdater } = electronUpdater;
-
-function requireRangeResponses(executor) {
-  const createRequest = executor.createRequest.bind(executor);
-  executor.createRequest = (options, receive) => {
-    const range = options.headers?.range ?? options.headers?.Range;
-    if (!range) return createRequest(options, receive);
-    const request = createRequest(options, (response) => {
-      if (matchesUpdateRange(range, response.statusCode, response.headers)) receive(response);
-      else {
-        // Do not stream a 200 response when a server ignores the Range request.
-        request.emit('error', new UpdateError('delta-unavailable'));
-        request.abort();
-      }
-    });
-    return request;
-  };
-}
 
 // electron-updater 6.8.11 returns true from these hooks to request a full download.
 // Keep the delta-only contract even when a server fails to supply ranges or blockmaps.
@@ -152,7 +136,7 @@ export function createDesktopUpdates({ app, loadManifest, stopBackend, recoverBa
         updater.allowPrerelease = channel === 'latest';
         updater.allowDowngrade = false;
         updater.disableWebInstaller = true;
-        requireRangeResponses(updater.httpExecutor);
+        enableRangeDownloads(updater.httpExecutor, fetchAsset);
         // The returned promises drive the UI. Keep the emitter's error event handled too.
         updater.on('error', () => undefined);
         updater.on('download-progress', ({ percent, transferred, total }) => {
