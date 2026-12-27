@@ -15,6 +15,7 @@ import {
   Globe2,
   Image as ImageIcon,
   ListChecks,
+  Monitor,
   Plug,
   RefreshCw,
   Search,
@@ -30,6 +31,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../lib/i18n';
 import { truncateText } from '../lib/text';
 import { DiffView } from './DiffView';
+import { ComputerUseActivity } from './ComputerUseActivity';
 
 export type ToolStatus = 'running' | 'done' | 'rejected';
 
@@ -41,6 +43,7 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   list_files: FileSearch,
   grep: Search,
   run_command: Terminal,
+  computer_use: Monitor,
   git: GitBranch,
   git_commit: GitCommitHorizontal,
   fetch_url: Globe2,
@@ -67,6 +70,7 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   list_files: ['Просмотр файлов', 'List files'],
   grep: ['Поиск по коду', 'Search code'],
   run_command: ['Команда в терминале', 'Run command'],
+  computer_use: ['ComputerUse', 'ComputerUse'],
   git: ['Git', 'Git'],
   git_commit: ['Коммит', 'Commit'],
   fetch_url: ['Веб-страница', 'Fetch URL'],
@@ -131,9 +135,15 @@ interface ToolCardProps {
   message?: ChatMessage;
   live?: boolean;
   progress?: string;
+  approvalRequired?: boolean;
 }
 
-export function ToolCard({ toolName, args, result, status, live = false, progress }: ToolCardProps) {
+export function ToolCard(props: ToolCardProps) {
+  if (props.toolName === 'computer_use') return <ComputerUseActivity {...props} />;
+  return <StandardToolCard {...props} />;
+}
+
+function StandardToolCard({ toolName, args, result, status, live = false, progress }: ToolCardProps) {
   const { t, locale } = useI18n();
   const prefs = useAppStore((s) => s.prefs);
   const subagent = result?.subagent;

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { resolveWithin, truncate } from '../util.js';
+import { runWindowsCommand } from '../run-command-worker.js';
 import { fail, ok, str, num } from './types.js';
 import type { ToolDefinition } from './types.js';
 
@@ -14,24 +15,29 @@ export interface CommandResult {
   truncated?: boolean;
 }
 
-export function runShellCommand(
-  command: string,
-  options: { cwd: string; timeoutMs?: number; signal?: AbortSignal; maxOutput?: number; env?: NodeJS.ProcessEnv },
-): Promise<CommandResult> {
+export interface CommandOptions {
+  cwd: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  maxOutput?: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function runShellCommand(command: string, options: CommandOptions): Promise<CommandResult> {
   if (options.signal?.aborted) {
     return Promise.resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, aborted: true, durationMs: 0 });
   }
+  if (process.platform === 'win32') return runWindowsCommand(command, options);
   return new Promise((resolve) => {
     const started = Date.now();
     const timeoutMs = options.timeoutMs ?? 120_000;
     const maxOutput = options.maxOutput ?? 48_000;
-    const isWindows = process.platform === 'win32';
     const child = spawn(command, {
       cwd: options.cwd,
       shell: true,
       env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', ...options.env },
       windowsHide: true,
-      detached: !isWindows,
+      detached: true,
     });
     let stdout = '';
     let stderr = '';
@@ -39,29 +45,27 @@ export function runShellCommand(
     let timedOut = false;
     let aborted = false;
     let settled = false;
-    const append = (current: string, chunk: Buffer) => {
+    const append = (current: string, chunk: string) => {
       if (current.length >= maxOutput) {
         truncated = true;
         return current;
       }
-      const next = current + chunk.toString('utf8');
+      const next = current + chunk;
       if (next.length > maxOutput) {
         truncated = true;
         return next.slice(0, maxOutput);
       }
       return next;
     };
-    child.stdout?.on('data', (chunk: Buffer) => {
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
       stdout = append(stdout, chunk);
     });
-    child.stderr?.on('data', (chunk: Buffer) => {
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
       stderr = append(stderr, chunk);
     });
     const killTree = () => {
       try {
-        if (isWindows && child.pid) {
-          spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        } else if (child.pid) {
+        if (child.pid) {
           try {
             process.kill(-child.pid, 'SIGKILL');
           } catch {

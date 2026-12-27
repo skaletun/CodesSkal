@@ -11,3 +11,5 @@ Thumbs.db
 test-results/
 playwright-report/
 desktop/resources/icon.ico
+native/computer-use/target/
+native/run-command/target/

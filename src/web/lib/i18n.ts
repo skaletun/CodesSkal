@@ -2,6 +2,16 @@ import { useAppStore } from '../store/useAppStore';
 import type { Locale, ModeDefinition } from '../../core/types';
 
 const ru: Record<string, string> = {
+  'chat.computer.start': 'Работает с компьютером',
+  'chat.computer.approval': 'Ждёт разрешения',
+  'chat.computer.cancelled': 'Действие прервано',
+  'chat.computer.steps': 'Выполнено {executed} из {requested}',
+  'chat.computer.windows': 'Открытые окна · {count}',
+  'chat.computer.preview': 'Предпросмотр действий · {count}',
+  'chat.computer.guide': 'Подсказки для действий · {count}',
+  'chat.computer.inspected': 'Осмотрено окно',
+  'chat.computer.captured': 'Снят экран',
+  'chat.computer.focused': 'Переключился на окно',
   'subagents.title': 'Субагенты', 'subagents.active': 'Работают сейчас', 'subagents.finished': 'Завершённые', 'subagents.empty': 'В этом чате ещё не запускались субагенты.',
   'subagents.running': 'В работе', 'subagents.waiting': 'Ждёт подтверждения', 'subagents.done': 'Готово', 'subagents.failed': 'Ошибка', 'subagents.cancelled': 'Прервано',
   'subagents.back': 'К списку субагентов', 'subagents.close': 'Закрыть список субагентов', 'subagents.task': 'Задача', 'subagents.activity': 'Ход работы', 'subagents.report': 'Отчёт',
@@ -39,6 +49,16 @@ const ru: Record<string, string> = {
 };
 
 const en: Record<string, string> = {
+  'chat.computer.start': 'Using the computer',
+  'chat.computer.approval': 'Waiting for approval',
+  'chat.computer.cancelled': 'Action interrupted',
+  'chat.computer.steps': 'Completed {executed} of {requested}',
+  'chat.computer.windows': 'Open windows · {count}',
+  'chat.computer.preview': 'Action preview · {count}',
+  'chat.computer.guide': 'Guided actions · {count}',
+  'chat.computer.inspected': 'Inspected window',
+  'chat.computer.captured': 'Captured screen',
+  'chat.computer.focused': 'Switched to window',
   'subagents.title': 'Subagents', 'subagents.active': 'Active now', 'subagents.finished': 'Finished', 'subagents.empty': 'No subagents have been started in this chat.',
   'subagents.running': 'Working', 'subagents.waiting': 'Awaiting approval', 'subagents.done': 'Done', 'subagents.failed': 'Failed', 'subagents.cancelled': 'Interrupted',
   'subagents.back': 'Back to subagents', 'subagents.close': 'Close subagents', 'subagents.task': 'Task', 'subagents.activity': 'Activity', 'subagents.report': 'Report',
