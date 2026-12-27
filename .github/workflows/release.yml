@@ -49,6 +49,9 @@ jobs:
       - name: Build installers
         shell: bash
         run: npx electron-builder ${{ matrix.args }} --publish never
+      - name: Build Windows file update package
+        if: runner.os == 'Windows'
+        run: node scripts/pack-windows-update.mjs
       - name: Collect installer artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -64,6 +67,8 @@ jobs:
             release/CodesSkal-*-linux-*.deb
             release/latest.yml
             release/latest-linux*.yml
+            release/win-x64-files.json
+            release/win-x64-files.pack
 
   release:
     name: Publish GitHub Release

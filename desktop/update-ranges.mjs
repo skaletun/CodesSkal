@@ -5,6 +5,12 @@ import { matchesUpdateRange, UpdateError } from './update-state.mjs';
 const chunkSize = 4 * 1024 * 1024;
 const maxAttempts = 2;
 
+export async function* downloadRange(fetchAsset, url, start, end, signal, timeoutMs = 12_000) {
+  for (let offset = start; offset <= end; offset += chunkSize) {
+    yield await downloadChunk(fetchAsset, url, offset, Math.min(end, offset + chunkSize - 1), signal, timeoutMs);
+  }
+}
+
 async function downloadChunk(fetchAsset, url, start, end, signal, timeoutMs) {
   const range = `bytes=${start}-${end}`;
   const length = end - start + 1;
@@ -64,11 +70,7 @@ export function enableRangeDownloads(executor, fetchAsset, timeoutMs = 12_000) {
       }
       const authority = options.hostname + (options.port ? `:${options.port}` : '');
       const url = new URL(`${options.protocol}//${authority}${options.path}`);
-      const response = Readable.from((async function* () {
-        for (let offset = start; offset <= end; offset += chunkSize) {
-          yield await downloadChunk(fetchAsset, url, offset, Math.min(end, offset + chunkSize - 1), controller.signal, timeoutMs);
-        }
-      })(), { objectMode: false });
+      const response = Readable.from(downloadRange(fetchAsset, url, start, end, controller.signal, timeoutMs), { objectMode: false });
       response.statusCode = 206;
       receive(response);
     };

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import electronUpdater from 'electron-updater';
 import { enableRangeDownloads } from './update-ranges.mjs';
 import { UpdateError, prepareWindowsDeltaBase, updateAvailability, updateTarget, validateUpdateInfo } from './update-state.mjs';
+import { prepareWindowsFileUpdate } from './windows-file-update.mjs';
 
 const { NsisUpdater, AppImageUpdater } = electronUpdater;
 
@@ -126,6 +127,15 @@ export function createDesktopUpdates({ app, loadManifest, stopBackend, recoverBa
       let stage = 'metadata-unavailable';
       try {
         const target = updateTarget(await loadManifest(), intent, process.platform);
+        const fileUpdate = await prepareWindowsFileUpdate({ app, target, fetchAsset, progress: (progress) => {
+          stage = 'download-failed';
+          setState({ phase: 'downloading', ...intent, ...progress });
+        } });
+        if (fileUpdate) {
+          downloaded = { updater: fileUpdate, target };
+          setState({ phase: 'ready', ...intent });
+          return state;
+        }
         const options = { provider: 'generic', url: target.url, channel: 'latest', useMultipleRangeRequest: false };
         const updater = process.platform === 'win32'
           ? new DeltaNsisUpdater(options, app.getVersion(), fetchAsset)
