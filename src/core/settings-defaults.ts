@@ -1,0 +1,2 @@
+export const DEFAULT_AGENT_OUTPUT_TOKENS = 16_384;
+export const MAX_AGENT_OUTPUT_TOKENS = 32_000;

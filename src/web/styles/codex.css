@@ -476,8 +476,10 @@
 .queue-title { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 0.7rem; font-weight: 650; color: var(--text-2); white-space: nowrap; }
 .queue-count { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 0.62rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .queue-hint { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 0.65rem; color: var(--text-4); }
-.queue-clear { flex: none; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font: inherit; font-size: 0.66rem; font-weight: 560; white-space: nowrap; cursor: pointer; }
-.queue-clear:hover { background: var(--surface-hover); color: var(--text); }
+.queue-clear, .queue-steer { flex: none; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font: inherit; font-size: 0.66rem; font-weight: 560; white-space: nowrap; cursor: pointer; }
+.queue-clear:hover, .queue-steer:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.queue-steer { color: var(--accent-text); }
+.queue-steer:disabled, .queue-remove:disabled { opacity: 0.5; cursor: default; }
 .queue-list { display: flex; flex-direction: column; gap: 3px; max-height: 112px; overflow: auto; }
 .queue-item { display: flex; align-items: center; gap: 6px; height: 25px; padding: 0 4px 0 5px; border-radius: 7px; background: color-mix(in srgb, var(--surface) 68%, transparent); }
 .queue-index { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 50%; background: var(--surface-2); color: var(--text-3); font-size: 0.59rem; font-weight: 650; font-variant-numeric: tabular-nums; }

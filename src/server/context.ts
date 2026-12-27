@@ -8,6 +8,7 @@ import { CodesSkalStore } from '../core/store.js';
 import { McpManager } from '../core/mcp.js';
 import { PtyManager } from '../core/pty.js';
 import { MarketplaceService } from '../core/marketplace.js';
+import type { RunInbox } from '../core/run-inbox.js';
 
 export interface PendingApproval {
   request: ApprovalRequest;
@@ -25,6 +26,7 @@ export interface AppRuntime {
   marketplace: MarketplaceService;
   pendingApprovals: Map<string, PendingApproval>;
   chatStops: Map<string, AbortController>;
+  chatInboxes: Map<string, { sessionId: string; inbox: RunInbox }>;
   activeChatRuns: Set<Promise<unknown>>;
   desktopUpdate: { stopping: boolean; pendingWrites: number; activeChats: number };
   adapterFactory?: (profile: ProviderProfile) => ProviderAdapter;
@@ -72,6 +74,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): AppRuntime {
     marketplace,
     pendingApprovals: new Map<string, PendingApproval>(),
     chatStops: new Map(),
+    chatInboxes: new Map(),
     activeChatRuns: new Set(),
     desktopUpdate: { stopping: false, pendingWrites: 0, activeChats: 0 },
     adapterFactory: options.adapterFactory,

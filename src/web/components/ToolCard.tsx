@@ -137,8 +137,7 @@ export function ToolCard({ toolName, args, result, status, live = false, progres
   const { t, locale } = useI18n();
   const prefs = useAppStore((s) => s.prefs);
   const subagent = result?.subagent;
-  const liveSubagent = useAppStore((s) => subagent?.status === 'running' && Object.values(s.activeToolCalls).some((item) => item.result?.subagent?.id === subagent.id));
-  const subagentStatus = subagent?.status === 'running' && !liveSubagent ? 'cancelled' : subagent?.status;
+  const subagentStatus = subagent?.status;
   const failed = subagentStatus === 'failed' || (result ? !result.ok && status !== 'rejected' : false);
   const rejected = status === 'rejected' || (!!result?.summary && /отклонено пользователем/i.test(result.summary));
   const running = status === 'running' || subagentStatus === 'running';

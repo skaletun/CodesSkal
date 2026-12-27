@@ -36,8 +36,10 @@ import { runShellCommand } from '../core/tools/shell.js';
 import { IGNORED_DIRS } from '../core/tools/fs.js';
 import { probeComputer } from '../core/computer.js';
 import { createRuntime, type AppRuntime } from './context.js';
+import { DEFAULT_AGENT_OUTPUT_TOKENS, MAX_AGENT_OUTPUT_TOKENS } from '../core/settings-defaults.js';
+import { RunInbox } from '../core/run-inbox.js';
 
-export const APP_VERSION = '0.9.12';
+export const APP_VERSION = '0.9.13';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
@@ -238,9 +240,8 @@ export function createApp(options: CreateAppOptions = {}) {
     const current = loadConfig();
     if (patch.ui?.fastMode !== undefined && typeof patch.ui.fastMode !== 'boolean') throw new HttpError(400, 'fastMode должен быть логическим значением.');
     const merged = deepMerge(current, patch);
-    merged.version = 1;
     if (patch.agent?.maxSteps !== undefined) merged.agent.maxSteps = Math.min(64, Math.max(1, Math.trunc(Number(merged.agent.maxSteps) || 24)));
-    if (patch.agent?.maxTokens !== undefined) merged.agent.maxTokens = Math.min(32_000, Math.max(256, Math.trunc(Number(merged.agent.maxTokens) || 4096)));
+    if (patch.agent?.maxTokens !== undefined) merged.agent.maxTokens = Math.min(MAX_AGENT_OUTPUT_TOKENS, Math.max(256, Math.trunc(Number(merged.agent.maxTokens) || DEFAULT_AGENT_OUTPUT_TOKENS)));
     if (patch.agent?.temperature !== undefined) {
       const t = patch.agent.temperature === null ? null : Number(patch.agent.temperature);
       merged.agent.temperature = t === null || !Number.isFinite(t) ? null : Math.min(2, Math.max(0, t));
@@ -505,7 +506,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.get('/api/sessions/:id', (req, res) => {
     const session = runtime.store.getSession(req.params.id);
-    if (!session) throw new HttpError(404, 'Сессия не найдена.');
+    if (!session || session.meta.worker) throw new HttpError(404, 'Сессия не найдена.');
     res.json({ session, messages: runtime.store.getMessages(session.id) });
   });
 
@@ -676,12 +677,19 @@ export function createApp(options: CreateAppOptions = {}) {
       profileId?: string;
       model?: string;
       fastMode?: boolean;
+      resumeSubagentId?: string;
     };
     const prompt = typeof body.prompt === 'string' ? body.prompt : '';
     const attachments = Array.isArray(body.attachments) ? body.attachments.filter((a) => a && typeof a.path === 'string' && fs.existsSync(a.path)) : [];
     if (!prompt.trim() && !attachments.length) throw new HttpError(400, 'Пустой запрос.');
     const existing = body.sessionId ? runtime.store.getSession(body.sessionId) : undefined;
-    if (body.sessionId && !existing) throw new HttpError(404, 'Сессия не найдена.');
+    if (body.sessionId && (!existing || existing.meta.worker)) throw new HttpError(404, 'Сессия не найдена.');
+    if (body.resumeSubagentId) {
+      const worker = typeof body.resumeSubagentId === 'string' ? runtime.store.getSession(body.resumeSubagentId) : undefined;
+      if (!existing || worker?.parentId !== existing.id || !worker.meta.worker?.activity.resumable) {
+        throw new HttpError(404, 'Субагент для возобновления не найден.');
+      }
+    }
     if (existing && runtime.store.hasActiveRun(existing.id)) throw new SessionBusyError();
     let cwd: string | undefined;
     if (!existing) cwd = assertDirectory(body.cwd && body.cwd.trim() ? body.cwd : process.cwd());
@@ -700,10 +708,12 @@ export function createApp(options: CreateAppOptions = {}) {
 
     let closed = false;
     let activeRunId: string | undefined;
+    const inbox = new RunInbox();
     const send = (event: AgentEvent | { type: 'stream_end' }) => {
       if (event.type === 'run_start') {
         activeRunId = event.runId;
         runtime.chatStops.set(activeRunId, controller);
+        runtime.chatInboxes.set(activeRunId, { sessionId: event.sessionId, inbox });
       }
       if (closed || res.writableEnded) return;
       try {
@@ -768,6 +778,8 @@ export function createApp(options: CreateAppOptions = {}) {
       model: body.model,
       fastMode: typeof body.fastMode === 'boolean' ? body.fastMode : undefined,
       signal: controller.signal,
+      inbox,
+      resumeSubagentId: body.resumeSubagentId,
       emit: send,
       approve,
     });
@@ -779,7 +791,10 @@ export function createApp(options: CreateAppOptions = {}) {
       send({ type: 'error', message: errorMessage(error), sessionId: body.sessionId });
     } finally {
       runtime.activeChatRuns.delete(task);
-      if (activeRunId) runtime.chatStops.delete(activeRunId);
+      if (activeRunId) {
+        runtime.chatStops.delete(activeRunId);
+        runtime.chatInboxes.delete(activeRunId);
+      }
       runtime.desktopUpdate.activeChats -= 1;
       clearInterval(heartbeat);
       for (const id of streamPending) {
@@ -804,6 +819,22 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!controller) throw new HttpError(404, 'Этот запуск уже завершился.');
     controller.abort();
     res.json({ ok: true });
+  });
+
+  app.post('/api/chat/runs/:id/steer', (req, res) => {
+    const active = runtime.chatInboxes.get(req.params.id);
+    const body = (req.body ?? {}) as { id?: string; sessionId?: string; prompt?: string; attachments?: Attachment[] };
+    if (!active || active.sessionId !== body.sessionId || runtime.chatStops.get(req.params.id)?.signal.aborted) {
+      throw new HttpError(409, 'Этот ход уже не принимает новые сообщения.');
+    }
+    const id = body.id;
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const attachments = Array.isArray(body.attachments) ? body.attachments.filter((a) => a && typeof a.path === 'string' && fs.existsSync(a.path)) : [];
+    if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id) || (!prompt.trim() && !attachments.length)) {
+      throw new HttpError(400, 'Укажите сообщение для текущего хода.');
+    }
+    if (!active.inbox.enqueue({ id, prompt, attachments })) throw new HttpError(409, 'Текущий ход уже закрывает очередь.');
+    res.status(202).json({ ok: true });
   });
 
   app.post('/api/approvals/:id', (req, res) => {

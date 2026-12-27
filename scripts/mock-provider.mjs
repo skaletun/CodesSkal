@@ -146,6 +146,17 @@ function decide(body) {
     };
   }
   const info = toolCallsSinceLastUser(messages);
+  if (info.userText === 'Открытый ход для очереди') {
+    return { kind: 'steer', reasoning: '', text: '', tools: [{ name: 'write_file', arguments: { path: 'steer-check.txt', content: 'Завершено' } }] };
+  }
+  if (info.userText === 'Вставить в этот ход') {
+    return { kind: 'steer', reasoning: '', text: 'Уточнение получено в текущем ходе.', tools: [] };
+  }
+  if (info.userText.startsWith('Продолжай исходную задачу по сохранённой истории.')) {
+    const sameModel = body.model === 'mock-coder-pro';
+    const previousTask = messages.some((message) => message.role === 'user' && textOf(message.content) === 'Проверка подтверждения субагента');
+    return { kind: 'delegation-child', reasoning: '', text: sameModel && previousTask ? 'Дочерняя проверка возобновлена.' : 'Потерян контекст субагента.', tools: [] };
+  }
   const parallel = /^Параллельная сессия ([AB])$/.exec(info.userText);
   if (parallel) {
     const id = parallel[1];

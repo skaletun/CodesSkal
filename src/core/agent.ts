@@ -27,7 +27,8 @@ import type {
   ToolResult,
   Usage,
 } from './types.js';
-import { CodesSkalStore } from './store.js';
+import type { CodesSkalStore } from './store.js';
+import type { RunInbox } from './run-inbox.js';
 import { getActiveProfile, loadConfig, providerReadiness } from './config.js';
 import { BUILTIN_MODES, loadContext, getMode, expandSlashCommand } from './context.js';
 import type { LoadedContext } from './types.js';
@@ -98,6 +99,9 @@ export interface RunAgentInput {
   signal?: AbortSignal;
   emit?: (event: AgentEvent) => void;
   approve?: ApproveAction;
+  inbox?: RunInbox;
+  resumeSubagentId?: string;
+  resumeWorker?: boolean;
   /** 0 = top-level; subagents increment this. */
   depth?: number;
   forceReadOnly?: boolean;
@@ -551,7 +555,11 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
   let session = input.sessionId ? store.getSession(input.sessionId) : undefined;
   if (input.sessionId && !session) throw new Error(`Сессия ${input.sessionId} не найдена.`);
   const savedGoalStatus = session?.meta.goal?.status;
-  const continueTask = /^(продолжай|continue)[.!]?$/i.test(initialPrompt);
+  const continueTask = input.resumeWorker === true || /^(продолжай|continue)[.!]?$/i.test(initialPrompt);
+  const requestedWorker = input.resumeSubagentId ? store.getSession(input.resumeSubagentId) : undefined;
+  if (input.resumeSubagentId && (!session || requestedWorker?.parentId !== session.id || !requestedWorker.meta.worker?.activity.resumable)) {
+    throw new Error('В этой сессии нет такого субагента для возобновления.');
+  }
   const resumeGoal = goalArg.toLowerCase() === 'resume'
     || ((savedGoalStatus === 'paused' || savedGoalStatus === 'blocked') && continueTask);
   const cwd = path.resolve(session?.cwd || input.cwd || process.cwd());
@@ -567,6 +575,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
   const expanded = deepCheckMatch ? { text: userPartsText, command: undefined } : expandSlashCommand(context, userPartsText);
   const userTurn = await buildUserTurn(userPartsText, input.attachments, cwd, profile);
   let modelOverride = userTurn.modelOverride;
+  let latestAttachments = input.attachments;
   let contextHook = '';
   try {
     if (context.hookRunner) {
@@ -645,6 +654,29 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
   });
   newMessages.push(userMessage);
 
+  const deliverFollowUps = async () => {
+    while (input.inbox?.next) {
+      input.signal?.throwIfAborted();
+      const { id, prompt, attachments } = input.inbox.next;
+      const turn = await buildUserTurn(prompt, attachments, cwd, profile);
+      input.signal?.throwIfAborted();
+      const content = prompt || '(вложение)';
+      const notes = turn.notes.map((note) => `[${note}]`).join('\n');
+      const message = store.addMessage(sessionId, {
+        role: 'user',
+        content,
+        parts: turn.parts.length ? turn.parts : undefined,
+        attachments,
+        meta: { steerId: id, ...(notes ? { expandedText: `${content}\n\n${notes}` } : {}) },
+      });
+      input.inbox.consume();
+      newMessages.push(message);
+      if (turn.modelOverride) modelOverride = turn.modelOverride;
+      if (attachments.length) latestAttachments = attachments;
+      emit({ type: 'user_steered', id, message });
+    }
+  };
+
   const marketplace = runtime.marketplace ?? new MarketplaceService();
   const extensionRevision = runtime.extensionRevision ?? { value: 0 };
   let seenRevision = extensionRevision.value;
@@ -681,46 +713,26 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
     ? AbortSignal.any([input.signal, stopSubagents.signal])
     : stopSubagents.signal;
 
-  const spawnAgent: NonNullable<ToolContext['spawnAgent']> = ({ task, role, mode: requestedChildMode, title, model: requestedModel, profile: requestedProfile }) => {
+  const startWorker = (worker: Session, resume = false): SubagentActivity => {
     subagentSignal.throwIfAborted();
-    const forceReadOnly = role === 'explorer' || mode.permission === 'readonly';
-    const childModeId = forceReadOnly ? 'plan' : requestedChildMode || mode.id;
-    const childMode = getMode(context, childModeId, mode.id);
-    // Keep an explicitly named model even if the gateway has no local catalogue entry.
-    const knownProfiles = requestedModel
-      ? Object.values(config.profiles).filter((candidate) => candidate.model === requestedModel || candidate.models?.includes(requestedModel))
-      : [];
-    if (requestedProfile && !Object.hasOwn(config.profiles, requestedProfile)) {
-      throw new Error(`Профиль «${requestedProfile}» не настроен. Укажи ID из списка профилей.`);
-    }
-    const matchesParent = knownProfiles.some((candidate) => candidate.id === profile.id);
-    if (!requestedProfile && !matchesParent && knownProfiles.length > 1) {
-      throw new Error(`Модель «${requestedModel}» есть в нескольких профилях. Укажи profile: ${knownProfiles.map((candidate) => candidate.id).join(', ')}.`);
-    }
-    const childProfile = getActiveProfile(config, requestedProfile || (matchesParent ? profile.id : knownProfiles[0]?.id) || profile.id);
-    const childModel = requestedModel || (requestedProfile ? childProfile.model : model);
-    if (!childModel) throw new Error(`Для профиля «${childProfile.id}» не указана модель.`);
-
-    let activity: SubagentActivity = {
-      id: uid('agent_'),
-      title: title?.trim() ? truncate(title.trim(), 100) : deriveTitle(task),
-      profile: childProfile.id,
-      model: childModel,
-      status: 'running',
-      task: truncate(task, 4_000),
-    };
+    const checkpoint = worker.meta.worker!;
+    let activity: SubagentActivity = { ...checkpoint.activity, status: 'running', resumable: false, report: undefined };
+    const savedMode = getMode(context, worker.mode, 'agent');
+    const forceReadOnly = checkpoint.forceReadOnly || mode.permission === 'readonly'
+      || (resume && checkpoint.permission === 'readonly' && savedMode.permission !== 'readonly');
+    const needsApproval = resume && savedMode.permission === 'full-auto'
+      && (mode.permission === 'ask' || checkpoint.permission === 'ask');
+    const childMode = forceReadOnly ? 'plan' : needsApproval ? (mode.permission === 'ask' ? mode.id : 'agent') : savedMode.id;
+    const hasHistory = resume && (store.getSession(worker.id)?.messageCount ?? 0) > 0;
     const updateActivity = (next: SubagentActivity) => {
       activity = next;
       const job = subagents.get(activity.id);
       if (!job) return;
       job.activity = next;
+      store.updateWorkerActivity(worker.id, next);
       if (!job.message?.toolResult) return;
       job.message.toolResult = { ...job.message.toolResult, subagent: next };
-      try {
-        store.updateSubagentActivity(job.message.id, next);
-      } catch (error) {
-        emit({ type: 'notice', message: `Не удалось сохранить статус субагента: ${errorMessage(error)}`, level: 'warn' });
-      }
+      store.updateSubagentActivity(job.message.id, next);
       emit({ type: 'subagent_status', messageId: job.message.id, subagent: next });
     };
     const recordStep = (step: SubagentStep) => {
@@ -741,66 +753,109 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
           : [...children, child],
       });
     };
-    // Keep the worker's conversation private and relay its user-facing activity.
-    const childStore = new CodesSkalStore(':memory:');
-    const report = runAgent({ ...runtime, marketplace, extensionRevision, store: childStore }, {
-      subagent: { id: activity.id, title: activity.title },
-      sessionTitle: activity.title,
-      cwd,
-      prompt: task,
-      mode: childMode.id,
-      forceReadOnly,
-      profileId: childProfile.id,
-      model: childModel,
-      signal: subagentSignal,
-      emit: (event) => {
-        switch (event.type) {
-          case 'approval_required':
-          case 'approval_resolved':
-            emit(event);
-            break;
-          case 'tool_start':
-          case 'tool_end': {
-            const { id, name, arguments: args } = event.call;
-            const target = [args.path, args.file, args.command, args.query, args.pattern, args.title]
-              .find((value): value is string => typeof value === 'string' && value.length > 0);
-            recordStep({
-              id,
-              kind: 'tool',
-              name,
-              target: target ? truncate(target, 240, '…') : undefined,
-              status: event.type === 'tool_start' ? 'running' : event.result.ok ? 'done' : 'failed',
-            });
-            if (event.type === 'tool_end' && event.result.subagent) recordChild(event.result.subagent);
-            break;
-          }
-          case 'message_end':
-            if (event.message.toolCalls?.length && event.message.content.trim()) {
-              recordStep({ id: event.messageId, kind: 'message', text: truncate(event.message.content, 1_200) });
+    const report = Promise.resolve().then(() => {
+      if (!Object.hasOwn(config.profiles, worker.provider)) throw new Error(`Профиль субагента «${worker.provider}» больше не настроен.`);
+      return runAgent({ ...runtime, marketplace, extensionRevision }, {
+        sessionId: worker.id,
+        subagent: { id: activity.id, title: activity.title },
+        cwd: worker.cwd,
+        prompt: hasHistory
+          ? 'Продолжай исходную задачу по сохранённой истории. Проверь текущее состояние файлов и незавершённых действий перед повтором. Не повторяй уже выполненные операции.'
+          : checkpoint.task,
+        mode: childMode,
+        forceReadOnly,
+        resumeWorker: hasHistory,
+        profileId: worker.provider,
+        model: worker.model,
+        signal: subagentSignal,
+        emit: (event) => {
+          switch (event.type) {
+            case 'approval_required':
+            case 'approval_resolved':
+              emit(event);
+              break;
+            case 'tool_start':
+            case 'tool_end': {
+              const { id, name, arguments: args } = event.call;
+              const target = [args.path, args.file, args.command, args.query, args.pattern, args.title]
+                .find((value): value is string => typeof value === 'string' && value.length > 0);
+              recordStep({
+                id,
+                kind: 'tool',
+                name,
+                target: target ? truncate(target, 240, '…') : undefined,
+                status: event.type === 'tool_start' ? 'running' : event.result.ok ? 'done' : 'failed',
+              });
+              if (event.type === 'tool_end' && event.result.subagent) recordChild(event.result.subagent);
+              break;
             }
-            break;
-          case 'subagent_status':
-            recordChild(event.subagent);
-            break;
-        }
-      },
-      approve: approveFn,
-      depth: depth + 1,
-      maxSteps: Math.min(maxSteps, Math.max(8, Math.ceil(maxSteps / 2))),
+            case 'message_end':
+              if (event.message.toolCalls?.length && event.message.content.trim()) {
+                recordStep({ id: event.messageId, kind: 'message', text: truncate(event.message.content, 1_200) });
+              }
+              break;
+            case 'subagent_status':
+              recordChild(event.subagent);
+              break;
+          }
+        },
+        approve: approveFn,
+        depth: depth + 1,
+        maxSteps: Math.min(maxSteps, Math.max(8, Math.ceil(maxSteps / 2))),
+      });
     }).then<SubagentActivity, SubagentActivity>((result) => {
       const status = result.aborted ? 'cancelled' : result.outcome === 'completed' ? 'done' : 'failed';
-      const content = result.aborted ? 'Субагент остановлен.' : result.error || result.finalText.trim() || 'Субагент завершил работу без итогового текста.';
-      return { ...activity, status, report: truncate(content, 14_000) };
+      const content = result.aborted ? 'Субагент остановлен. Можно продолжить с сохранённого состояния.'
+        : result.error || result.finalText.trim() || 'Субагент завершил работу без итогового текста.';
+      return { ...activity, status, resumable: status !== 'done', report: truncate(content, 14_000) };
     }, (error) => ({
       ...activity,
       status: subagentSignal.aborted ? 'cancelled' : 'failed',
+      resumable: true,
       report: errorMessage(error),
     })).then((completed) => {
       updateActivity(completed);
       return completed;
-    }).finally(() => childStore.close());
-    subagents.set(activity.id, { activity, report, collected: false });
+    });
+    subagents.set(activity.id, { activity, report, collected: false, message: store.getSubagentMessage(sessionId, activity.id) });
+    updateActivity(activity);
     return activity;
+  };
+
+  const spawnAgent = ({ task, role, mode: requestedChildMode, title, model: requestedModel, profile: requestedProfile }: Parameters<NonNullable<ToolContext['spawnAgent']>>[0], parentToolCallId?: string) => {
+    subagentSignal.throwIfAborted();
+    const forceReadOnly = role === 'explorer' || mode.permission === 'readonly';
+    const childModeId = forceReadOnly ? 'plan' : requestedChildMode || mode.id;
+    const childMode = getMode(context, childModeId, mode.id);
+    // Keep an explicitly named model even if the gateway has no local catalogue entry.
+    const knownProfiles = requestedModel
+      ? Object.values(config.profiles).filter((candidate) => candidate.model === requestedModel || candidate.models?.includes(requestedModel))
+      : [];
+    if (requestedProfile && !Object.hasOwn(config.profiles, requestedProfile)) {
+      throw new Error(`Профиль «${requestedProfile}» не настроен. Укажи ID из списка профилей.`);
+    }
+    const matchesParent = knownProfiles.some((candidate) => candidate.id === profile.id);
+    if (!requestedProfile && !matchesParent && knownProfiles.length > 1) {
+      throw new Error(`Модель «${requestedModel}» есть в нескольких профилях. Укажи profile: ${knownProfiles.map((candidate) => candidate.id).join(', ')}.`);
+    }
+    const childProfile = getActiveProfile(config, requestedProfile || (matchesParent ? profile.id : knownProfiles[0]?.id) || profile.id);
+    const childModel = requestedModel || (requestedProfile ? childProfile.model : model);
+    if (!childModel) throw new Error(`Для профиля «${childProfile.id}» не указана модель.`);
+
+    const activity: SubagentActivity = {
+      id: uid('agent_'),
+      title: title?.trim() ? truncate(title.trim(), 100) : deriveTitle(task),
+      profile: childProfile.id,
+      model: childModel,
+      status: 'running',
+      task: truncate(task, 4_000),
+    };
+    const worker = store.createSession({
+      id: activity.id, parentId: sessionId, title: activity.title, cwd,
+      provider: childProfile.id, model: childModel, mode: childMode.id,
+      meta: { worker: { activity, task, forceReadOnly, permission: childMode.permission, parentToolCallId } },
+    });
+    return startWorker(worker);
   };
 
   const waitForAgents: NonNullable<ToolContext['waitForAgents']> = async (agentIds) => {
@@ -811,9 +866,25 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
           return job;
         })
       : [...subagents.values()].filter((job) => !job.collected);
-    const reports = await Promise.all(jobs.map((job) => job.report));
-    for (const job of jobs) job.collected = true;
-    return reports;
+    const reports = Promise.all(jobs.map((job) => job.report));
+    const signal = input.inbox?.arrivalSignal;
+    if (!jobs.length) return [];
+    if (signal?.aborted) return jobs.map((job) => job.activity);
+    let onArrival: (() => void) | undefined;
+    try {
+      const completed = signal ? await Promise.race([
+        reports,
+        new Promise<undefined>((resolve) => {
+          onArrival = () => resolve(undefined);
+          signal.addEventListener('abort', onArrival, { once: true });
+        }),
+      ]) : await reports;
+      if (!completed) return jobs.map((job) => job.activity);
+      for (const job of jobs) job.collected = true;
+      return completed;
+    } finally {
+      if (onArrival) signal?.removeEventListener('abort', onArrival);
+    }
   };
 
   const updateUsage = (stepUsage: Usage | undefined, req: { system: string; messages: ProviderMessage[] }, output: string) => {
@@ -832,6 +903,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
 
   const stepLimit = `Достигнут лимит шагов (${maxSteps}). Отправьте «продолжай», чтобы возобновить работу.`;
   const finish = async (interruption?: string): Promise<RunAgentResult> => {
+    input.inbox?.close();
     // At cancellation, failure or the step limit, keep the turn open long enough
     // for child runs to stop and release their pending approvals.
     stopSubagents.abort();
@@ -879,6 +951,25 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
   };
 
   try {
+    if (requestedWorker) {
+      const worker = startWorker(requestedWorker, true);
+      const [result] = await waitForAgents([worker.id]);
+      input.signal?.throwIfAborted();
+      if (result?.status !== 'running') {
+        const message = store.addMessage(sessionId, {
+          role: 'assistant',
+          content: `${worker.title}: ${result?.report || 'Субагент завершил работу.'}`,
+        });
+        newMessages.push(message);
+        lastAssistant = message;
+        emit({ type: 'message_end', messageId: message.id, message });
+        if (!input.inbox?.pending) return finish(result?.status === 'done' ? undefined : 'Субагент прервался. Состояние сохранено для возобновления.');
+      }
+    } else if (continueTask) {
+      for (const worker of store.listWorkerSessions(sessionId)) {
+        if (worker.meta.worker?.activity.resumable) startWorker(worker, true);
+      }
+    }
     let compactionsThisRun = 0;
     let incompleteReplies = 0;
     let planUpdated = continueTask && !!store.getSession(sessionId)?.meta.plan?.some((item) => item.status !== 'done');
@@ -899,6 +990,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
       const forcedResearch = step === 0 && deepCheckTopic
         ? { id: uid('call_'), name: 'deep_check', arguments: { topic: deepCheckTopic } }
         : undefined;
+      if (!forcedResearch) await deliverFollowUps();
       const callTools = getAvailableTools({
         cwd, config, store, context, sessionId, profile, mode, model: stepModel, depth,
         adapterFactory, extraTools, approvedTools,
@@ -1122,11 +1214,12 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
         : undefined;
       const unfinished = goalIsActive || !!pendingStep;
       const continueOutput = outputTruncated && outputContinuations < 2 && step < maxSteps - 1;
-      if (outputRestricted) toolCalls.length = 0;
+      // Instructions received while the model was streaming take precedence over tools it has only proposed.
+      if (outputRestricted || (!forcedResearch && input.inbox?.pending && step < maxSteps - 1)) toolCalls.length = 0;
       // The parent has no more tool work in this response. Collect unclaimed reports
       // before the final answer so they can be handled in an ordinary tool round.
       if (!toolCalls.length && (!unfinished || incompleteReplies >= 3) && !outputRestricted && !outputTruncated
-        && step < maxSteps - 1 && uncollectedSubagents) {
+        && step < maxSteps - 1 && uncollectedSubagents && !input.inbox?.pending) {
         toolCalls.push({ id: uid('call_'), name: 'wait_agent', arguments: {} });
       }
 
@@ -1153,6 +1246,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
 
       if (!toolCalls.length) {
         if (outputRestricted) return finish('Провайдер остановил ответ. Выполнение задачи приостановлено.');
+        if (input.inbox?.pending && step < maxSteps - 1) continue;
         if (continueOutput) {
           outputContinuations++;
           continuationHint = 'Предыдущий ответ оборвался на лимите вывода. Продолжи текущую задачу с места обрыва. Для длинных правок используй несколько небольших полных вызовов инструментов.';
@@ -1187,7 +1281,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
         model: forcedResearch ? model : stepModel,
         signal: input.signal,
         emit,
-        attachments: input.attachments,
+        attachments: latestAttachments,
         depth,
         adapterFactory,
         extraTools,
@@ -1205,6 +1299,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
         const tool = [...getAvailableTools(toolCtx)].find((t) => t.name === call.name);
         const callCtx: ToolContext = {
           ...toolCtx,
+          spawnAgent: (spec) => spawnAgent(spec, call.id),
           progress: (message) => emit({ type: 'tool_progress', callId: call.id, message }),
           recordUsage: (usage) => updateUsage(usage, { system: '', messages: [] }, ''),
         };
@@ -1351,6 +1446,7 @@ async function executeRun(runtime: AgentRuntime, input: RunAgentInput, runId: st
         newMessages.push(message);
         lastAssistant = message;
         emit({ type: 'message_end', messageId: message.id, message });
+        if (!errorText && input.inbox?.pending && step < maxSteps - 1) continue;
         return finish();
       }
     }

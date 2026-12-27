@@ -78,6 +78,15 @@ export interface SubagentActivity {
   steps?: SubagentStep[];
   children?: SubagentActivity[];
   report?: string;
+  resumable?: boolean;
+}
+
+export interface SubagentCheckpoint {
+  activity: SubagentActivity;
+  task: string;
+  forceReadOnly: boolean;
+  permission?: PermissionMode;
+  parentToolCallId?: string;
 }
 
 export type SubagentStep =
@@ -137,6 +146,7 @@ export interface SessionMeta {
   approvedTools?: string[];
   lastError?: string;
   agentName?: string;
+  worker?: SubagentCheckpoint;
   [key: string]: unknown;
 }
 
@@ -223,7 +233,7 @@ export interface SttConfig {
 }
 
 export interface AppConfig {
-  version: 1;
+  version: 1 | 2;
   provider: string;
   profiles: Record<string, ProviderProfile>;
   agent: {
@@ -381,6 +391,7 @@ export interface ApprovalDecision {
 
 export type AgentEvent =
   | { type: 'run_start'; sessionId: string; runId: string }
+  | { type: 'user_steered'; id: string; message: ChatMessage }
   | { type: 'message_start'; messageId: string; role: 'assistant' }
   | { type: 'text_delta'; messageId: string; delta: string }
   | { type: 'reasoning_delta'; messageId: string; delta: string }

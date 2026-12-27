@@ -219,14 +219,35 @@ export class CodesSkalStore {
     if (session?.meta.goal?.status === 'active') {
       this.updateSession(sessionId, { meta: { goal: { ...session.meta.goal, status: 'paused', note: reason, updatedAt: nowIso() } } });
     }
+    this.recoverSubagents(sessionId);
+    this.addMessage(sessionId, { role: 'assistant', content: reason, meta: { runInterrupted: true } });
+    this.db.prepare('DELETE FROM session_runs WHERE session_id = ?').run(sessionId);
+  }
+
+  private recoverSubagents(sessionId: string): void {
+    const workerIds = new Set<string>();
+    for (const worker of this.listWorkerSessions(sessionId)) {
+      const checkpoint = worker.meta.worker!;
+      workerIds.add(checkpoint.activity.id);
+      const activity = checkpoint.activity.status === 'running'
+        ? { ...cancelAbandonedSubagent(checkpoint.activity), resumable: true } : checkpoint.activity;
+      this.updateWorkerActivity(worker.id, activity);
+      const message = this.getSubagentMessage(sessionId, activity.id);
+      if (message) this.updateSubagentActivity(message.id, activity);
+      else if (checkpoint.parentToolCallId) {
+        const output = `Субагент ${activity.id} (${activity.title}) сохранён после прерванного запуска.`;
+        this.addMessage(sessionId, {
+          role: 'tool', content: output, toolCallId: checkpoint.parentToolCallId, toolName: 'spawn_agent',
+          toolResult: { ok: true, output, subagent: activity },
+        });
+      }
+    }
     const runningChildren = this.db.prepare(`SELECT * FROM messages WHERE session_id = ? AND json_extract(meta, '$.result.subagent.status') = 'running'`)
       .all(sessionId) as unknown as MessageRow[];
     for (const row of runningChildren) {
       const child = rowToMessage(row).toolResult?.subagent;
-      if (child) this.updateSubagentActivity(row.id, cancelAbandonedSubagent(child));
+      if (child && !workerIds.has(child.id)) this.updateSubagentActivity(row.id, cancelAbandonedSubagent(child));
     }
-    this.addMessage(sessionId, { role: 'assistant', content: reason, meta: { runInterrupted: true } });
-    this.db.prepare('DELETE FROM session_runs WHERE session_id = ?').run(sessionId);
   }
 
   private recoverAbandonedRuns(): void {
@@ -314,7 +335,7 @@ export class CodesSkalStore {
   }
 
   listSessions(options: ListSessionsOptions = {}): Session[] {
-    const where: string[] = [];
+    const where: string[] = ["json_extract(s.meta, '$.worker') IS NULL"];
     const params: Array<string | number> = [];
     if (!options.includeChildren) where.push('s.parent_id IS NULL');
     if (options.cwd) {
@@ -344,6 +365,17 @@ export class CodesSkalStore {
     `;
     const rows = this.db.prepare(sql).all(...params) as unknown as SessionRow[];
     return rows.map(rowToSession);
+  }
+
+  listWorkerSessions(parentId: string): Session[] {
+    const rows = this.db.prepare("SELECT * FROM sessions WHERE parent_id = ? AND json_extract(meta, '$.worker') IS NOT NULL ORDER BY created_at, rowid")
+      .all(parentId) as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  }
+
+  updateWorkerActivity(workerId: string, activity: NonNullable<ToolResult['subagent']>): void {
+    this.db.prepare("UPDATE sessions SET meta = json_set(meta, '$.worker.activity', json(?)) WHERE id = ? AND json_extract(meta, '$.worker.activity.id') = ?")
+      .run(JSON.stringify(activity), workerId, activity.id);
   }
 
   updateSession(
@@ -458,6 +490,12 @@ export class CodesSkalStore {
 
   getMessage(id: string): ChatMessage | undefined {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow | undefined;
+    return row ? rowToMessage(row) : undefined;
+  }
+
+  getSubagentMessage(sessionId: string, agentId: string): ChatMessage | undefined {
+    const row = this.db.prepare("SELECT * FROM messages WHERE session_id = ? AND json_extract(meta, '$.result.subagent.id') = ? ORDER BY rowid DESC LIMIT 1")
+      .get(sessionId, agentId) as MessageRow | undefined;
     return row ? rowToMessage(row) : undefined;
   }
 

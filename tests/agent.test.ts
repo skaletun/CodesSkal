@@ -7,6 +7,7 @@ import type { AgentEvent, ProviderAdapter, ProviderDelta, ProviderRequest, Provi
 import { setupTestEnv, writeTree, type TestEnv } from './helpers.js';
 import { providerHttpError } from '../src/core/providers/sse.js';
 import { CodesSkalStore } from '../src/core/store.js';
+import { RunInbox } from '../src/core/run-inbox.js';
 
 function scriptedAdapter(steps: Array<(req: ProviderRequest, index: number) => AsyncIterable<ProviderDelta> | ProviderDelta[]>): (profile: ProviderProfile) => ProviderAdapter {
   return () => ({
@@ -470,6 +471,72 @@ describe('agent loop', () => {
     const stored = env.store.getMessages(result.session.id);
     expect(stored.find((message) => message.toolCallId === 'spawn')?.toolResult?.subagent?.status).toBe('cancelled');
     expect(buildProviderMessages(stored).find((message) => message.toolCallId === 'spawn')?.content).toContain('Субагент остановлен');
+  });
+
+  it('applies steering before running tools that the current completion has only proposed', async () => {
+    const inbox = new RunInbox();
+    const { factory } = createAdapterFactory((req, index) => {
+      if (index === 0) {
+        expect(inbox.enqueue({ id: 'steer', prompt: 'Уточнение до запуска инструмента', attachments: [] })).toBe(true);
+        return [{ type: 'tool_call', call: {
+          id: 'stale-call', name: 'write_file', arguments: { path: 'superseded.txt', content: 'Do not write' },
+        } }];
+      }
+      expect(req.messages.at(-1)?.content).toBe('Уточнение до запуска инструмента');
+      return [{ type: 'text', delta: 'Учёл уточнение.' }];
+    });
+    const { result, events } = await collect({ store: env.store, config: env.config, adapterFactory: factory }, {
+      prompt: 'Первоначальная задача', cwd: env.workspace, mode: 'auto', inbox,
+    });
+    expect(result.outcome).toBe('completed');
+    expect(events.some((event) => event.type === 'tool_start' && event.call.id === 'stale-call')).toBe(false);
+    expect(fs.existsSync(path.join(env.workspace, 'superseded.txt'))).toBe(false);
+  });
+
+  it('resumes the same worker from durable tool history after the backend process dies', async () => {
+    const parent = env.store.createSession({ cwd: env.workspace, provider: 'deepseek', model: 'parent', mode: 'auto' });
+    const fixture = `
+      import { CodesSkalStore } from ${JSON.stringify(new URL('../src/core/store.ts', import.meta.url).href)};
+      const parentId = process.argv[1];
+      const store = new CodesSkalStore();
+      const parent = store.getSession(parentId);
+      store.beginRun(parentId, 'parent-crash');
+      store.addMessage(parentId, {role:'assistant',content:'',toolCalls:[{id:'spawn',name:'spawn_agent',arguments:{}}]});
+      const activity = { id:'agent_crash', title:'Мой воркер', model:'original-worker-model', profile:'deepseek', task:'Исходная проверка', status:'running' };
+      const worker = store.createSession({id:activity.id,parentId,title:activity.title,cwd:parent.cwd,provider:activity.profile,model:activity.model,mode:'auto',
+        meta:{worker:{activity,task:activity.task,forceReadOnly:false,parentToolCallId:'spawn'}}});
+      store.beginRun(worker.id, 'worker-crash');
+      store.addMessage(worker.id, {role:'user',content:'Исходная проверка'});
+      store.addMessage(worker.id, {role:'assistant',content:'',toolCalls:[{id:'check',name:'read_file',arguments:{path:'README.md'}},{id:'missing',name:'run_command',arguments:{command:'pending'}}]});
+      store.addMessage(worker.id, {role:'tool',content:'Сохранённое чтение README',toolCallId:'check',toolName:'read_file',toolResult:{ok:true,output:'Сохранённое чтение README'}});
+      process.exit(23);
+    `;
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', fixture, parent.id], { encoding: 'utf8' });
+    expect(child.status, child.stderr).toBe(23);
+    const reopened = new CodesSkalStore(env.store.file);
+    try {
+      const card = reopened.getSubagentMessage(parent.id, 'agent_crash');
+      expect(card?.toolResult?.subagent).toMatchObject({ status: 'cancelled', resumable: true, model: 'original-worker-model' });
+      expect(reopened.listSessions({ includeChildren: true }).map((entry) => entry.id)).toEqual([parent.id]);
+      const factory = createAdapterFactory((req) => {
+        expect(req.model).toBe('original-worker-model');
+        expect(req.messages.some((message) => message.content === 'Исходная проверка')).toBe(true);
+        expect(req.messages.find((message) => message.toolCallId === 'check')?.content).toBe('Сохранённое чтение README');
+        expect(req.messages.find((message) => message.toolCallId === 'missing')?.content).toContain('Действие могло частично выполниться');
+        return [{ type: 'text', delta: 'Воркер успешно продолжил.' }];
+      });
+      const result = await runAgent({ store: reopened, config: env.config, adapterFactory: factory.factory }, {
+        sessionId: parent.id, prompt: 'Возобнови воркера', resumeSubagentId: 'agent_crash',
+      });
+      expect(result.outcome).toBe('completed');
+      expect(result.finalText).toContain('Воркер успешно продолжил.');
+      expect(factory.requests).toHaveLength(1);
+      expect(reopened.getSubagentMessage(parent.id, 'agent_crash')?.toolResult?.subagent).toMatchObject({ status: 'done', resumable: false });
+      expect(reopened.deleteSession(parent.id)).toBe(true);
+      expect(reopened.getSession('agent_crash')).toBeUndefined();
+    } finally {
+      reopened.close();
+    }
   });
 
   it('continues a plan after a successful operation followed by a premature final reply', async () => {

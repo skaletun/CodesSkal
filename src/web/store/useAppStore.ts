@@ -124,6 +124,7 @@ export interface QueuedMessage {
   createdAt: string;
   sessionId?: string;
   fastMode?: boolean;
+  steering?: boolean;
 }
 
 interface AppState {
@@ -187,8 +188,10 @@ interface AppState {
   clearGoal(): Promise<void>;
   sendMessage(prompt: string, attachments?: Attachment[]): Promise<void>;
   removeQueuedMessage(id: string): void;
+  steerQueuedMessage(id: string): Promise<void>;
   clearQueuedMessages(): void;
   resumeQueuedMessages(): void;
+  resumeSubagent(id: string, title: string): void;
   stopStreaming(): void;
   editUserMessage(messageId: string, content: string, attachments?: Attachment[]): Promise<boolean>;
   rollbackMessage(messageId: string): Promise<boolean>;
@@ -237,7 +240,7 @@ const emptyStream = () => ({
 });
 
 type ChatRunView = Pick<AppState, keyof ReturnType<typeof emptyStream> | 'session' | 'messages' | 'queuedMessages' | 'plan' | 'liveUsage' | 'runIssue'>;
-type ChatRunInput = { cwd: string; mode: string; profileId: string; model: string; fastMode?: boolean };
+type ChatRunInput = { cwd: string; mode: string; profileId: string; model: string; fastMode?: boolean; resumeSubagentId?: string };
 
 interface ChatRun {
   key: string | symbol;
@@ -382,6 +385,14 @@ export const useAppStore = create<AppState>((set, get) => {
         case 'run_start':
           run.runId = event.runId;
           break;
+        case 'user_steered': {
+          const exists = run.view.messages.some((message) => message.id === event.message.id);
+          updateRun(run, {
+            messages: exists ? run.view.messages : [...run.view.messages, event.message],
+            queuedMessages: run.view.queuedMessages.filter((message) => message.id !== event.id),
+          });
+          break;
+        }
         case 'extensions_changed':
           if (currentCwd(get()) === event.cwd) void get().loadContext(event.cwd);
           break;
@@ -562,7 +573,8 @@ export const useAppStore = create<AppState>((set, get) => {
       updateRun(run, { runIssue: issue });
     }
     if (!id) updateRun(run, { messages: run.view.messages.filter((message) => message.id !== tempId) });
-    const holdQueue = Boolean(runErrorText || outcome === 'interrupted' || outcome === 'failed' || !id || get().desktopUpdate?.phase === 'installing');
+    const holdQueue = Boolean(runErrorText || outcome === 'interrupted' || outcome === 'failed' || outcome === 'aborted'
+      || signal.aborted || run.stopRequested || !id || get().desktopUpdate?.phase === 'installing');
     if (holdQueue) setPausedQueue(run.key, run.view.queuedMessages);
     updateRun(run, { ...emptyStream(), streaming: !holdQueue && Boolean(run.view.queuedMessages.length) });
 
@@ -583,12 +595,19 @@ export const useAppStore = create<AppState>((set, get) => {
     if (id) {
       try {
         const { session, messages } = await getJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`);
-        if (ownsRun(run)) updateRun(run, { session, messages, plan: session.meta.plan ?? [], liveUsage: session.meta.usage });
+        if (ownsRun(run)) {
+          const delivered = new Set(messages.map((message) => message.meta?.steerId));
+          updateRun(run, {
+            session, messages, plan: session.meta.plan ?? [], liveUsage: session.meta.usage,
+            queuedMessages: run.view.queuedMessages.filter((message) => !delivered.has(message.id)),
+          });
+        }
       } catch (error) {
         if (ownsRun(run) && currentKey() === run.key && !runErrorText) get().toast((error as Error).message, 'error');
       }
     }
     if (!ownsRun(run)) return;
+    run.view.queuedMessages = run.view.queuedMessages.map((message) => message.steering ? { ...message, steering: false } : message);
     const [next, ...rest] = run.view.queuedMessages;
     const session = run.view.session;
     if (!holdQueue && session && next && get().desktopUpdate?.phase !== 'installing') {
@@ -1019,11 +1038,32 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   removeQueuedMessage(id) {
-    changeQueue(get().queuedMessages.filter((item) => item.id !== id));
+    changeQueue(get().queuedMessages.filter((item) => item.id !== id || item.steering));
+  },
+
+  async steerQueuedMessage(id) {
+    const run = runs.get(currentKey());
+    const item = run?.view.queuedMessages.find((message) => message.id === id);
+    if (!run?.view.streaming || !item || item.steering) return;
+    const sessionId = run.view.session?.id;
+    if (!run.runId || !sessionId || run.stopRequested) {
+      get().toast(get().config?.ui.locale === 'en' ? 'The current turn is not accepting follow-ups yet.' : 'Текущий ход пока не принимает сообщения.', 'info');
+      return;
+    }
+    updateRun(run, { queuedMessages: run.view.queuedMessages.map((message) => message === item ? { ...message, steering: true } : message) });
+    try {
+      await postJson(`/api/chat/runs/${encodeURIComponent(run.runId)}/steer`, {
+        id: item.id, sessionId, prompt: item.text, attachments: item.attachments,
+      });
+    } catch (error) {
+      if (!ownsRun(run)) return;
+      updateRun(run, { queuedMessages: run.view.queuedMessages.map((message) => message.id === item.id ? { ...message, steering: false } : message) });
+      if (currentKey() === run.key) get().toast((error as Error).message, 'warn');
+    }
   },
 
   clearQueuedMessages() {
-    changeQueue([]);
+    changeQueue(get().queuedMessages.filter((item) => item.steering));
   },
 
   resumeQueuedMessages() {
@@ -1033,6 +1073,16 @@ export const useAppStore = create<AppState>((set, get) => {
     if (!next || !cwd || state.streaming || state.desktopUpdate?.phase === 'installing') return;
     void startRun(currentKey(), { cwd, mode: state.selectedMode, profileId: state.selectedProfile, model: state.selectedModel },
       { ...state, queuedMessages: rest }, next.text, next.attachments, next);
+  },
+
+  resumeSubagent(id, title) {
+    const state = get();
+    const cwd = currentCwd(state);
+    if (!state.activeSessionId || !cwd || state.streaming || state.desktopUpdate?.phase === 'installing') return;
+    const prompt = state.config?.ui.locale === 'en' ? `Resume subagent “${title}”` : `Возобнови субагента «${title}»`;
+    void startRun(currentKey(), {
+      cwd, mode: state.selectedMode, profileId: state.selectedProfile, model: state.selectedModel, resumeSubagentId: id,
+    }, state, prompt, []);
   },
 
   stopStreaming() {
