@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDesktopUpdates } from './updates.mjs';
 import { UpdateError, updateResumeStore } from './update-state.mjs';
+import { finishWindowsFileUpdate, recoverWindowsFileUpdate } from './windows-file-update.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const devRoot = path.resolve(__dirname, '..');
@@ -240,10 +241,11 @@ async function createWindow() {
   await mainWindow.loadURL(serverUrl + route);
 }
 
-async function boot() {
+async function boot(fileUpdate) {
   try {
     await startBackend();
     await createWindow();
+    if (fileUpdate === 'starting') await finishWindowsFileUpdate(app);
   } catch (error) {
     dialog.showErrorBox('Не удалось запустить CodesSkal', error instanceof Error ? error.message : String(error));
     quitting = true;
@@ -266,6 +268,15 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
+    let fileUpdate;
+    try { fileUpdate = await recoverWindowsFileUpdate(app); }
+    catch (error) {
+      dialog.showErrorBox('CodesSkal', `Не удалось восстановить файловое обновление.\n\n${error.message}`);
+      app.quit();
+      return;
+    }
+    if (fileUpdate === 'recovering') { app.quit(); return; }
+    if (fileUpdate === 'rolled-back') dialog.showErrorBox('CodesSkal', 'Не удалось установить обновление. Предыдущая версия восстановлена.');
     registerUpdates();
     const allowedPermissions = new Set(['notifications', 'clipboard-read', 'clipboard-sanitized-write']);
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => callback(allowedPermissions.has(permission)));
@@ -302,7 +313,7 @@ if (!gotLock) {
         return { ok: false, reason: error instanceof Error ? error.message : String(error) };
       }
     });
-    await boot();
+    await boot(fileUpdate);
     app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0 && serverProcess) {
         try { await createWindow(); } catch (error) { console.error(error); }

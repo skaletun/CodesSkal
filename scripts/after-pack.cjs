@@ -22,6 +22,9 @@ exports.default = async function afterPack(context) {
   if (platform === 'win32' && !fs.existsSync(path.join(resources, 'app', 'dist', 'native', 'codeskal-run-command.exe'))) {
     throw new Error('В сборке отсутствует служба запуска команд. Выполните npm run build:run-command.');
   }
+  if (platform === 'win32' && !fs.existsSync(path.join(resources, 'app', 'dist', 'native', 'codeskal-file-update.exe'))) {
+    throw new Error('В сборке отсутствует помощник файлового обновления. Выполните npm run build:file-update.');
+  }
   const nodeModules = path.join(resources, 'app', 'node_modules');
   if (!fs.existsSync(nodeModules)) return;
 
