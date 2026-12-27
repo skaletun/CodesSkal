@@ -39,7 +39,7 @@ import { createRuntime, type AppRuntime } from './context.js';
 import { DEFAULT_AGENT_OUTPUT_TOKENS, MAX_AGENT_OUTPUT_TOKENS } from '../core/settings-defaults.js';
 import { RunInbox } from '../core/run-inbox.js';
 
-export const APP_VERSION = '0.9.13';
+export const APP_VERSION = '0.9.14';
 const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function assertDirectory(dir: unknown, label = 'Рабочая папка'): string {
