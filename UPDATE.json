@@ -1,19 +1,18 @@
 {
-  "version": "0.9.14",
+  "version": "0.9.15",
   "channel": "latest",
-  "publishedAt": "2026-12-27T01:34:09.761Z",
+  "publishedAt": "2026-12-27T02:16:27.486Z",
   "notes": [
-    "ComputerUse показывает текущий шаг, снимок и результат прямо в ленте чата.",
-    "В Windows отдельный Rust-процесс выполняет захват экрана, ввод и чтение дерева элементов. Сбой ComputerUse затрагивает только текущий вызов.",
-    "В Windows команды run_command запускаются в отдельных Windows Job Objects. Отмена, таймаут и сбой завершают дерево текущей команды, а параллельные сессии продолжают работу.",
-    "Исправлен вывод кириллицы в stdout и stderr."
+    "Ускорена установка обновлений Windows. Пакет больше не содержит копии зависимостей, уже собранных в интерфейс.",
+    "При зависании загрузки CodesSkal повторяет только текущий диапазон. Обновлятор по-прежнему проверяет контрольную сумму собранного установщика.",
+    "Обновление из приложения сохраняет сессии и настройки и автоматически перезапускает CodesSkal."
   ],
   "downloads": {
-    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.14/CodesSkal-Setup-0.9.14-x64.exe",
-    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.14/CodesSkal-Portable-0.9.14-x64.exe",
-    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.14/CodesSkal-0.9.14-linux-x86_64.AppImage",
-    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.14/CodesSkal-0.9.14-linux-amd64.deb"
+    "windows": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.15/CodesSkal-Setup-0.9.15-x64.exe",
+    "windowsPortable": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.15/CodesSkal-Portable-0.9.15-x64.exe",
+    "linux": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.15/CodesSkal-0.9.15-linux-x86_64.AppImage",
+    "linuxDeb": "https://github.com/skaletun/CodesSkal/releases/download/v0.9.15/CodesSkal-0.9.15-linux-amd64.deb"
   },
-  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.14",
+  "releaseUrl": "https://github.com/skaletun/CodesSkal/releases/tag/v0.9.15",
   "repoUrl": "https://github.com/skaletun/CodesSkal"
 }

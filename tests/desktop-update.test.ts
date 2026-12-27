@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { enableRangeDownloads } from '../desktop/update-ranges.mjs';
 import { matchesUpdateRange, prepareWindowsDeltaBase, updateAvailability, updateResumeStore, updateTarget, validateUpdateInfo } from '../desktop/update-state.mjs';
 
 describe('desktop update inputs', () => {
@@ -44,6 +45,51 @@ describe('desktop update inputs', () => {
     expect(matchesUpdateRange('bytes=9-15', 206, { 'content-range': ['bytes 9-15/100'] })).toBe(true);
     expect(matchesUpdateRange('bytes=9-15', 200, { 'accept-ranges': 'bytes' })).toBe(false);
     expect(matchesUpdateRange('bytes=9-15', 206, { 'content-range': 'bytes 9-16/100' })).toBe(false);
+  });
+
+  function readRange(fetchAsset: typeof fetch, timeoutMs = 100) {
+    const executor = { createRequest: (..._args: unknown[]): any => { throw new Error('Expected the range transport'); } };
+    enableRangeDownloads(executor, fetchAsset, timeoutMs);
+    return new Promise<Buffer>((resolve, reject) => {
+      const request = executor.createRequest({ protocol: 'https:', hostname: 'example.test', path: '/installer',
+        headers: { range: 'bytes=9-15' } }, async (response: AsyncIterable<Buffer>) => {
+        const chunks = [];
+        try {
+          for await (const chunk of response) chunks.push(chunk);
+          resolve(Buffer.concat(chunks));
+        } catch (error) { reject(error); }
+      });
+      request.on('error', reject);
+      request.end();
+    });
+  }
+
+  it('retries a stalled body without forwarding its partial bytes', async () => {
+    const requests: string[] = [];
+    const fetchAsset: typeof fetch = async (_url, init) => {
+      requests.push(new Headers(init?.headers).get('range')!);
+      const body = requests.length === 1 ? new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.from('123'));
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), { once: true });
+        },
+      }) : '1234567';
+      return new Response(body, { status: 206, headers: { 'content-range': 'bytes 9-15/100' } });
+    };
+    expect(await readRange(fetchAsset)).toEqual(Buffer.from('1234567'));
+    expect(requests).toEqual(['bytes=9-15', 'bytes=9-15']);
+  });
+
+  it('rejects a full installer response without reading or retrying it', async () => {
+    let calls = 0;
+    let canceled = false;
+    const fetchAsset: typeof fetch = async () => {
+      calls++;
+      return new Response(new ReadableStream({ cancel() { canceled = true; } }));
+    };
+    await expect(readRange(fetchAsset)).rejects.toMatchObject({ code: 'delta-unavailable' });
+    expect(calls).toBe(1);
+    expect(canceled).toBe(true);
   });
 
   it('repairs a stale NSIS block map only when the cached installer matches the installed release', async () => {
